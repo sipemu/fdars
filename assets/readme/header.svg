@@ -118,7 +118,7 @@
             <path d="M 0 0m 1.2765 1.265 q 0 0.29900002 0.10925007 0.56350005 q 0.10924995 0.2644999 0.2989999 0.46000004 q 0.18975008 0.1954999 0.45424998 0.3104999 q 0.26450014 0.11500001 0.56350017 0.11500001 q 0.2989998 0 0.5634999 -0.11500001 q 0.2644999 -0.11500001 0.46000004 -0.3104999 q 0.1954999 -0.19550014 0.3104999 -0.46000004 q 0.11500025 -0.26450002 0.11500025 -0.56350005 q 0 -0.31049997 -0.11500025 -0.56925 q -0.11500001 -0.25875 -0.3104999 -0.45424998 q -0.19550014 -0.1955 -0.46000004 -0.30475 q -0.26450014 -0.10925 -0.5634999 -0.10925 q -0.29900002 0 -0.56350017 0.10925 q -0.2644999 0.109249994 -0.45424998 0.30475 q -0.18974996 0.1955 -0.2989999 0.45424998 q -0.10925007 0.25875002 -0.10925007 0.56925 Z "/>
         </symbol>
     </defs>
-</svg><svg width="456.2" height="14.9" x="66.0" y="171.3" class="typst-doc" viewBox="0 0 456.1680000000001 14.872000000000002" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:h5="http://www.w3.org/1999/xhtml">
+</svg><svg width="433.8" height="14.9" x="66.0" y="171.3" class="typst-doc" viewBox="0 0 433.7920000000001 14.872000000000002" xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" xmlns:h5="http://www.w3.org/1999/xhtml">
     <g>
         <g class="typst-text" transform="matrix(1 0 0 -1 0 11.464)">
             <use xlink:href="#g47DB24B99F9D2233BDDBB98A3D644663" x="0" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
@@ -163,14 +163,12 @@
             <use xlink:href="#g5CB61EA32EF2ACDCC3CD80E2D383D19D" x="347.38400000000007" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
             <use xlink:href="#g2688840D8C72115E48F1ADEB0970D5D8" x="356.0640000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
             <use xlink:href="#gDD87D7B0CD645E0C3CAF694EF143EF6E" x="375.0160000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
-            <use xlink:href="#g47DB24B99F9D2233BDDBB98A3D644663" x="383.2720000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
-            <use xlink:href="#gDD87D7B0CD645E0C3CAF694EF143EF6E" x="397.3920000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
-            <use xlink:href="#g5C53FD5FEB3F02759BEFB742034777E4" x="405.64800000000014" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
-            <use xlink:href="#g869EB379F49ED8B2C624A583D95543FB" x="415.25600000000014" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
-            <use xlink:href="#gFED7BF3BF05A113BF2C5A733B38D8DC0" x="423.50400000000013" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
-            <use xlink:href="#g98DA24AD0BD0FC38F54F5DA075F3C5E1" x="429.2400000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
-            <use xlink:href="#gE698A2D83223EA302E4E2410A39A2A9D" x="438.1680000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
-            <use xlink:href="#gCAF05D6FF837B346765C9F8846C77054" x="447.2400000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
+            <use xlink:href="#g5C53FD5FEB3F02759BEFB742034777E4" x="383.2720000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
+            <use xlink:href="#g869EB379F49ED8B2C624A583D95543FB" x="392.8800000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
+            <use xlink:href="#gFED7BF3BF05A113BF2C5A733B38D8DC0" x="401.1280000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
+            <use xlink:href="#g98DA24AD0BD0FC38F54F5DA075F3C5E1" x="406.8640000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
+            <use xlink:href="#gE698A2D83223EA302E4E2410A39A2A9D" x="415.7920000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
+            <use xlink:href="#gCAF05D6FF837B346765C9F8846C77054" x="424.8640000000001" y="0" fill="#a9b6bf" fill-rule="nonzero"/>
         </g>
     </g>
     <defs id="glyph">

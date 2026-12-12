@@ -78,7 +78,7 @@ def text_block(x, y, mobile):
     parts = [place(word, ww, wh, x, y), place(tag, tw, th, x, y + wh + 12 * s)]
     if not mobile:
         sub, sw, sh = typst_svg(
-            "Regression · Depth · Elastic alignment · SPM · WASM · R · Python", 16, GREY
+            "Regression · Depth · Elastic alignment · SPM · WASM · Python", 16, GREY
         )
         parts.append(place(sub, sw, sh, x, y + wh + 12 + th + 12))
     return "".join(parts)
