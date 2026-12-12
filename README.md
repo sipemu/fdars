@@ -1,4 +1,11 @@
 <!-- generated-by: gsd-doc-writer -->
+<p>
+  <picture>
+    <source media="(max-width: 600px)" srcset="assets/readme/header-mobile.svg">
+    <img src="assets/readme/header.svg" alt="fdars · Functional Data Analysis, in Rust" width="1200">
+  </picture>
+</p>
+
 # Functional Data Analysis (FDA)
 
 [![Rust CI](https://github.com/sipemu/fdars/actions/workflows/rust-ci.yml/badge.svg)](https://github.com/sipemu/fdars/actions/workflows/rust-ci.yml)
