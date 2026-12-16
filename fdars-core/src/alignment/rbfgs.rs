@@ -21,14 +21,16 @@
 //! and the sphere is the ordinary unit sphere of `ℝᵀ`.
 //!
 //! Deviations from fdasrsf (documented, not numeric-identical): the coarse
-//! start is fdars's 35-move DP (fdasrsf uses its 63-slope `DP2`), and the SRSFs
+//! start is fdars's DP with the configured options (by default the 63-move
+//! piecewise-linear DP, as fdasrsf's `DP2`; 35-move with
+//! [`WarpOptimConfig::legacy`]), and the SRSFs
 //! are resampled to the coarse grid with a natural cubic spline (scipy's
 //! default `CubicSpline` is not-a-knot).
 
 use super::optim::{DpSeed, WarpObjectivePenalty, WarpOptimConfig};
 use super::{
-    coprime_nbhd, dp_alignment_core_banded, dp_alignment_core_opts, dp_alignment_core_with_penalty,
-    dp_l2psi_penalty, dp_lambda_penalty, dp_prune_is_exact, DpEngineOptions, DpMoves,
+    coprime_nbhd, dp_alignment_core_opts, dp_l2psi_penalty, dp_lambda_penalty, dp_prune_is_exact,
+    DpEngineOptions, DpMoves,
 };
 use crate::helpers::linear_interp;
 use crate::metric::soft_dtw::{lbfgs_dot, lbfgs_hessian_scale, two_loop_lbfgs};
@@ -747,8 +749,8 @@ impl RbfgsParams {
 }
 
 /// 1-D DP on the coarse grid `tc`, honouring the DP-expressible penalties
-/// (fdasrsf `pen_start`) and the seed DP options / band. The classic options
-/// without a band run the original seed code (bit-identical).
+/// (fdasrsf `pen_start`) and the seed DP options / band (default: the
+/// fdasrvf 2.6.0 DP, `nbhd_dim = 10` + piecewise-linear cost).
 fn coarse_dp_1d(
     q1c: &[f64],
     q2c: &[f64],
@@ -757,18 +759,6 @@ fn coarse_dp_1d(
     band: Option<usize>,
 ) -> Vec<f64> {
     let lam = p.seed_lambda;
-    if p.seed.is_classic() && band.is_none() {
-        return if lam == 0.0 {
-            dp_alignment_core_banded(q1c, q2c, tc, 0.0, None)
-        } else if p.penalty == WarpObjectivePenalty::L2Gam {
-            dp_alignment_core_banded(q1c, q2c, tc, lam, None)
-        } else {
-            let prune = dp_prune_is_exact(tc, lam);
-            dp_alignment_core_with_penalty(q1c, q2c, tc, None, prune, |sc, tc_, sr, tr| {
-                dp_l2psi_penalty(tc, sc, tc_, sr, tr, lam)
-            })
-        };
-    }
     let nbhd = coprime_nbhd(p.seed.nbhd_dim);
     let opts = DpEngineOptions {
         moves: DpMoves {

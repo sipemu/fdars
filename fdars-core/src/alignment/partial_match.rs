@@ -6,7 +6,6 @@
 //! the template in the elastic metric.
 
 use super::srsf::srsf_single;
-use super::{dp_edge_weight, dp_lambda_penalty, dp_path_to_gamma};
 use crate::error::FdarError;
 use crate::helpers::{l2_distance, simpsons_weights};
 
@@ -226,26 +225,10 @@ fn interp_target(values: &[f64], grid: &[f64], t: f64) -> f64 {
     values[lo] * (1.0 - frac) + values[hi] * frac
 }
 
-/// DP alignment for partial matching (same grid for both SRSFs).
+/// DP alignment for partial matching (same grid for both SRSFs): the default
+/// 1-D elastic DP (fdasrvf 2.6.0's `nbhd_dim = 10`, piecewise-linear cost).
 fn dp_align_partial(q1: &[f64], q2: &[f64], argvals: &[f64], lambda: f64) -> Vec<f64> {
-    let m = argvals.len();
-    if m < 2 {
-        return argvals.to_vec();
-    }
-
-    let norm1 = q1.iter().map(|&v| v * v).sum::<f64>().sqrt().max(1e-10);
-    let norm2 = q2.iter().map(|&v| v * v).sum::<f64>().sqrt().max(1e-10);
-    let q1n: Vec<f64> = q1.iter().map(|&v| v / norm1).collect();
-    let q2n: Vec<f64> = q2.iter().map(|&v| v / norm2).collect();
-
-    // Exact pruning (non-negative edge costs on a strictly increasing grid).
-    let prune = super::dp_prune_is_exact(argvals, lambda);
-    let path = super::dp_grid_solve(m, m, prune, |sr, sc, tr, tc| {
-        dp_edge_weight(&q1n, &q2n, argvals, sc, tc, sr, tr)
-            + dp_lambda_penalty(argvals, sc, tc, sr, tr, lambda)
-    });
-
-    dp_path_to_gamma(&path, argvals)
+    super::dp_alignment_core(q1, q2, argvals, lambda)
 }
 
 #[cfg(test)]

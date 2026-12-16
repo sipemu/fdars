@@ -471,6 +471,11 @@ fn dp_gaps(
         closed,
         seed_search,
         scale: false,
+        // A polygon's SRVF is piecewise constant, the legacy DP's edge-cost
+        // model; the default piecewise-linear cost (GH #102) additionally
+        // smooths the rounded corners and dips further below the exact value
+        // at small m (see `pl_exact_tests::exact_lower_bounds_the_curve_shape_dp_and_is_approached`).
+        warp_optim: crate::alignment::WarpOptimConfig::legacy(),
         ..CurveShapeConfig::default()
     };
     ms.iter()

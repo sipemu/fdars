@@ -214,19 +214,20 @@ fn bench_karcher_mean_with_band(c: &mut Criterion) {
     group.finish();
 }
 
-/// DP engine options on one pair (ALN-DPACC #49). `default` is the classic
-/// 35-move piecewise-constant engine with exact pruning (on by default since
-/// GH #66); the `_unpruned` variants set `dp_prune = false` (the reference
-/// fill, bit-identical results). The others trade time for accuracy
-/// (`nbhd10_linear` = fdasrsf `DP2`, `scl3` = 3× refined cost).
+/// DP engine options on one pair (ALN-DPACC #49). `legacy` is the classic
+/// 35-move piecewise-constant engine (`WarpOptimConfig::legacy()`, the default
+/// before GH #102) with exact pruning (on by default since GH #66); the
+/// `_unpruned` variants set `dp_prune = false` (the reference fill,
+/// bit-identical results). `nbhd10_linear` is the default since GH #102
+/// (fdasrvf 2.6.0 `DPQ2` / fdasrsf `DP2`); `scl3` = 3× refined cost.
 // Sealed config: external construction is `default()` + field assignment.
 #[allow(clippy::field_reassign_with_default)]
 fn bench_dp_options(c: &mut Criterion) {
     let mut group = c.benchmark_group("dp_options");
     let variants: [(&str, usize, usize, DpEdgeCost, bool); 8] = [
-        ("default", 7, 1, DpEdgeCost::PiecewiseConstant, true),
+        ("legacy", 7, 1, DpEdgeCost::PiecewiseConstant, true),
         (
-            "default_unpruned",
+            "legacy_unpruned",
             7,
             1,
             DpEdgeCost::PiecewiseConstant,

@@ -157,7 +157,7 @@ fn find_best_rotation(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) -> (
 }
 
 /// [`find_best_rotation`] with an arbitrary warp optimiser
-/// `warp(q1, q2) -> γ` (the classic DP closure reproduces it exactly).
+/// `warp(q1, q2) -> γ` (the plain DP closure reproduces it exactly).
 fn find_best_rotation_with<W>(f1: &[f64], f2: &[f64], argvals: &[f64], warp: W) -> (usize, f64)
 where
     W: Fn(&[f64], &[f64]) -> Vec<f64> + Sync,

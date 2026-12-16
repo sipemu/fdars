@@ -5,10 +5,9 @@ use super::pairwise::{align_pair_cfg, elastic_align_pair};
 use super::rbfgs::{rbfgs_warp_multi, RbfgsParams};
 use super::srsf::{reparameterize_curve, srsf_transform};
 use super::{
-    coprime_nbhd, dp_edge_rslope_span, dp_edge_weight, dp_edge_weight_core,
-    dp_edge_weight_linear_core, dp_grid_solve, dp_grid_solve_moves, dp_l2psi_penalty,
-    dp_lambda_penalty, dp_prune_is_exact, refine_srsf_linear, DpEdgeCost, DpMoves,
-    WarpObjectivePenalty,
+    coprime_nbhd, dp_edge_rslope_span, dp_edge_weight_core, dp_edge_weight_linear_core,
+    dp_grid_solve_moves, dp_l2psi_penalty, dp_lambda_penalty, dp_prune_is_exact,
+    refine_srsf_linear, DpEdgeCost, DpMoves, WarpObjectivePenalty,
 };
 use crate::error::FdarError;
 use crate::helpers::{l2_distance, linear_interp, simpsons_weights};
@@ -41,42 +40,6 @@ fn snap_to_grid(t_val: f64, argvals: &[f64]) -> usize {
         }
     }
     best
-}
-
-/// Run DP on a rectangular sub-grid `[sc..=ec] × [sr..=er]`.
-///
-/// Uses global indices for `dp_edge_weight`. Returns the path segment
-/// as a list of `(tc_idx, tr_idx)` pairs from start to end.
-fn dp_segment(
-    q1: &[f64],
-    q2: &[f64],
-    argvals: &[f64],
-    sc: usize,
-    ec: usize,
-    sr: usize,
-    er: usize,
-    lambda: f64,
-) -> Vec<(usize, usize)> {
-    let nc = ec - sc + 1;
-    let nr = er - sr + 1;
-
-    if nc <= 1 || nr <= 1 {
-        return vec![(sc, sr), (ec, er)];
-    }
-
-    // Exact pruning (non-negative edge costs on a strictly increasing grid).
-    let prune = dp_prune_is_exact(argvals, lambda);
-    let path = dp_grid_solve(nr, nc, prune, |local_sr, local_sc, local_tr, local_tc| {
-        let gsr = sr + local_sr;
-        let gsc = sc + local_sc;
-        let gtr = sr + local_tr;
-        let gtc = sc + local_tc;
-        dp_edge_weight(q1, q2, argvals, gsc, gtc, gsr, gtr)
-            + dp_lambda_penalty(argvals, gsc, gtc, gsr, gtr, lambda)
-    });
-
-    // Convert local indices to global
-    path.iter().map(|&(lr, lc)| (sc + lc, sr + lr)).collect()
 }
 
 /// Build DP waypoints from landmark pairs: snap to grid, deduplicate, add endpoints.
@@ -113,9 +76,8 @@ fn segmented_dp_gamma(
     waypoints: &[(usize, usize)],
     lambda: f64,
 ) -> Vec<f64> {
-    let paths = segment_paths(waypoints, |sc, ec, sr, er| {
-        dp_segment(q1n, q2n, argvals, sc, ec, sr, er, lambda)
-    });
+    let cfg = WarpOptimConfig::classic_dp(lambda);
+    let paths = dp_segment_paths_cfg(q1n, q2n, argvals, waypoints, &cfg, lambda);
     paths_to_gamma(&paths, argvals)
 }
 
@@ -195,7 +157,7 @@ fn dp_segment_opts(
 }
 
 /// Segment paths of the landmark-constrained DP under `cfg` with weight
-/// `lambda`; the classic options run the unchanged [`dp_segment`].
+/// `lambda` (the plain function passes the default DP options).
 fn dp_segment_paths_cfg(
     q1n: &[f64],
     q2n: &[f64],
@@ -204,13 +166,6 @@ fn dp_segment_paths_cfg(
     cfg: &WarpOptimConfig,
     lambda: f64,
 ) -> Vec<Vec<(usize, usize)>> {
-    let classic =
-        cfg.dp_seed().is_classic() && (lambda == 0.0 || cfg.penalty == WarpObjectivePenalty::L2Gam);
-    if classic {
-        return segment_paths(waypoints, |sc, ec, sr, er| {
-            dp_segment(q1n, q2n, argvals, sc, ec, sr, er, lambda)
-        });
-    }
     let s = cfg.dp_scl.max(1);
     let refine = |q: &[f64]| {
         if s > 1 {

@@ -8,6 +8,14 @@
 //! the negative-λ probe), so equal hashes prove pruning is bit-identical across
 //! bands, penalties, non-uniform grids, closed curves, R^d curves, planar
 //! curve-shape alignment, landmark-constrained and partial matching.
+//!
+//! GH #102 switched the default DP to fdasrvf 2.6.0's (`nbhd_dim = 10`,
+//! piecewise-linear). The pre-change hashes are now reproduced through the
+//! `*_with_config` entry points with [`WarpOptimConfig::legacy`]; the plain
+//! functions are checked against the default config, pruned and unpruned
+//! (bit-identical, so pruning stays exact on the new default). Paths without a
+//! `WarpOptimConfig` (partial matching, geodesic) are re-pinned in
+//! [`NO_CONFIG_EXPECTED`].
 
 #![allow(clippy::field_reassign_with_default)]
 
@@ -15,11 +23,14 @@ use super::optim::{DpEdgeCost, WarpObjectivePenalty, WarpOptimConfig, WarpOptimM
 use super::{
     coprime_nbhd, curve_geodesic, curve_shape_align_pair, dp_grid_solve_moves, dp_prune_is_exact,
     elastic_align_pair, elastic_align_pair_banded, elastic_align_pair_closed,
-    elastic_align_pair_constrained, elastic_align_pair_nd, elastic_align_pair_with_config,
+    elastic_align_pair_closed_with_config, elastic_align_pair_constrained,
+    elastic_align_pair_constrained_with_config, elastic_align_pair_nd,
+    elastic_align_pair_nd_with_config, elastic_align_pair_with_config,
     elastic_cross_distance_matrix_with_config, elastic_partial_match, elastic_self_distance_matrix,
-    elastic_self_distance_matrix_with_band, karcher_mean, karcher_mean_closed, karcher_mean_nd,
-    karcher_mean_with_band, karcher_mean_with_config, CurveShapeConfig, DpMoves,
-    PartialMatchConfig,
+    elastic_self_distance_matrix_with_band, elastic_self_distance_matrix_with_config, karcher_mean,
+    karcher_mean_closed, karcher_mean_closed_with_config, karcher_mean_nd,
+    karcher_mean_nd_with_config, karcher_mean_with_band, karcher_mean_with_config,
+    CurveShapeConfig, DpMoves, PartialMatchConfig,
 };
 use crate::matrix::{FdCurveSet, FdMatrix};
 
@@ -168,7 +179,6 @@ const CLASSIC_1D_EXPECTED: &[(&str, u64)] = &[
     ("self_dm_band/uni/lam=0.25", 0x0b65_fc2f_b03e_9449),
     ("karcher/uni/lam=0.25", 0xed81_8ef7_f932_a57b),
     ("karcher_band/uni/lam=0.25", 0x571c_5e39_b488_513b),
-    ("pair/uni/lam=-0.5", 0xd064_e6cc_a9db_5c3b),
     ("pair/nonuni/lam=0", 0x3e52_cdca_8309_d8a2),
     ("pair_banded/nonuni/lam=0", 0xa202_4914_7205_0b07),
     ("self_dm/nonuni/lam=0", 0xe6e7_5dc9_eb41_b6f5),
@@ -181,44 +191,94 @@ const CLASSIC_1D_EXPECTED: &[(&str, u64)] = &[
     ("self_dm_band/nonuni/lam=0.25", 0xe223_a9c6_498e_318d),
     ("karcher/nonuni/lam=0.25", 0x585c_029c_43e9_4f4a),
     ("karcher_band/nonuni/lam=0.25", 0x7e1d_35b4_945e_89e3),
-    ("pair/nonuni/lam=-0.5", 0x3e52_cdca_8309_d8a2),
 ];
 
-fn classic_1d_probes() -> Vec<(String, u64)> {
+/// The classic 1-D probes: the plain functions (`cfg = None`) or their
+/// `*_with_config` twins under `cfg` (with `lambda` / `band_frac` set per probe).
+fn classic_1d_probes(cfg: Option<&WarpOptimConfig>) -> Vec<(String, u64)> {
     let mut out = Vec::new();
     for (gname, t) in [("uni", grid(55)), ("nonuni", nonuniform_grid(47))] {
         let d = probe_on(&t, 5);
         let (f1, f2) = (d.row(0), d.row(3));
         for lam in [0.0, 0.25] {
             let tag = |what: &str| format!("{what}/{gname}/lam={lam}");
-            out.push((
-                tag("pair"),
-                pair_hash(&elastic_align_pair(&f1, &f2, &t, lam)),
-            ));
-            let r = elastic_align_pair_banded(&f1, &f2, &t, lam, 0.06);
+            let with = |band: f64| {
+                cfg.map(|c| {
+                    let mut c = c.clone();
+                    c.lambda = lam;
+                    c.band_frac = band;
+                    c
+                })
+            };
+            let r = match with(0.0) {
+                Some(c) => elastic_align_pair_with_config(&f1, &f2, &t, &c).unwrap(),
+                None => elastic_align_pair(&f1, &f2, &t, lam),
+            };
+            out.push((tag("pair"), pair_hash(&r)));
+            let r = match with(0.06) {
+                Some(c) => elastic_align_pair_with_config(&f1, &f2, &t, &c).unwrap(),
+                None => elastic_align_pair_banded(&f1, &f2, &t, lam, 0.06),
+            };
             out.push((tag("pair_banded"), pair_hash(&r)));
-            let s = elastic_self_distance_matrix(&d, &t, lam);
+            let s = match with(0.0) {
+                Some(c) => elastic_self_distance_matrix_with_config(&d, &t, &c).unwrap(),
+                None => elastic_self_distance_matrix(&d, &t, lam),
+            };
             out.push((tag("self_dm"), hash(&[s.as_slice()])));
-            let s = elastic_self_distance_matrix_with_band(&d, &t, lam, Some(0.06));
+            let s = match with(0.06) {
+                Some(c) => elastic_self_distance_matrix_with_config(&d, &t, &c).unwrap(),
+                None => elastic_self_distance_matrix_with_band(&d, &t, lam, Some(0.06)),
+            };
             out.push((tag("self_dm_band"), hash(&[s.as_slice()])));
-            out.push((
-                tag("karcher"),
-                karcher_hash(&karcher_mean(&d, &t, 6, 1e-4, lam)),
-            ));
-            let k = karcher_mean_with_band(&d, &t, 6, 1e-4, lam, Some(0.06));
+            let k = match with(0.0) {
+                Some(c) => karcher_mean_with_config(&d, &t, 6, 1e-4, &c).unwrap(),
+                None => karcher_mean(&d, &t, 6, 1e-4, lam),
+            };
+            out.push((tag("karcher"), karcher_hash(&k)));
+            let k = match with(0.06) {
+                Some(c) => karcher_mean_with_config(&d, &t, 6, 1e-4, &c).unwrap(),
+                None => karcher_mean_with_band(&d, &t, 6, 1e-4, lam, Some(0.06)),
+            };
             out.push((tag("karcher_band"), karcher_hash(&k)));
         }
-        // Negative λ (accepted by the classic functions, penalty inactive):
-        // the gate never prunes it, so this pins the unpruned path.
-        let r = elastic_align_pair(&f1, &f2, &t, -0.5);
-        out.push((format!("pair/{gname}/lam=-0.5"), pair_hash(&r)));
     }
     out
 }
 
+fn unpruned_default() -> WarpOptimConfig {
+    let mut c = WarpOptimConfig::default();
+    c.dp_prune = false;
+    c
+}
+
 #[test]
 fn classic_1d_paths_bit_identical_to_unpruned() {
-    check_all(&classic_1d_probes(), CLASSIC_1D_EXPECTED);
+    // Pre-#102 (unpruned, 35-move) hashes through the legacy DP, pruned.
+    check_all(
+        &classic_1d_probes(Some(&WarpOptimConfig::legacy())),
+        CLASSIC_1D_EXPECTED,
+    );
+    // The plain functions run the default DP, bit-identical to its unpruned fill.
+    let plain = classic_1d_probes(None);
+    assert_eq!(plain, classic_1d_probes(Some(&WarpOptimConfig::default())));
+    assert_eq!(plain, classic_1d_probes(Some(&unpruned_default())));
+    assert_ne!(plain, classic_1d_probes(Some(&WarpOptimConfig::legacy())));
+}
+
+/// Negative λ (accepted by the plain functions, penalty inactive): the gate
+/// never prunes it, so it pins the unpruned fill, which equals the pruned λ = 0
+/// result.
+#[test]
+fn negative_lambda_runs_the_unpruned_fill() {
+    for t in [grid(55), nonuniform_grid(47)] {
+        let d = probe_on(&t, 5);
+        let (f1, f2) = (d.row(0), d.row(3));
+        assert!(!dp_prune_is_exact(&t, -0.5));
+        assert_eq!(
+            pair_hash(&elastic_align_pair(&f1, &f2, &t, -0.5)),
+            pair_hash(&elastic_align_pair(&f1, &f2, &t, 0.0))
+        );
+    }
 }
 
 // ─── 2. Configurable DP: penalties, neighbourhoods, cost models, RBFGS start ─
@@ -380,18 +440,39 @@ const OTHER_EXPECTED: &[(&str, u64)] = &[
     ("curve_shape/open_pen", 0x829a_33c9_de5f_4ec9),
     ("curve_shape/closed", 0x5a58_5024_cd43_cb5b),
     ("constrained/lam=0", 0xf83a_62b5_9fb1_b781),
-    ("partial/lam=0", 0x015e_1384_d3a4_c294),
-    ("geodesic/lam=0", 0x24c3_4044_0bfa_8958),
     ("constrained/lam=0.2", 0xb4f4_7e1e_82e0_1cc7),
-    ("partial/lam=0.2", 0xbb35_588f_ecfc_e4cc),
-    ("geodesic/lam=0.2", 0x33ed_7b8c_0f37_9ac2),
 ];
 
-fn other_probes() -> Vec<(String, u64)> {
+/// Partial matching and the geodesic have no `WarpOptimConfig` argument; their
+/// hashes were re-recorded for the default DP of GH #102. Pre-#102 values
+/// (commit 7d8cefe2): partial λ=0 `0x015e_1384_d3a4_c294`, geodesic λ=0
+/// `0x24c3_4044_0bfa_8958`, partial λ=0.2 `0xbb35_588f_ecfc_e4cc`, geodesic
+/// λ=0.2 `0x33ed_7b8c_0f37_9ac2`.
+const NO_CONFIG_EXPECTED: &[(&str, u64)] = &[
+    ("partial/lam=0", 0xb7f4_4a7c_6d98_607b),
+    ("geodesic/lam=0", 0xdec6_491a_0a80_a3c6),
+    ("partial/lam=0.2", 0xbb35_588f_ecfc_e4cc), // unchanged
+    ("geodesic/lam=0.2", 0x1bc5_e651_5a2e_22a9),
+];
+
+/// Closed, R^d, curve-shape and constrained probes: the plain functions
+/// (`cfg = None`) or their config twins under `cfg` (with `lambda` set).
+fn other_probes(cfg: Option<&WarpOptimConfig>) -> Vec<(String, u64)> {
     let mut out = Vec::new();
     let (pd, pt) = periodic_data(4, 40);
+    let with = |lam: f64| {
+        cfg.map(|c| {
+            let mut c = c.clone();
+            c.lambda = lam;
+            c
+        })
+    };
     for lam in [0.0, 0.3] {
-        let r = elastic_align_pair_closed(&pd.row(0), &pd.row(2), &pt, lam).unwrap();
+        let r = match with(lam) {
+            Some(c) => elastic_align_pair_closed_with_config(&pd.row(0), &pd.row(2), &pt, &c),
+            None => elastic_align_pair_closed(&pd.row(0), &pd.row(2), &pt, lam),
+        }
+        .unwrap();
         out.push((
             format!("closed_pair/lam={lam}"),
             hash(&[
@@ -400,7 +481,11 @@ fn other_probes() -> Vec<(String, u64)> {
                 &[r.distance, r.optimal_rotation as f64],
             ]),
         ));
-        let k = karcher_mean_closed(&pd, &pt, 3, 1e-6, lam).unwrap();
+        let k = match with(lam) {
+            Some(c) => karcher_mean_closed_with_config(&pd, &pt, 3, 1e-6, &c),
+            None => karcher_mean_closed(&pd, &pt, 3, 1e-6, lam),
+        }
+        .unwrap();
         let rots: Vec<f64> = k.rotations.iter().map(|&r| r as f64).collect();
         out.push((
             format!("closed_karcher/lam={lam}"),
@@ -432,7 +517,10 @@ fn other_probes() -> Vec<(String, u64)> {
             .unwrap()
         };
         for lam in [0.0, 0.2] {
-            let r = elastic_align_pair_nd(&one(0), &one(2), &t, lam);
+            let r = match with(lam) {
+                Some(c) => elastic_align_pair_nd_with_config(&one(0), &one(2), &t, &c).unwrap(),
+                None => elastic_align_pair_nd(&one(0), &one(2), &t, lam),
+            };
             let mut parts: Vec<&[f64]> = vec![&r.gamma];
             for f in &r.f_aligned {
                 parts.push(f);
@@ -441,7 +529,11 @@ fn other_probes() -> Vec<(String, u64)> {
             parts.push(&dist);
             out.push((format!("nd_pair/{gname}/lam={lam}"), hash(&parts)));
             let sets: Vec<FdCurveSet> = (0..3).map(one).collect();
-            let k = karcher_mean_nd(&sets, &t, 3, 1e-4, lam).unwrap();
+            let k = match with(lam) {
+                Some(c) => karcher_mean_nd_with_config(&sets, &t, 3, 1e-4, &c),
+                None => karcher_mean_nd(&sets, &t, 3, 1e-4, lam),
+            }
+            .unwrap();
             let mut parts: Vec<&[f64]> = vec![k.gammas.as_slice()];
             for f in &k.mean {
                 parts.push(f);
@@ -473,10 +565,13 @@ fn other_probes() -> Vec<(String, u64)> {
             0.0,
         ),
     ] {
-        let mut cfg = CurveShapeConfig::default();
-        cfg.closed = closed;
-        cfg.lambda = lam;
-        let r = curve_shape_align_pair(&b1, &b2, &cfg).unwrap();
+        let mut sc = CurveShapeConfig::default();
+        sc.closed = closed;
+        sc.lambda = lam;
+        if let Some(c) = cfg {
+            sc.warp_optim = c.clone();
+        }
+        let r = curve_shape_align_pair(&b1, &b2, &sc).unwrap();
         out.push((
             format!("curve_shape/{name}"),
             hash(&[
@@ -490,18 +585,29 @@ fn other_probes() -> Vec<(String, u64)> {
 
     let t = grid(60);
     let d = probe_on(&t, 4);
+    let lm = [(0.35, 0.5), (0.7, 0.8)];
     for lam in [0.0, 0.2] {
-        let r = elastic_align_pair_constrained(
-            &d.row(0),
-            &d.row(3),
-            &t,
-            &[(0.35, 0.5), (0.7, 0.8)],
-            lam,
-        );
+        let r = match with(lam) {
+            Some(c) => {
+                elastic_align_pair_constrained_with_config(&d.row(0), &d.row(3), &t, &lm, &c)
+                    .unwrap()
+            }
+            None => elastic_align_pair_constrained(&d.row(0), &d.row(3), &t, &lm, lam),
+        };
         out.push((
             format!("constrained/lam={lam}"),
             hash(&[&r.gamma, &r.f_aligned, &[r.distance]]),
         ));
+    }
+    out
+}
+
+/// Partial matching and the geodesic (no `WarpOptimConfig` argument).
+fn no_config_probes() -> Vec<(String, u64)> {
+    let mut out = Vec::new();
+    let t = grid(60);
+    let d = probe_on(&t, 4);
+    for lam in [0.0, 0.2] {
         let mut pc = PartialMatchConfig::default();
         pc.lambda = lam;
         let tt = grid(25);
@@ -528,7 +634,14 @@ fn other_probes() -> Vec<(String, u64)> {
 
 #[test]
 fn other_dp_paths_bit_identical_to_unpruned() {
-    check_all(&other_probes(), OTHER_EXPECTED);
+    check_all(
+        &other_probes(Some(&WarpOptimConfig::legacy())),
+        OTHER_EXPECTED,
+    );
+    let plain = other_probes(None);
+    assert_eq!(plain, other_probes(Some(&WarpOptimConfig::default())));
+    assert_eq!(plain, other_probes(Some(&unpruned_default())));
+    check_all(&no_config_probes(), NO_CONFIG_EXPECTED);
 }
 
 // ─── 4. Engine: the gate and the pruned fill itself ─────────────────────────

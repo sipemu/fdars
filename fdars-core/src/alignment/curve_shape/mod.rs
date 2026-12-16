@@ -328,14 +328,17 @@ pub struct CurveShapeConfig {
     /// ```
     #[cfg_attr(feature = "serde", serde(default))]
     pub branch_search: bool,
-    /// Warp optimiser of the reparametrisation step (default: the classic
-    /// 35-move DP, bit-identical to the behaviour before this option).
+    /// Warp optimiser of the reparametrisation step (default: the fdasrvf
+    /// 2.6.0 DP — 63 moves, `nbhd_dim = 10`, piecewise-linear cost — since
+    /// GH #102; [`WarpOptimConfig::legacy`](super::WarpOptimConfig::legacy)
+    /// reproduces the earlier 35-move piecewise-constant DP bit-for-bit).
     ///
     /// The DP restricts `γ'` to the slopes `{dr/dc : dr, dc ≤ nbhd_dim}` of its
     /// moves, so it cannot undo a smooth warp exactly: the self-distance
-    /// `d(β, β∘γ)` stalls at a **grid-independent floor** (≈ 0.02 for the SRVF
-    /// with the default 7-move neighbourhood, see GH #65) instead of shrinking
-    /// with `m`. Recommended settings when that floor matters:
+    /// `d(β, β∘γ)` stalls at a **grid-independent floor** (≈ 0.011 for the
+    /// SRVF with the default neighbourhood, ≈ 0.018 with the legacy 7-move
+    /// one, see GH #65) instead of shrinking with `m`. Recommended settings
+    /// when that floor matters:
     ///
     /// * [`WarpOptimMethod::Rbfgs`](super::WarpOptimMethod::Rbfgs) — Riemannian L-BFGS refinement of a coarse
     ///   DP warp over smooth warps (fdasrsf `method="RBFGS"`, here summed over
@@ -344,8 +347,9 @@ pub struct CurveShapeConfig {
     ///   resampling floor of the exact warp, an order of magnitude below the DP
     ///   floor, and keeps shrinking with `m` (≈ 0.0019 at m = 81, 0.0005 at
     ///   m = 321);
-    /// * `nbhd_dim = 10` + [`DpEdgeCost::PiecewiseLinear`](super::DpEdgeCost::PiecewiseLinear) (fdasrsf `DP2`) —
-    ///   stays a global DP, lowers the floor moderately at ≈ 5× the DP cost.
+    /// * a larger `nbhd_dim` (e.g. 20) with
+    ///   [`DpEdgeCost::PiecewiseLinear`](super::DpEdgeCost::PiecewiseLinear) —
+    ///   stays a global DP, lowers the floor further at a higher DP cost.
     ///
     /// The warp penalty weight is always [`lambda`](Self::lambda) with the
     /// penalty shape `warp_optim.penalty` (`L2Gam` = the classic `∫(γ' − 1)²`);

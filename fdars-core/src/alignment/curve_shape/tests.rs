@@ -468,8 +468,20 @@ fn golden_closed_distances_fdasrsf() {
     let dm = curve_shape_distance(&closed1(100), &moved, &cfg).unwrap();
     assert!((d - D).abs() < 5e-3, "{d} vs {D}");
     assert!((dm - D_MOVED).abs() < 5e-3, "{dm} vs {D_MOVED}");
-    // fdars recovers the exact sample shift and rotation: identical distance
-    assert!((dm - d).abs() < 1e-9, "{dm} vs {d}");
+    // With the legacy (pre-#102) DP fdars recovers the exact sample shift and
+    // rotation: identical distance. With the default fdasrvf 2.6.0 DP both
+    // distances are lower (0.36251 / 0.36321 vs 0.36366), but the stride-4
+    // coarse seed search settles on a neighbouring seed for the moved contour
+    // (a near-tie of the heuristic seed ranking, not of the DP).
+    let mut legacy = cfg.clone();
+    legacy.warp_optim = crate::alignment::WarpOptimConfig::legacy();
+    let dl = curve_shape_distance(&closed1(100), &closed2(100), &legacy).unwrap();
+    let dml = curve_shape_distance(&closed1(100), &moved, &legacy).unwrap();
+    assert!((dml - dl).abs() < 1e-9, "{dml} vs {dl}");
+    assert!(
+        d <= dl && dm <= dml,
+        "default {d} {dm} vs legacy {dl} {dml}"
+    );
 }
 
 #[test]

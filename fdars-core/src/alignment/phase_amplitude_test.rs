@@ -702,7 +702,9 @@ mod tests {
 
     /// GH #88: the default configuration is bit-identical to the GH #62
     /// PERMANOVA-only test (literals captured from the pre-#88 code on this
-    /// exact input), and the new optional results stay `None`.
+    /// exact input), and the new optional results stay `None`. The three
+    /// statistics were re-pinned for GH #102 (default DP = fdasrvf 2.6.0's;
+    /// the test has no warp-optimiser option); the p-values are unchanged.
     #[test]
     fn default_config_bit_identical_to_pre_88() {
         let labels: Vec<usize> = (0..14).map(|i| i % 2).collect();
@@ -721,11 +723,11 @@ mod tests {
         assert_eq!(
             bits,
             [
-                0x4013_84f7_3cd6_3a63,
+                0x4014_8004_1f5c_a5a2, // pre-#102: 0x4013_84f7_3cd6_3a63
                 0x3f94_7ae1_47ae_147b,
-                0x4038_ec5a_5585_4a22,
+                0x4040_83f5_159f_ceb7, // pre-#102: 0x4038_ec5a_5585_4a22
                 0x3f84_7ae1_47ae_147b,
-                0x4026_5616_ad31_ffe1,
+                0x4029_a08b_b01c_d021, // pre-#102: 0x4026_5616_ad31_ffe1
                 0x3f84_7ae1_47ae_147b,
             ]
         );

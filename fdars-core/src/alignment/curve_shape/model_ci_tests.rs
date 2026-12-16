@@ -502,11 +502,19 @@ fn mean_sd(v: &[f64]) -> (f64, f64) {
     (mean, var.sqrt())
 }
 
+/// Validated with the legacy (pre-#102) DP, which is pinned here: fdasrvf's
+/// median is an approximate minimiser of a nearly flat objective, and with the
+/// default fdasrvf 2.6.0 DP our median attains a smaller Σ dᵢ (1.1875, vs
+/// 1.1888 for the legacy-DP median and 1.1929 for fdasrvf's, all under the
+/// default metric) while moving to 10.8% of the spread from fdasrvf's (9.7%
+/// with the legacy DP). The default DP is checked
+/// in [`golden_median_default_dp_improves_objective`].
 #[test]
 fn golden_median_shape_and_covariance_fdasrvf() {
     let m = 60;
     let mut shape = CurveShapeConfig::default();
     shape.rotation = false;
+    shape.warp_optim = crate::alignment::WarpOptimConfig::legacy();
     let curves = golden_curves(m);
     let n_s = 2000;
     let res = curve_shape_confidence_interval(&set(&curves), &shape, &model_cfg(n_s, 1)).unwrap();
@@ -606,4 +614,50 @@ fn von_mises_sampler_matches_its_moments() {
     assert!(s.abs() < 4.0 * 0.2 / (n as f64).sqrt(), "{s}");
     let mut r2 = crate::helpers::seed_for_thread(3, 0);
     assert_eq!(super::model_ci::sample_von_mises(mu, 0.0, &mut r2), mu);
+}
+
+/// The default (fdasrvf 2.6.0) DP: the median attains a Σ dᵢ no larger than
+/// fdasrvf's median and the legacy-DP median (all under the default metric),
+/// and the tangent covariance eigenvalues meet the bounds of
+/// [`golden_median_shape_and_covariance_fdasrvf`].
+#[test]
+fn golden_median_default_dp_improves_objective() {
+    let m = 60;
+    let curves = golden_curves(m);
+    let mut shape = CurveShapeConfig::default();
+    shape.rotation = false;
+    let mut legacy = shape.clone();
+    legacy.warp_optim = crate::alignment::WarpOptimConfig::legacy();
+    let res = curve_shape_confidence_interval(&set(&curves), &shape, &model_cfg(200, 1)).unwrap();
+    let res_l =
+        curve_shape_confidence_interval(&set(&curves), &legacy, &model_cfg(200, 1)).unwrap();
+    let mut r_med = FdMatrix::zeros(2, m);
+    for j in 0..m {
+        r_med[(0, j)] = R_MEDIAN_FULL_X[j];
+        r_med[(1, j)] = R_MEDIAN_FULL_Y[j];
+    }
+    let sum_d = |c: &FdMatrix| -> f64 {
+        curves
+            .iter()
+            .map(|b| curve_shape_distance(c, b, &shape).unwrap())
+            .sum()
+    };
+    let ours = sum_d(&res.mean.mean);
+    let (r_sum, l_sum) = (sum_d(&r_med), sum_d(&res_l.mean.mean));
+    eprintln!("Σd default {ours} fdasrvf {r_sum} legacy {l_sum}");
+    assert!(
+        ours <= r_sum && ours <= l_sum,
+        "Σd {ours} vs fdasrvf {r_sum}, legacy {l_sum}"
+    );
+    let eig = &res.model.as_ref().unwrap().pca.eigenvalues;
+    for k in 0..4 {
+        let rel = (eig[k] / R_EIG_60[k] - 1.0).abs();
+        let drift = (R_EIG_240[k] / R_EIG_60[k] - 1.0).abs();
+        assert!(
+            rel < 2.0 * drift + 0.02,
+            "eigenvalue {k}: {} vs {}",
+            eig[k],
+            R_EIG_60[k]
+        );
+    }
 }

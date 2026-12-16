@@ -838,12 +838,14 @@ fn default_pcn_sampler_is_bit_identical_to_pcn_release() {
     // instead of warping the linear interpolant): every field that does not depend on them
     // (`warp_hash`) and the whole `center_draws = false` result keep their pre-#64 hashes,
     // computed on c038fd46; the full default hash changed from 0x17c8a7166fdb441d.
+    // GH #102: the pins are reproduced with the legacy DP start (`init_warp`).
     let (data, t, _) = synth(31, 0.01, 2);
     let mut cfg = small_cfg(11);
     cfg.n_iter = 300;
     cfg.burn_in = 100;
     cfg.thin = 2;
     cfg.n_chains = 2;
+    cfg.init_warp = WarpOptimConfig::legacy();
     let r = bayesian_align_group(&data, &t, &cfg).unwrap();
     result_hash(&r).assert_close(PCN_RESULT_PIN, 1e-10, "default pCN results");
     warp_hash(&r).assert_close(PCN_RELEASE_WARP_PIN, 1e-10, "pCN warp/σ² results");
@@ -1435,7 +1437,7 @@ fn check_hmc_conditional(beta: f64) {
     let mut cfg = hmc_cfg(1);
     cfg.n_warp_harmonics = 1;
     let prob = Problem::new(&data, &t, &cfg).unwrap();
-    let mut state = ChainState::init(&prob, true).unwrap();
+    let mut state = ChainState::init(&prob, true, &WarpOptimConfig::default()).unwrap();
     state.sigma2 = 0.5;
     // Coarse pass to locate the posterior, then a fine grid over ±10 posterior sd.
     let coarse = quadrature_moments(&prob, &state, (0, beta), [0.0, 0.0], [1.2, 1.2], 401);
@@ -1824,13 +1826,12 @@ fn stuck_chain_in_poor_mode_is_flagged() {
     // Five curves, no centring: one of four infHMC chains (seed 3 + 3) settles in a poor
     // local mode (σ² ≈ 0.6 vs 0.22 for the others; measured 2026-11-26). infHMC moves
     // locally and cannot leave it, which the multi-chain diagnostics must expose.
+    // The poor mode is reached from the legacy (pre-#102) DP start; from the default
+    // DP start no chain of seeds 3, 13, …, 93 enters it (measured 2026-12-16).
     let (data, t) = tiny_data(5);
-    let res = bayesian_align_group(
-        &data,
-        &t,
-        &tiny_problem_cfg(BayesianSampler::InfHmc, 3000, 1, 3),
-    )
-    .unwrap();
+    let mut cfg = tiny_problem_cfg(BayesianSampler::InfHmc, 3000, 1, 3);
+    cfg.init_warp = WarpOptimConfig::legacy();
+    let res = bayesian_align_group(&data, &t, &cfg).unwrap();
     let means: Vec<f64> = res
         .chains
         .iter()
@@ -1908,22 +1909,19 @@ fn hmc_result_hash(r: &BayesianGroupResult) -> ValuePin {
 fn default_infhmc_sampler_is_bit_identical_to_pre_mode_jump_release() {
     // Pinned on 80fb0916 (before the GH #69 mode-jumping options were added): with the
     // new options at their defaults infHMC must keep producing identical results.
+    // GH #102: the pins are reproduced with the legacy DP start (`init_warp`).
     let (data, t, _) = synth(31, 0.01, 2);
     let mut cfg = hmc_cfg(11);
     cfg.n_iter = 300;
     cfg.burn_in = 100;
     cfg.thin = 2;
     cfg.n_chains = 2;
+    cfg.init_warp = WarpOptimConfig::legacy();
     let full = hmc_result_hash(&bayesian_align_group(&data, &t, &cfg).unwrap());
     let (d5, t5) = tiny_data(5);
-    let tiny = hmc_result_hash(
-        &bayesian_align_group(
-            &d5,
-            &t5,
-            &tiny_problem_cfg(BayesianSampler::InfHmc, 600, 1, 3),
-        )
-        .unwrap(),
-    );
+    let mut tiny_cfg = tiny_problem_cfg(BayesianSampler::InfHmc, 600, 1, 3);
+    tiny_cfg.init_warp = WarpOptimConfig::legacy();
+    let tiny = hmc_result_hash(&bayesian_align_group(&d5, &t5, &tiny_cfg).unwrap());
     // the output structure is portable
     assert_eq!(full.0.len(), INFHMC_RESULT_PIN.len());
     assert_eq!(tiny.0.len(), INFHMC_TINY_PIN.len());
@@ -2380,8 +2378,12 @@ fn chain_sigma2_means(res: &BayesianGroupResult) -> Vec<f64> {
         .collect()
 }
 
+/// The stuck-chain fixture: the poor mode is reached from the legacy (pre-#102) DP
+/// start; from the default DP start no chain of seeds 3, 13, …, 93 enters it
+/// (measured 2026-12-16).
 fn pt_cfg(seed: u64, k: usize) -> BayesianGroupConfig {
     let mut c = tiny_problem_cfg(BayesianSampler::InfHmc, 3000, 1, seed);
+    c.init_warp = WarpOptimConfig::legacy();
     c.n_temperatures = k;
     c.pt_min_inv_temp = 0.1;
     c
@@ -2560,7 +2562,7 @@ fn replica_exchange_acceptance_matches_formula() {
     let (data, t) = tiny_data(2);
     let cfg = tiny_problem_cfg(BayesianSampler::InfHmc, 100, 1, 1);
     let prob = Problem::new(&data, &t, &cfg).unwrap();
-    let base = ChainState::init(&prob, true).unwrap();
+    let base = ChainState::init(&prob, true, &WarpOptimConfig::default()).unwrap();
     let sse: f64 = base.sse.iter().sum();
     let ll = |s2: f64| prob.log_likelihood(sse, s2);
     let s2a = sse / (prob.n_curves() * prob.t_len()) as f64; // maximises ℓ

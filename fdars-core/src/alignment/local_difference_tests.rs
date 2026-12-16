@@ -140,8 +140,15 @@ fn scb_option_and_psi_representation_localise_too() {
     assert!(res.amplitude.lower.is_some() && res.amplitude.itp.is_none());
     assert!(res.phase.regions.is_empty(), "{:?}", res.phase.regions);
 
+    // The ψ-representation localisation is seed-sensitive under either DP
+    // (seeds 764–767: the legacy DP reports a spurious early region on 766,
+    // the default fdasrvf 2.6.0 DP on 764 and none on 766/767, while the
+    // default representation localises the shift on all four with both), so
+    // this deterministic regression keeps the DP it was recorded with
+    // (pre-#102 default, `WarpOptimConfig::legacy`).
     let mut cfg = quick_cfg();
     cfg.phase_representation = PhaseRepresentation::Psi;
+    cfg.warp = WarpOptimConfig::legacy();
     let (data, labels) = simulate(764, 20, m, 0.0, 0.1);
     let res = elastic_local_difference_test(&data, &t, &labels, &cfg).unwrap();
     assert!(

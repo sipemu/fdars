@@ -115,7 +115,7 @@ pub(super) fn align_srsf_pair_banded(
 }
 
 /// Align a single SRSF q2 to q1 under a [`WarpOptimConfig`] and return
-/// `(gamma, aligned_q)`. The classic DP config is identical to
+/// `(gamma, aligned_q)`. The plain DP config (`classic_dp`) is identical to
 /// [`align_srsf_pair_banded`].
 fn align_srsf_pair_cfg(
     q1: &[f64],

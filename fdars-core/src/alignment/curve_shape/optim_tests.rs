@@ -78,8 +78,11 @@ fn default_path_outputs(cfgs: &[CurveShapeConfig]) -> Vec<Vec<f64>> {
             push_alignment(&mut out, &curve_shape_align_pair(b1, b2, cfg).unwrap());
         }
     }
+    // The closed pair and the Karcher mean use the first config's warp optimiser.
+    let warp = cfgs[0].warp_optim.clone();
     let mut closed = CurveShapeConfig::default();
     closed.closed = true;
+    closed.warp_optim = warp.clone();
     let b1 = sample(m, c_closed);
     let b2 = sample(m, |t| {
         c_closed((t + 0.1 * (2.0 * PI * t).sin() / (2.0 * PI)) % 1.0)
@@ -94,7 +97,9 @@ fn default_path_outputs(cfgs: &[CurveShapeConfig]) -> Vec<Vec<f64>> {
         sample(m, |t| c_open(gam0(t))),
     ])
     .unwrap();
-    let km = curve_shape_karcher_mean(&set, &CurveShapeConfig::default(), 5, 1e-4).unwrap();
+    let mut kcfg = CurveShapeConfig::default();
+    kcfg.warp_optim = warp;
+    let km = curve_shape_karcher_mean(&set, &kcfg, 5, 1e-4).unwrap();
     out.push(km.mean.as_slice().to_vec());
     out.push(km.distances.clone());
     out
@@ -126,10 +131,18 @@ fn hash_cfgs() -> Vec<CurveShapeConfig> {
 /// depends on the platform libm's last-ulp transcendental results and failed on CI
 /// runners. The summaries below were recorded on 925ef514, which reproduced that hash
 /// bit-for-bit on the recording machine, and are compared at rtol 1e-10.
+///
+/// Since GH #102 the default warp optimiser is the fdasrvf 2.6.0 DP; the
+/// pinned pre-change outputs are reproduced with `warp_optim =
+/// WarpOptimConfig::legacy()`.
 #[test]
 fn default_warp_optim_bit_identical_to_pre_change() {
     let mut pin = ValuePin::new();
-    for f in default_path_outputs(&hash_cfgs()) {
+    let mut cfgs = hash_cfgs();
+    for c in &mut cfgs {
+        c.warp_optim = WarpOptimConfig::legacy();
+    }
+    for f in default_path_outputs(&cfgs) {
         pin.push(&f);
     }
     pin.assert_close(DEFAULT_PATH_PIN, 1e-10, "curve-shape default path");
@@ -287,7 +300,7 @@ fn rbfgs() -> WarpOptimConfig {
 /// The optimiser variants of the diagnosis table.
 fn variants() -> Vec<(&'static str, WarpOptimConfig)> {
     vec![
-        ("dp7", WarpOptimConfig::default()),
+        ("dp7", WarpOptimConfig::legacy()),
         ("dp10+lin", dp2()),
         (
             "dp20+lin",
@@ -358,7 +371,7 @@ fn residual_floor_table() {
                 row += &format!(" {d:>10.5}");
             }
             for (iters, rot) in [(6, true), (2, false)] {
-                for w in [WarpOptimConfig::default(), rbfgs()] {
+                for w in [WarpOptimConfig::legacy(), rbfgs()] {
                     let mut c = shape_cfg(metric, w);
                     c.align_iter = iters;
                     c.rotation = rot;
@@ -367,7 +380,7 @@ fn residual_floor_table() {
                 }
             }
             let res =
-                curve_shape_align_pair(&b1, &b2, &shape_cfg(metric, WarpOptimConfig::default()))
+                curve_shape_align_pair(&b1, &b2, &shape_cfg(metric, WarpOptimConfig::legacy()))
                     .unwrap();
             let err = res
                 .gamma
@@ -419,7 +432,7 @@ fn residual_floor_table() {
         let b2 = sample(m, |t| closed_warped(t, m));
         let mut row = format!("{m:>5}");
         for (w, it) in [
-            (WarpOptimConfig::default(), 2),
+            (WarpOptimConfig::legacy(), 2),
             (dp2(), 2),
             (rbfgs(), 2),
             (rbfgs(), 4),
@@ -525,12 +538,13 @@ fn rd_dp_options_reduce_to_1d_engine() {
     }
 }
 
-/// GH #65 diagnosis as a regression test: the classic DP's self-distance
-/// floor does not shrink with `m` (slope quantisation), the DP2 options lower
-/// it, and RBFGS reaches the resampling floor and keeps shrinking with `m`.
+/// GH #65 diagnosis as a regression test: the classic (legacy, pre-#102
+/// default) DP's self-distance floor does not shrink with `m` (slope
+/// quantisation), the DP2 options (the default since #102) lower it, and RBFGS
+/// reaches the resampling floor and keeps shrinking with `m`.
 #[test]
 fn rbfgs_removes_grid_independent_floor_srvf() {
-    let dp = CurveShapeConfig::default();
+    let dp = shape_cfg(CurveShapeMetric::Srvf, WarpOptimConfig::legacy());
     let fine = shape_cfg(CurveShapeMetric::Srvf, dp2());
     let rb = rbfgs_shape(CurveShapeMetric::Srvf);
     let (dp81, dp161) = (self_distance(81, &dp), self_distance(161, &dp));
@@ -545,8 +559,9 @@ fn rbfgs_removes_grid_independent_floor_srvf() {
     );
     // classic floor ≈ 0.018 at both sizes (does not halve)
     assert!(dp81 > 0.015 && dp161 > 0.015 && dp161 > 0.8 * dp81);
-    // DP2 options: lower floor, still grid-independent
+    // DP2 options: lower floor, still grid-independent; it is the default now.
     assert!(dp2_81 < 0.7 * dp81 && dp2_161 < 0.7 * dp161);
+    assert_eq!(dp2_81, self_distance(81, &CurveShapeConfig::default()));
     // RBFGS: an order of magnitude below the classic floor, within 1.5× of the
     // exact-warp (oracle) resampling floor, and shrinking with m
     assert!(rb81 < 0.003 && rb161 < 0.0015, "{rb81} {rb161}");
@@ -614,14 +629,15 @@ fn rbfgs_invariance_ab_metrics_tight() {
     }
 }
 
-/// Closed contours: warp + seed shift. RBFGS lowers the default DP residual
-/// (≈0.029 at m = 121) by more than half.
+/// Closed contours: warp + seed shift. RBFGS lowers the legacy (pre-#102
+/// default) DP residual (≈0.029 at m = 121) by more than half; the default
+/// fdasrvf 2.6.0 DP already reaches ≈0.023.
 #[test]
 fn rbfgs_closed_contour_residual() {
     let m = 121;
     let b1 = sample(m, c_closed);
     let b2 = sample(m, |t| closed_warped(t, m));
-    let mut dp = CurveShapeConfig::default();
+    let mut dp = shape_cfg(CurveShapeMetric::Srvf, WarpOptimConfig::legacy());
     dp.closed = true;
     let mut rb = rbfgs_shape(CurveShapeMetric::Srvf);
     rb.closed = true;

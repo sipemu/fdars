@@ -95,21 +95,28 @@ fn rbfgs_cfg() -> WarpOptimConfig {
 
 /// Value summaries of every pre-existing entry point this change touches, each
 /// run on the probe data with `lambda ∈ {0, 0.05}`.
+///
+/// Since GH #102 the plain entry points run the fdasrvf 2.6.0 DP; the pinned
+/// pre-change values are reproduced through the `*_with_config` twins with
+/// [`WarpOptimConfig::legacy`] (the plain functions equal the default config,
+/// see the `*_default_config_equals_classic` tests).
 fn pre_change_pin() -> ValuePin {
     let mut out = ValuePin::new();
     let (d, t) = probe_data(5, 50);
     for lam in [0.0, 0.05] {
+        let mut legacy = WarpOptimConfig::legacy();
+        legacy.lambda = lam;
         // N-d pair + Karcher.
         let c1 = curve_2d(&t, 0.0);
         let c2 = curve_2d(&t, 0.06);
-        let r = elastic_align_pair_nd(&c1, &c2, &t, lam);
+        let r = elastic_align_pair_nd_with_config(&c1, &c2, &t, &legacy).unwrap();
         out.push(&r.gamma);
         for f in &r.f_aligned {
             out.push(f);
         }
         out.push(&[r.distance]);
         let set: Vec<FdCurveSet> = (0..4).map(|i| curve_2d(&t, 0.03 * i as f64)).collect();
-        let k = karcher_mean_nd(&set, &t, 4, 1e-4, lam).unwrap();
+        let k = karcher_mean_nd_with_config(&set, &t, 4, 1e-4, &legacy).unwrap();
         for f in &k.mean {
             out.push(f);
         }
@@ -119,7 +126,8 @@ fn pre_change_pin() -> ValuePin {
         // Landmark-constrained.
         let f1 = d.row(0);
         let f2 = d.row(3);
-        let r = elastic_align_pair_constrained(&f1, &f2, &t, &[(0.3, 0.45), (0.62, 0.7)], lam);
+        let lm = [(0.3, 0.45), (0.62, 0.7)];
+        let r = elastic_align_pair_constrained_with_config(&f1, &f2, &t, &lm, &legacy).unwrap();
         out.push(&r.gamma);
         out.push(&r.f_aligned);
         out.push(&[r.distance]);
@@ -128,43 +136,46 @@ fn pre_change_pin() -> ValuePin {
         let mut rc = RobustKarcherConfig::default();
         rc.lambda = lam;
         rc.max_iter = 4;
-        let med = karcher_median(&d, &t, &rc).unwrap();
+        let med = karcher_median_with_config(&d, &t, &rc, &legacy).unwrap();
         out.push(&med.mean);
         out.push(med.gammas.as_slice());
         out.push(&med.weights);
-        let tr = robust_karcher_mean(&d, &t, &rc).unwrap();
+        let tr = robust_karcher_mean_with_config(&d, &t, &rc, &legacy).unwrap();
         out.push(&tr.mean);
         out.push(tr.gammas.as_slice());
         out.push(&tr.weights);
-        let at = align_to_target(&d, &d.row(2), &t, lam);
+        let at = align_to_target_with_config(&d, &d.row(2), &t, &legacy).unwrap();
         out.push(at.gammas.as_slice());
         out.push(at.aligned_data.as_slice());
         out.push(&at.distances);
 
         // Closed Karcher.
         let (pd, pt) = periodic_data(4, 40);
-        let kc = karcher_mean_closed(&pd, &pt, 3, 1e-4, lam).unwrap();
+        let kc = karcher_mean_closed_with_config(&pd, &pt, 3, 1e-4, &legacy).unwrap();
         out.push(&kc.mean);
         out.push(kc.gammas.as_slice());
         out.push(&kc.rotations.iter().map(|&r| r as f64).collect::<Vec<_>>());
 
-        // RBFGS defaults: 1-D pair (L2Gam / L2Psi), Karcher, curve shape.
+        // RBFGS defaults (legacy seed DP): 1-D pair (L2Gam / L2Psi), Karcher,
+        // curve shape.
+        let mut legacy_rb = WarpOptimConfig::legacy();
+        legacy_rb.method = WarpOptimMethod::Rbfgs;
         for pen in [WarpObjectivePenalty::L2Gam, WarpObjectivePenalty::L2Psi] {
-            let mut c = rbfgs_cfg();
+            let mut c = legacy_rb.clone();
             c.lambda = lam;
             c.penalty = pen;
             let r = elastic_align_pair_with_config(&d.row(0), &d.row(4), &t, &c).unwrap();
             out.push(&r.gamma);
             out.push(&[r.distance]);
         }
-        let mut c = rbfgs_cfg();
+        let mut c = legacy_rb.clone();
         c.lambda = lam;
         let km = karcher_mean_with_config(&d, &t, 3, 1e-4, &c).unwrap();
         out.push(&km.mean);
         out.push(km.gammas.as_slice());
         let (b1, b2) = curve_shape_pair(41);
         let mut sc = CurveShapeConfig::default();
-        sc.warp_optim.method = WarpOptimMethod::Rbfgs;
+        sc.warp_optim = legacy_rb;
         sc.lambda = lam;
         let a = curve_shape_align_pair(&b1, &b2, &sc).unwrap();
         out.push(&a.gamma);
@@ -540,7 +551,8 @@ fn nd_rbfgs_lowers_objective_and_recovers_known_warp() {
     let f1 = nd_curve(&t, &|s| s);
     let f2 = nd_curve(&t, &gam0);
     let ginv: Vec<f64> = t.iter().map(|&s| gam0_inv(s)).collect();
-    let dp = elastic_align_pair_nd_with_config(&f1, &f2, &t, &WarpOptimConfig::default()).unwrap();
+    // Baseline: the legacy (pre-#102 default) 35-move piecewise-constant DP.
+    let dp = elastic_align_pair_nd_with_config(&f1, &f2, &t, &WarpOptimConfig::legacy()).unwrap();
     let rb = elastic_align_pair_nd_with_config(&f1, &f2, &t, &rbfgs_cfg()).unwrap();
     let mut dp2 = WarpOptimConfig::default();
     dp2.nbhd_dim = 10;
@@ -653,8 +665,9 @@ fn constrained_landmarks_exact_for_all_optimisers() {
 fn constrained_rbfgs_lowers_objective_and_recovers_known_warp() {
     let (t, f1, f2, ginv, lm) = landmark_case();
     let (q1, q2) = (srsf_single(&f1, &t), srsf_single(&f2, &t));
+    // Baseline: the legacy (pre-#102 default) 35-move piecewise-constant DP.
     let dp =
-        elastic_align_pair_constrained_with_config(&f1, &f2, &t, &lm, &WarpOptimConfig::default())
+        elastic_align_pair_constrained_with_config(&f1, &f2, &t, &lm, &WarpOptimConfig::legacy())
             .unwrap();
     let rb = elastic_align_pair_constrained_with_config(&f1, &f2, &t, &lm, &rbfgs_cfg()).unwrap();
     let (o_dp, o_rb) = (
@@ -993,7 +1006,8 @@ fn rbfgs_seed_uses_dp_options() {
     opts.dp_cost = DpEdgeCost::PiecewiseLinear;
     opts.dp_scl = 2;
     let dp_opt = optimal_warp(&q1, &q2, &t, &opts, None);
-    let dp_def = optimal_warp(&q1, &q2, &t, &WarpOptimConfig::default(), None);
+    // "def" = the legacy (pre-#102 default) DP options.
+    let dp_def = optimal_warp(&q1, &q2, &t, &WarpOptimConfig::legacy(), None);
     assert!(
         maxabs(&dp_opt, &dp_def) > 5e-3,
         "options must change the DP warp"
@@ -1001,7 +1015,8 @@ fn rbfgs_seed_uses_dp_options() {
     let mut r_opt = opts.clone();
     r_opt.method = WarpOptimMethod::Rbfgs;
     r_opt.max_iter = 0;
-    let mut r_def = rbfgs_cfg();
+    let mut r_def = WarpOptimConfig::legacy();
+    r_def.method = WarpOptimMethod::Rbfgs;
     r_def.max_iter = 0;
     let s_opt = optimal_warp(&q1, &q2, &t, &r_opt, None);
     let s_def = optimal_warp(&q1, &q2, &t, &r_def, None);

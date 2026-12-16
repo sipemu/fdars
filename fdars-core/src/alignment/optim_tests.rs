@@ -112,8 +112,13 @@ fn hash_karcher(k: &crate::alignment::KarcherMeanResult) -> u64 {
 /// FNV-1a hashes of the `f64` bit patterns produced by the classic entry
 /// points **before** this change (recorded by running the same probe on
 /// commit c1f088a4 in a scratch worktree). Proves the refactor that threads
-/// `WarpOptimConfig` through the DP / pairwise / Karcher code is bit-identical,
-/// and that the default `WarpOptimConfig` reproduces those results exactly.
+/// `WarpOptimConfig` through the DP / pairwise / Karcher code is bit-identical.
+///
+/// Since GH #102 the plain functions run the fdasrvf 2.6.0 DP; the pinned
+/// pre-change hashes are now reproduced by [`WarpOptimConfig::legacy`] through
+/// the `*_with_config` entry points, and the plain functions equal the default
+/// config. `h_kb` / `h_pen` (no config argument: `karcher_mean_with_band`,
+/// `elastic_align_pair_penalized`) were regenerated for the new default DP.
 #[test]
 fn classic_and_default_config_are_bit_identical_to_pre_change() {
     let (d, t) = probe_data(6, 60);
@@ -127,7 +132,7 @@ fn classic_and_default_config_are_bit_identical_to_pre_change() {
                 0xabce_ac94_b41d_64f8,
                 0x36fc_238e_0c4d_d892,
                 0xc8f3_cd47_a334_8897,
-                0xff39_05a6_00e7_2727,
+                0x1ea4_9b9e_a4b4_7e56, // pre-#102: 0xff39_05a6_00e7_2727
             ],
         ),
         (
@@ -138,17 +143,20 @@ fn classic_and_default_config_are_bit_identical_to_pre_change() {
                 0x2a29_0d67_995d_bc70,
                 0xe81d_36cd_5ec3_a269,
                 0x8979_7554_acf4_fff1,
-                0x5149_2896_5956_315e,
+                0xc471_d9c0_9116_ccdb, // pre-#102: 0x5149_2896_5956_315e
             ],
         ),
     ];
     for (lam, [h_pair, h_self, h_cross, h_k, h_kb, h_pen]) in expected {
         let mut cfg = WarpOptimConfig::default();
         cfg.lambda = lam;
+        let mut legacy = WarpOptimConfig::legacy();
+        legacy.lambda = lam;
         let (f1, f2) = (d.row(0), d.row(3));
 
+        let old = elastic_align_pair_with_config(&f1, &f2, &t, &legacy).unwrap();
+        assert_eq!(hash_pair(&old), h_pair, "pair lam={lam}");
         let classic = elastic_align_pair(&f1, &f2, &t, lam);
-        assert_eq!(hash_pair(&classic), h_pair, "pair lam={lam}");
         let viacfg = elastic_align_pair_with_config(&f1, &f2, &t, &cfg).unwrap();
         assert_eq!(viacfg, classic);
         assert_eq!(
@@ -158,34 +166,45 @@ fn classic_and_default_config_are_bit_identical_to_pre_change() {
             elastic_distance(&f1, &f2, &t, lam).to_bits()
         );
 
-        let s = elastic_self_distance_matrix(&d, &t, lam);
+        let old = elastic_self_distance_matrix_with_config(&d, &t, &legacy).unwrap();
         let mut h = FNV0;
-        fnv(&mut h, s.as_slice());
+        fnv(&mut h, old.as_slice());
         assert_eq!(h, h_self, "self lam={lam}");
+        let s = elastic_self_distance_matrix(&d, &t, lam);
         assert_eq!(
             elastic_self_distance_matrix_with_config(&d, &t, &cfg).unwrap(),
             s
         );
 
-        let c = elastic_cross_distance_matrix(&d, &d2, &t, lam);
+        let old = elastic_cross_distance_matrix_with_config(&d, &d2, &t, &legacy).unwrap();
         let mut h = FNV0;
-        fnv(&mut h, c.as_slice());
+        fnv(&mut h, old.as_slice());
         assert_eq!(h, h_cross, "cross lam={lam}");
+        let c = elastic_cross_distance_matrix(&d, &d2, &t, lam);
         assert_eq!(
             elastic_cross_distance_matrix_with_config(&d, &d2, &t, &cfg).unwrap(),
             c
         );
 
         // m = 60 > 50 and max_iter = 10 exercise the coarse-to-fine phases.
+        let old = karcher_mean_with_config(&d, &t, 10, 1e-4, &legacy).unwrap();
+        assert_eq!(hash_karcher(&old), h_k, "karcher lam={lam}");
         let k = karcher_mean(&d, &t, 10, 1e-4, lam);
-        assert_eq!(hash_karcher(&k), h_k, "karcher lam={lam}");
         assert_eq!(karcher_mean_with_config(&d, &t, 10, 1e-4, &cfg).unwrap(), k);
 
-        let kb = karcher_mean_with_band(&d, &t, 10, 1e-4, lam, Some(0.2));
+        let mut legacy_band = legacy.clone();
+        legacy_band.band_frac = 0.2;
+        let kb = karcher_mean_with_config(&d, &t, 10, 1e-4, &legacy_band).unwrap();
         let mut h = FNV0;
         fnv(&mut h, &kb.mean);
         fnv(&mut h, kb.gammas.as_slice());
         assert_eq!(h, h_kb, "karcher_band lam={lam}");
+        let mut band = cfg.clone();
+        band.band_frac = 0.2;
+        assert_eq!(
+            karcher_mean_with_band(&d, &t, 10, 1e-4, lam, Some(0.2)),
+            karcher_mean_with_config(&d, &t, 10, 1e-4, &band).unwrap()
+        );
 
         let p = elastic_align_pair_penalized(&f1, &f2, &t, lam, WarpPenaltyType::SecondOrder);
         let mut h = FNV0;
@@ -499,7 +518,9 @@ fn rbfgs_is_deterministic() {
 /// Originally an FNV-1a hash of the warp bits (`0x7317_e324_5b93_1fc6`), which depends
 /// on the platform libm's last-ulp results. The summaries were recorded on 925ef514,
 /// which reproduced that hash bit-for-bit on the recording machine, and are compared
-/// at rtol 1e-10.
+/// at rtol 1e-10. Since GH #102 the RBFGS coarse-DP seed follows the default
+/// DP options, so the pin is reproduced with the legacy seed DP
+/// ([`WarpOptimConfig::legacy`]).
 #[test]
 fn rbfgs_1d_bit_identical_to_pre_multichannel() {
     let mut pin = ValuePin::new();
@@ -509,7 +530,8 @@ fn rbfgs_1d_bit_identical_to_pre_multichannel() {
             (0.05, WarpObjectivePenalty::L2Psi),
             (0.02, WarpObjectivePenalty::Roughness),
         ] {
-            let mut cfg = rbfgs_cfg();
+            let mut cfg = WarpOptimConfig::legacy();
+            cfg.method = WarpOptimMethod::Rbfgs;
             cfg.lambda = lam;
             cfg.penalty = pen;
             pin.push(&optimal_warp(&q1, &q2, &t, &cfg, None));
@@ -588,8 +610,8 @@ fn closed_with_refined_optimisers_lowers_residual() {
         elastic_align_pair_closed_with_config, elastic_distance_closed_with_config,
     };
     let (t, f1, f2) = periodic_pair(81);
-    let d0 =
-        elastic_distance_closed_with_config(&f1, &f2, &t, &WarpOptimConfig::default()).unwrap();
+    // Baseline: the legacy (pre-#102 default) 35-move piecewise-constant DP.
+    let d0 = elastic_distance_closed_with_config(&f1, &f2, &t, &WarpOptimConfig::legacy()).unwrap();
     let rb = elastic_align_pair_closed_with_config(&f1, &f2, &t, &rbfgs_cfg()).unwrap();
     let mut dp2 = WarpOptimConfig::default();
     dp2.nbhd_dim = 10;

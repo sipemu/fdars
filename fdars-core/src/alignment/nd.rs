@@ -4,10 +4,10 @@ use super::optim::{check_grid, lambda_factor, optimal_warp, WarpOptimConfig, War
 use super::rbfgs::{rbfgs_warp_multi, RbfgsParams};
 use super::srsf::reparameterize_curve;
 use super::{
-    band_radius, coprime_nbhd, dp_alignment_core, dp_edge_rslope_span, dp_edge_weight,
-    dp_edge_weight_core, dp_edge_weight_linear_core, dp_grid_solve, dp_grid_solve_moves,
-    dp_l2psi_penalty, dp_lambda_penalty, dp_path_to_gamma, dp_prune_is_exact, refine_srsf_linear,
-    DpEdgeCost, DpMoves, WarpObjectivePenalty,
+    band_radius, coprime_nbhd, dp_alignment_core, dp_edge_rslope_span, dp_edge_weight_core,
+    dp_edge_weight_linear_core, dp_grid_solve_moves, dp_l2psi_penalty, dp_lambda_penalty,
+    dp_path_to_gamma, dp_prune_is_exact, refine_srsf_linear, DpEdgeCost, DpMoves,
+    WarpObjectivePenalty,
 };
 use crate::error::FdarError;
 use crate::helpers::{cumulative_trapz, l2_distance, simpsons_weights};
@@ -134,53 +134,30 @@ pub fn srsf_inverse_nd(q: &[Vec<f64>], argvals: &[f64], f0: &[f64]) -> Vec<Vec<f
     result
 }
 
-/// Core DP alignment for R^d SRSFs.
-///
-/// Same DP grid and coprime neighborhood as `dp_alignment_core`, but edge weight
-/// is the sum of `dp_edge_weight` over d dimensions.
+/// Core DP alignment for R^d SRSFs with the default DP engine (fdasrvf
+/// 2.6.0's `nbhd_dim = 10`, piecewise-linear edge cost) and the first-order
+/// `L2Gam` penalty: the edge weight is summed over the d coordinates, each
+/// normalised to unit Euclidean norm. `d = 1` is the 1-D DP.
 fn dp_alignment_core_nd(
     q1: &[Vec<f64>],
     q2: &[Vec<f64>],
     argvals: &[f64],
     lambda: f64,
 ) -> Vec<f64> {
-    let d = q1.len();
-    let m = argvals.len();
-    if m < 2 || d == 0 {
-        return argvals.to_vec();
-    }
-
-    // For d=1, delegate to existing implementation for exact backward compat
-    if d == 1 {
+    if q1.len() == 1 {
         return dp_alignment_core(&q1[0], &q2[0], argvals, lambda);
     }
-
-    // Normalize each dimension's SRSF to unit L2 norm
-    let q1n: Vec<Vec<f64>> = q1
-        .iter()
-        .map(|qk| {
-            let norm = qk.iter().map(|&v| v * v).sum::<f64>().sqrt().max(1e-10);
-            qk.iter().map(|&v| v / norm).collect()
-        })
-        .collect();
-    let q2n: Vec<Vec<f64>> = q2
-        .iter()
-        .map(|qk| {
-            let norm = qk.iter().map(|&v| v * v).sum::<f64>().sqrt().max(1e-10);
-            qk.iter().map(|&v| v / norm).collect()
-        })
-        .collect();
-
-    // Exact pruning (non-negative edge costs on a strictly increasing grid).
-    let prune = dp_prune_is_exact(argvals, lambda);
-    let path = dp_grid_solve(m, m, prune, |sr, sc, tr, tc| {
-        let w: f64 = (0..d)
-            .map(|k| dp_edge_weight(&q1n[k], &q2n[k], argvals, sc, tc, sr, tr))
-            .sum();
-        w + dp_lambda_penalty(argvals, sc, tc, sr, tr, lambda)
-    });
-
-    dp_path_to_gamma(&path, argvals)
+    let cfg = WarpOptimConfig::default();
+    let o = NdDpOpts {
+        nbhd_dim: cfg.nbhd_dim,
+        dp_scl: cfg.dp_scl,
+        dp_cost: cfg.dp_cost,
+        dp_prune: cfg.dp_prune,
+        l2psi: false,
+        lambda,
+        band: None,
+    };
+    dp_alignment_core_nd_opts(q1, q2, argvals, &o)
 }
 
 /// DP options of the R^d shared-warp DP (the DP fields of
@@ -255,9 +232,8 @@ fn dp_alignment_core_nd_opts(
 /// Optimal shared warp of the R^d SRSFs `q2` → `q1` under `cfg` (validated).
 ///
 /// `d = 1` is the 1-D optimiser (as the classic R^d DP delegates to the 1-D
-/// DP). For `d > 1`: the classic DP options without band run the unchanged
-/// [`dp_alignment_core_nd`]; other DP options run
-/// [`dp_alignment_core_nd_opts`]; RBFGS runs the multi-channel solver (data
+/// DP). For `d > 1`: DP runs [`dp_alignment_core_nd_opts`] with `cfg`'s DP
+/// options (the defaults reproduce [`dp_alignment_core_nd`]); RBFGS runs the multi-channel solver (data
 /// term summed over coordinates) seeded by the R^d DP with `cfg`'s DP options
 /// on its coarse grid.
 fn optimal_warp_nd(
@@ -285,14 +261,7 @@ fn optimal_warp_nd(
         band,
     };
     match cfg.method {
-        WarpOptimMethod::Dp => {
-            let classic = cfg.dp_seed().is_classic() && band.is_none();
-            if classic && (lambda == 0.0 || cfg.penalty == WarpObjectivePenalty::L2Gam) {
-                dp_alignment_core_nd(q1, q2, argvals, lambda)
-            } else {
-                dp_alignment_core_nd_opts(q1, q2, argvals, &dp_opts(lambda, band))
-            }
-        }
+        WarpOptimMethod::Dp => dp_alignment_core_nd_opts(q1, q2, argvals, &dp_opts(lambda, band)),
         WarpOptimMethod::Rbfgs => {
             let mut p = RbfgsParams::from_cfg(cfg, lambda, band);
             if cfg.lambda_scale != super::WarpLambdaScale::Native {

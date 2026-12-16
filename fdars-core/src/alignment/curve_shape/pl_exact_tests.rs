@@ -412,17 +412,35 @@ fn exact_lower_bounds_the_curve_shape_dp_and_is_approached() {
     for &(a, b) in &[(1.0, 0.5), (1.0, 1.0), (3.0, 1.0)] {
         let (c1, c2) = (poly_a(), poly_b());
         let exact = ab_elastic_distance_pl(&c1, &c2, a, b).unwrap();
+        // A polygon's SRVF is piecewise constant, the legacy DP's edge-cost
+        // model (35 moves, piecewise-constant); the default DP (GH #102) is
+        // checked separately below.
         let cfg = CurveShapeConfig {
             metric: CurveShapeMetric::Elastic { a, b },
             rotation: false,
             scale: false,
+            warp_optim: crate::alignment::WarpOptimConfig::legacy(),
             ..CurveShapeConfig::default()
         };
-        let mut gaps = Vec::new();
-        for m in [101, 401] {
-            let d = curve_shape_distance(&sample_poly(&c1, m), &sample_poly(&c2, m), &cfg).unwrap();
-            gaps.push((d - exact) / exact);
-        }
+        let gap = |cfg: &CurveShapeConfig, m: usize| {
+            let d = curve_shape_distance(&sample_poly(&c1, m), &sample_poly(&c2, m), cfg).unwrap();
+            (d - exact) / exact
+        };
+        let gaps: Vec<f64> = [101, 401].iter().map(|&m| gap(&cfg, m)).collect();
+        // The default DP integrates the linearly interpolated (corner-rounded)
+        // transform exactly, which dips further below the exact value at small
+        // m; the gap still shrinks with m towards the exact value.
+        let def = CurveShapeConfig {
+            warp_optim: crate::alignment::WarpOptimConfig::default(),
+            ..cfg.clone()
+        };
+        let dgaps: Vec<f64> = [101, 401].iter().map(|&m| gap(&def, m)).collect();
+        eprintln!("a={a} b={b}: legacy {gaps:?} default {dgaps:?}");
+        assert!(
+            dgaps[1].abs() < dgaps[0].abs(),
+            "default a={a} b={b}: {dgaps:?}"
+        );
+        assert!(dgaps[1].abs() < 0.05, "default a={a} b={b}: {dgaps:?}");
         // The sampled polygon's transform (central differences) rounds the
         // corners, an O(1/m) error that can push the DP slightly below the
         // exact value; it shrinks with m, and the remaining gap is the DP

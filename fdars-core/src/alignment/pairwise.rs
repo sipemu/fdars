@@ -15,7 +15,14 @@ use rayon::iter::ParallelIterator;
 /// Align curve f2 to curve f1 using the elastic framework.
 ///
 /// Computes the optimal warping γ such that f2∘γ is as close as possible
-/// to f1 in the elastic (Fisher-Rao) metric.
+/// to f1 in the elastic (Fisher-Rao) metric, by the default dynamic program
+/// (fdasrvf 2.6.0's `optimum.reparam`: 63 coprime moves, `nbhd_dim = 10`,
+/// piecewise-linear edge cost — identical to
+/// [`elastic_align_pair_with_config`] with [`WarpOptimConfig::default`]).
+///
+/// **Behaviour change (GH #102):** up to fdars-core 0.48 this used the 35-move
+/// piecewise-constant DP; pass [`WarpOptimConfig::legacy`] to
+/// [`elastic_align_pair_with_config`] for those results.
 ///
 /// # Arguments
 /// * `f1` — Target curve (length m)
@@ -166,7 +173,7 @@ pub fn elastic_distance_banded(
 /// let f1: Vec<f64> = t.iter().map(|&s| (-(s - 0.4).powi(2) / 0.01).exp()).collect();
 /// let f2: Vec<f64> = t.iter().map(|&s| (-(s - 0.55).powi(2) / 0.01).exp()).collect();
 ///
-/// // Default config == classic DP alignment, bit-for-bit.
+/// // Default config == the plain function (fdasrvf 2.6.0 DP), bit-for-bit.
 /// let dp = elastic_align_pair_with_config(&f1, &f2, &t, &WarpOptimConfig::default()).unwrap();
 /// assert_eq!(dp, elastic_align_pair(&f1, &f2, &t, 0.0));
 ///
@@ -304,7 +311,7 @@ pub fn elastic_cross_distance_matrix_with_config(
 // ─── Internal Helpers with Pre-computed SRSFs ────────────────────────────────
 
 /// [`elastic_align_pair_with_config`] without input validation (`cfg` and
-/// the grid already checked by the caller). The classic DP config is
+/// the grid already checked by the caller). The plain DP config is
 /// identical to [`elastic_align_pair`].
 pub(super) fn align_pair_cfg(
     f1: &[f64],

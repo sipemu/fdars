@@ -12,7 +12,8 @@ use crate::alignment::{
     coprime_nbhd, dp_edge_rslope_span, dp_edge_weight_core, dp_edge_weight_linear_core,
     dp_edge_weight_opts, dp_path_opts, dp_prepare_srsfs, elastic_align_pair,
     elastic_align_pair_with_config, elastic_distance_with_config,
-    elastic_self_distance_matrix_with_config, karcher_mean_with_config, COPRIME_NBHD_7,
+    elastic_self_distance_matrix_with_config, generate_coprime_nbhd, karcher_mean_with_config,
+    COPRIME_NBHD_10, COPRIME_NBHD_7,
 };
 use crate::helpers::linear_interp;
 use crate::matrix::FdMatrix;
@@ -130,6 +131,8 @@ fn coprime_nbhd_sizes_and_order_match_fdasrvf() {
     let counts: Vec<usize> = (1..=10).map(|d| coprime_nbhd(d).len()).collect();
     assert_eq!(counts, [1, 3, 7, 11, 19, 23, 35, 43, 55, 63]);
     assert_eq!(&*coprime_nbhd(7), &COPRIME_NBHD_7[..]);
+    // The default (GH #102) constant table equals the generated one.
+    assert_eq!(&COPRIME_NBHD_10[..], &generate_coprime_nbhd(10)[..]);
     // fdasrsf DP.c `Nbrs[63]` (grid_dim 10), first and last entries in order.
     let n10 = coprime_nbhd(10);
     assert_eq!(
@@ -154,8 +157,11 @@ fn coprime_nbhd_sizes_and_order_match_fdasrvf() {
 
 // ─── Bit-identity ───────────────────────────────────────────────────────────
 
+/// The default DP options (fdasrvf 2.6.0: `nbhd_dim = 10`, piecewise-linear,
+/// GH #102) reproduce the plain functions, and [`WarpOptimConfig::legacy`] is
+/// exactly the explicit pre-#102 options (35 moves, piecewise-constant).
 #[test]
-fn explicit_default_dp_options_reproduce_classic() {
+fn explicit_default_dp_options_reproduce_plain() {
     let (t, q1, q2) = case_a(51);
     let f1: Vec<f64> = q1
         .iter()
@@ -173,12 +179,21 @@ fn explicit_default_dp_options_reproduce_classic() {
         .collect();
     let tn: Vec<f64> = (0..51).map(|i| (i as f64 / 50.0).powf(1.3)).collect();
     for lam in [0.0, 0.3] {
-        let mut cfg = cfg_with(7, 1, DpEdgeCost::PiecewiseConstant, false);
+        let mut cfg = cfg_with(10, 1, DpEdgeCost::PiecewiseLinear, false);
         cfg.lambda = lam;
+        let mut old = cfg_with(7, 1, DpEdgeCost::PiecewiseConstant, false);
+        old.lambda = lam;
+        let mut legacy = WarpOptimConfig::legacy();
+        legacy.lambda = lam;
         for tt in [&t, &tn] {
-            let classic = elastic_align_pair(&f1, &f2, tt, lam);
+            let plain = elastic_align_pair(&f1, &f2, tt, lam);
             let viacfg = elastic_align_pair_with_config(&f1, &f2, tt, &cfg).unwrap();
-            assert_eq!(viacfg, classic, "lam={lam}");
+            assert_eq!(viacfg, plain, "lam={lam}");
+            assert_eq!(
+                elastic_align_pair_with_config(&f1, &f2, tt, &legacy).unwrap(),
+                elastic_align_pair_with_config(&f1, &f2, tt, &old).unwrap(),
+                "legacy lam={lam}"
+            );
         }
     }
 }
@@ -243,8 +258,8 @@ fn pruning_is_bit_identical_to_unpruned() {
         karcher_mean_with_config(&d, &t, 5, 1e-4, &on).unwrap(),
         karcher_mean_with_config(&d, &t, 5, 1e-4, &off).unwrap()
     );
-    // Classic options with pruning equal the classic engine.
-    let classic = cfg_with(7, 1, DpEdgeCost::PiecewiseConstant, true);
+    // Default options with pruning equal the plain function (GH #102).
+    let classic = cfg_with(10, 1, DpEdgeCost::PiecewiseLinear, true);
     let f1 = d.row(0);
     let f2 = d.row(3);
     assert_eq!(
@@ -330,9 +345,9 @@ fn refined_constant_cost_converges_to_linear_cost() {
         let w5 = dp_edge_weight_opts(&a, &b, &o, sc, tc, sr, tr, rs, span);
         assert!((w5 - lin).abs() < 1e-12 * lin.max(1.0));
     }
-    // dp_scl = 1 is literally the classic edge weight.
+    // dp_scl = 1 is literally the legacy (piecewise-constant) edge weight.
     let (a, b) = dp_prepare_srsfs(&q1, &q2, 1);
-    let o = engine_opts(&WarpOptimConfig::default(), &nbhd);
+    let o = engine_opts(&WarpOptimConfig::legacy(), &nbhd);
     let (rs, span) = dp_edge_rslope_span(&t, 3, 6, 2, 9);
     assert_eq!(
         dp_edge_weight_opts(&a, &b, &o, 3, 6, 2, 9, rs, span).to_bits(),
@@ -368,11 +383,11 @@ fn larger_neighbourhood_never_increases_dp_objective() {
 
 /// On a DP-independent objective (exact integral of the linearly interpolated
 /// SRSFs along the warp), the more accurate engines align at least as well as
-/// the classic default.
+/// the legacy (pre-#102 default) 35-move piecewise-constant engine.
 #[test]
 fn accurate_options_lower_the_reference_cost() {
     for (t, q1, q2) in [case_a(41), case_b(41), case_a(101), case_b(81)] {
-        let g0 = optimal_warp(&q1, &q2, &t, &WarpOptimConfig::default(), None);
+        let g0 = optimal_warp(&q1, &q2, &t, &WarpOptimConfig::legacy(), None);
         let c0 = reference_cost(&q1, &q2, &t, &g0, 64);
         for cfg in [
             cfg_with(10, 1, DpEdgeCost::PiecewiseLinear, true),
@@ -384,7 +399,7 @@ fn accurate_options_lower_the_reference_cost() {
             let c = reference_cost(&q1, &q2, &t, &g, 64);
             assert!(
                 c <= c0 * (1.0 + 1e-9),
-                "m={} {:?}/{}/{:?}: {c} > default {c0}",
+                "m={} {:?}/{}/{:?}: {c} > legacy {c0}",
                 t.len(),
                 cfg.nbhd_dim,
                 cfg.dp_scl,
@@ -404,7 +419,7 @@ fn warped_self_distance_residual_decreases() {
     let f = |s: f64| (2.0 * std::f64::consts::PI * s).sin() + 0.6 * bump(s, 0.7, 0.005) + s;
     let f1: Vec<f64> = t.iter().map(|&s| f(s)).collect();
     let f2: Vec<f64> = t.iter().map(|&s| f(s + 0.25 * s * (1.0 - s))).collect();
-    let d0 = elastic_distance_with_config(&f1, &f2, &t, &WarpOptimConfig::default()).unwrap();
+    let d0 = elastic_distance_with_config(&f1, &f2, &t, &WarpOptimConfig::legacy()).unwrap();
     let d_lin10 = elastic_distance_with_config(
         &f1,
         &f2,
@@ -419,7 +434,7 @@ fn warped_self_distance_residual_decreases() {
         &cfg_with(10, 4, DpEdgeCost::PiecewiseConstant, true),
     )
     .unwrap();
-    eprintln!("self-distance: default {d0}  nbhd10+linear {d_lin10}  nbhd10+scl4 {d_scl}");
+    eprintln!("self-distance: legacy {d0}  nbhd10+linear {d_lin10}  nbhd10+scl4 {d_scl}");
     assert!(d0 > 0.0);
     assert!(d_lin10 < d0, "{d_lin10} !< {d0}");
     assert!(d_scl < d0, "{d_scl} !< {d0}");
@@ -487,12 +502,18 @@ fn piecewise_linear_matches_fdasrsf_dp2_golden() {
             eprintln!("{name} prune={prune}: sup |fdars − fdasrsf DP2| = {err:e}");
             assert!(err < 1e-12, "{name}: sup |fdars − fdasrsf DP2| = {err}");
         }
-        // The classic engine is a different (piecewise-constant, 35-move)
+        // Since GH #102 the default DP *is* DP2 with `grid_dim = 10`.
+        let mut d = WarpOptimConfig::default();
+        d.lambda = lam;
+        if g == 10 {
+            let err = maxabs(&optimal_warp(&q1, &q2, &t, &d, None), golden);
+            assert!(err < 1e-12, "{name}: sup |default − fdasrsf DP2| = {err}");
+        }
+        // The legacy engine is a different (piecewise-constant, 35-move)
         // discretisation; report how far it is from DP2 for context.
-        let classic = optimal_warp(&q1, &q2, &t, &WarpOptimConfig::default(), None);
-        eprintln!(
-            "{name}: classic vs DP2 sup diff {}",
-            maxabs(&classic, golden)
-        );
+        let mut legacy = WarpOptimConfig::legacy();
+        legacy.lambda = lam;
+        let legacy = optimal_warp(&q1, &q2, &t, &legacy, None);
+        eprintln!("{name}: legacy vs DP2 sup diff {}", maxabs(&legacy, golden));
     }
 }

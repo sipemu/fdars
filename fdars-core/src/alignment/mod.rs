@@ -7,6 +7,8 @@
 //! - [`srsf_transform_smoothed`] / [`srsf_presmooth`] — optional pre-smoothing
 //!   before the SRSF (fdasrvf `smooth.data` / `f_to_srvf(smooth = TRUE)`)
 //! - [`elastic_align_pair`] — Pairwise curve alignment via dynamic programming
+//!   (by default fdasrvf 2.6.0's DP: 63 coprime moves, piecewise-linear edge cost;
+//!   [`WarpOptimConfig::legacy`] gives the pre-0.49 35-move DP — GH #102)
 //! - [`elastic_distance`] — Elastic (Fisher-Rao) distance between curves
 //! - [`align_to_target`] — Align a set of curves to a common target
 //! - [`karcher_mean`] — Karcher (Fréchet) mean in the elastic metric
@@ -95,6 +97,8 @@ mod wfda;
 mod closed_refine_tests;
 #[cfg(test)]
 mod hygiene_tests;
+#[cfg(test)]
+mod legacy_dp_tests;
 #[cfg(test)]
 mod prune_default_tests;
 #[cfg(test)]
@@ -412,7 +416,8 @@ impl From<RobustKarcherResult> for KarcherMeanResult {
 // ─── Dynamic Programming Alignment ──────────────────────────────────────────
 // Faithful port of fdasrvf's DP algorithm (dp_grid.cpp / dp_nbhd.cpp).
 
-/// Pre-computed coprime neighborhood for nbhd_dim=7 (fdasrvf default).
+/// Pre-computed coprime neighborhood for nbhd_dim=7 (the pre-#102 fdars
+/// default, [`WarpOptimConfig::legacy`]; fdasrvf < 2.5 / fdasrsf `DP`).
 /// All (dr, dc) with 1 ≤ dr, dc ≤ 7 and gcd(dr, dc) = 1.
 /// dr = row delta (q2 direction), dc = column delta (q1 direction).
 #[rustfmt::skip]
@@ -426,6 +431,26 @@ const COPRIME_NBHD_7: [(usize, usize); 35] = [
     (7,1),(7,2),(7,3),(7,4),(7,5),(7,6),
 ];
 
+/// Default DP neighbourhood size: fdasrvf 2.6.0's `nbhd_dim = 10` (63 moves).
+pub(super) const DEFAULT_NBHD_DIM: usize = 10;
+
+/// Pre-computed coprime neighborhood for `nbhd_dim = 10` (63 moves, the
+/// default since GH #102: fdasrvf 2.6.0 `DPQ2` / fdasrsf `DP2`), in fdasrvf's
+/// `dp_generate_nbhd` order (row delta outer), which fixes DP tie-breaking.
+#[rustfmt::skip]
+const COPRIME_NBHD_10: [(usize, usize); 63] = [
+    (1,1),(1,2),(1,3),(1,4),(1,5),(1,6),(1,7),(1,8),(1,9),(1,10),
+    (2,1),(2,3),(2,5),(2,7),(2,9),
+    (3,1),(3,2),(3,4),(3,5),(3,7),(3,8),(3,10),
+    (4,1),(4,3),(4,5),(4,7),(4,9),
+    (5,1),(5,2),(5,3),(5,4),(5,6),(5,7),(5,8),(5,9),
+    (6,1),(6,5),(6,7),
+    (7,1),(7,2),(7,3),(7,4),(7,5),(7,6),(7,8),(7,9),(7,10),
+    (8,1),(8,3),(8,5),(8,7),(8,9),
+    (9,1),(9,2),(9,4),(9,5),(9,7),(9,8),(9,10),
+    (10,1),(10,3),(10,7),(10,9),
+];
+
 /// Compute the edge weight for a move from grid point (sr, sc) to (tr, tc).
 ///
 /// Port of fdasrvf's `dp_edge_weight` for 1-D curves on a shared uniform grid.
@@ -433,6 +458,7 @@ const COPRIME_NBHD_7: [(usize, usize); 35] = [
 /// - `slope = (argvals[tr] - argvals[sr]) / (argvals[tc] - argvals[sc])` = γ'
 /// - Walks through sub-intervals synchronized at both curves' breakpoints,
 ///   accumulating `(q1[idx1] - √slope · q2[idx2])² · dt`.
+#[cfg(test)]
 #[inline]
 pub(super) fn dp_edge_weight(
     q1: &[f64],
@@ -649,15 +675,12 @@ pub(super) struct DpMoves<'a> {
     pub prune: bool,
 }
 
-/// The classic engine: fdasrvf's 35-move `nbhd_dim = 7` set, no pruning
-/// (the unpruned reference fill).
-pub(super) const DP_MOVES_CLASSIC: DpMoves<'static> = DpMoves::classic(false);
-
 impl DpMoves<'static> {
-    /// fdasrvf's 35-move `nbhd_dim = 7` set with the given pruning switch.
-    pub(super) const fn classic(prune: bool) -> Self {
+    /// The default 63-move `nbhd_dim = 10` set (fdasrvf 2.6.0) with the given
+    /// pruning switch.
+    pub(super) const fn default_engine(prune: bool) -> Self {
         Self {
-            nbhd: &COPRIME_NBHD_7,
+            nbhd: &COPRIME_NBHD_10,
             prune,
         }
     }
@@ -676,7 +699,7 @@ impl DpMoves<'static> {
 /// * `argvals` is finite and strictly increasing (every span is positive).
 ///
 /// The check is `O(m)`, negligible next to the `O(m²·|nbhd|)` grid fill. It
-/// gates pruning in every DP entry point routed through [`dp_grid_solve`] /
+/// gates pruning in every DP entry point routed through
 /// [`dp_grid_solve_moves`], so pruning is on by default exactly where it
 /// cannot change a result.
 pub(super) fn dp_prune_is_exact(argvals: &[f64], lambda: f64) -> bool {
@@ -726,32 +749,13 @@ fn dp_relax_cell<const PRUNE: bool, F>(
 thread_local! {
     /// Per-thread reusable DP scratch: `(cost grid, parent pointers)`.
     ///
-    /// The grid fill in [`dp_grid_solve`] allocates two `nrows·ncols` buffers on
+    /// The grid fill in [`dp_grid_solve_moves`] allocates two `nrows·ncols` buffers on
     /// every alignment; in Karcher-mean / distance-matrix routines that is
     /// `n·iters` (or `n²`) allocations of buffers that are cleared and rewritten
     /// anyway. Keeping them in thread-local storage removes the allocator
     /// round-trip while staying compatible with the `iter_maybe_parallel!` outer
     /// loops (each rayon worker gets its own scratch).
     static DP_SCRATCH: RefCell<(Vec<f64>, Vec<u32>)> = const { RefCell::new((Vec::new(), Vec::new())) };
-}
-
-/// Shared DP grid fill + traceback using the classic coprime neighborhood.
-///
-/// `edge_cost(sr, sc, tr, tc)` returns the combined edge weight + penalty for
-/// a move from local (sr, sc) to local (tr, tc). Returns the raw local-index
-/// path from (0,0) to (nrows-1, ncols-1). `prune` enables exact candidate
-/// pruning ([`DpMoves::prune`]); callers pass it only when every edge cost is
-/// non-negative (see [`dp_prune_is_exact`]).
-pub(super) fn dp_grid_solve<F>(
-    nrows: usize,
-    ncols: usize,
-    prune: bool,
-    edge_cost: F,
-) -> Vec<(usize, usize)>
-where
-    F: Fn(usize, usize, usize, usize) -> f64,
-{
-    dp_grid_solve_moves(nrows, ncols, None, DpMoves::classic(prune), edge_cost)
 }
 
 /// Shared DP grid fill + traceback with an explicit move set / pruning
@@ -895,8 +899,9 @@ pub(super) fn dp_path_to_gamma(path: &[(usize, usize)], argvals: &[f64]) -> Vec<
 
 /// Core DP alignment between two SRSFs on a grid.
 ///
-/// Finds the optimal warping γ minimizing ‖q₁ - (q₂∘γ)√γ'‖².
-/// Uses fdasrvf's coprime neighborhood (nbhd_dim=7 → 35 move directions).
+/// Finds the optimal warping γ minimizing ‖q₁ - (q₂∘γ)√γ'‖² with the default
+/// engine ([`DpEngineOptions::DEFAULT`]: fdasrvf 2.6.0's 63-move
+/// `nbhd_dim = 10` neighbourhood, piecewise-linear edge cost).
 /// SRSFs are L2-normalized before alignment (matching fdasrvf's `optimum.reparam`).
 pub(crate) fn dp_alignment_core(q1: &[f64], q2: &[f64], argvals: &[f64], lambda: f64) -> Vec<f64> {
     dp_alignment_core_banded(q1, q2, argvals, lambda, None)
@@ -966,8 +971,8 @@ where
     P: Fn(usize, usize, usize, usize) -> f64,
 {
     let opts = DpEngineOptions {
-        moves: DpMoves::classic(prune),
-        ..DpEngineOptions::CLASSIC
+        moves: DpMoves::default_engine(prune),
+        ..DpEngineOptions::DEFAULT
     };
     dp_alignment_core_opts(q1, q2, argvals, band, &opts, penalty)
 }
@@ -985,12 +990,13 @@ pub(super) struct DpEngineOptions<'a> {
 }
 
 impl DpEngineOptions<'static> {
-    /// The classic engine (35 moves, original grid, piecewise-constant cost),
-    /// unpruned (the reference fill; pruned variants are bit-identical).
-    pub(super) const CLASSIC: Self = Self {
-        moves: DP_MOVES_CLASSIC,
+    /// The default engine (GH #102): fdasrvf 2.6.0's 63-move `nbhd_dim = 10`
+    /// neighbourhood, original grid, piecewise-linear cost, unpruned (the
+    /// reference fill; pruned variants are bit-identical).
+    pub(super) const DEFAULT: Self = Self {
+        moves: DpMoves::default_engine(false),
         scl: 1,
-        cost: DpEdgeCost::PiecewiseConstant,
+        cost: DpEdgeCost::PiecewiseLinear,
     };
 }
 
@@ -1039,7 +1045,7 @@ fn dp_edge_weight_opts(
 }
 
 /// Core DP alignment with an arbitrary additive edge penalty and explicit
-/// engine options. [`DpEngineOptions::CLASSIC`] reproduces
+/// engine options. [`DpEngineOptions::DEFAULT`] reproduces
 /// [`dp_alignment_core_with_penalty`] bit-for-bit (same arithmetic, same
 /// move order).
 pub(super) fn dp_alignment_core_opts<P>(
@@ -1089,7 +1095,7 @@ where
     let (q1n, q2n) = dp_prepare_srsfs(q1, q2, opts.scl);
     let s = opts.scl;
     // Dispatch once on the cost model / refinement so each edge-weight closure
-    // is monomorphic (the classic engine runs exactly its original code).
+    // is monomorphic (the legacy engine runs exactly its original code).
     match (opts.cost, s) {
         (DpEdgeCost::PiecewiseConstant, 1) => dp_path_weighted(
             &q1n,
@@ -1194,7 +1200,8 @@ pub(super) fn gcd(a: usize, b: usize) -> usize {
 }
 
 /// Generate coprime neighborhood: all (i,j) with 1 ≤ i,j ≤ nbhd_dim, gcd(i,j) = 1.
-/// With nbhd_dim=7 this produces 35 pairs, matching fdasrvf's default; the
+/// With nbhd_dim=7 this produces 35 pairs (fdasrvf < 2.5's default), with 10 the
+/// 63 pairs of fdasrvf 2.6.0 / fdasrsf `DP2`; the
 /// order (`i` = row delta outer, `j` = column delta inner) is fdasrvf's
 /// `dp_generate_nbhd` order, which fixes DP tie-breaking.
 pub(super) fn generate_coprime_nbhd(nbhd_dim: usize) -> Vec<(usize, usize)> {
@@ -1209,12 +1216,13 @@ pub(super) fn generate_coprime_nbhd(nbhd_dim: usize) -> Vec<(usize, usize)> {
     pairs
 }
 
-/// Coprime move set for `nbhd_dim`: the `COPRIME_NBHD_7` constant for the
-/// default 7, otherwise generated (fdasrvf/fdasrsf `dp_generate_nbhd`).
+/// Coprime move set for `nbhd_dim`: the `COPRIME_NBHD_10` / `COPRIME_NBHD_7`
+/// constants for the default 10 and the legacy 7, otherwise generated
+/// (fdasrvf/fdasrsf `dp_generate_nbhd`).
 pub(super) fn coprime_nbhd(nbhd_dim: usize) -> std::borrow::Cow<'static, [(usize, usize)]> {
-    if nbhd_dim == 7 {
-        std::borrow::Cow::Borrowed(&COPRIME_NBHD_7)
-    } else {
-        std::borrow::Cow::Owned(generate_coprime_nbhd(nbhd_dim))
+    match nbhd_dim {
+        10 => std::borrow::Cow::Borrowed(&COPRIME_NBHD_10),
+        7 => std::borrow::Cow::Borrowed(&COPRIME_NBHD_7),
+        _ => std::borrow::Cow::Owned(generate_coprime_nbhd(nbhd_dim)),
     }
 }

@@ -10,8 +10,10 @@
 //! R^d, landmark-constrained, robust-Karcher and `align_to_target` variants
 //! such as [`elastic_align_pair_nd_with_config`](super::elastic_align_pair_nd_with_config)
 //! and [`elastic_align_pair_constrained_with_config`](super::elastic_align_pair_constrained_with_config)).
-//! Its default (`Dp` + `L2Gam`, no band, native λ) reproduces the classic
-//! functions bit-for-bit.
+//! Its default (`Dp` + `L2Gam`, no band, native λ, the fdasrvf 2.6.0 DP —
+//! 63-move `nbhd_dim = 10`, piecewise-linear edge cost) reproduces the plain
+//! functions bit-for-bit. [`WarpOptimConfig::legacy`] selects the DP that was
+//! the default before GH #102 (35-move `nbhd_dim = 7`, piecewise-constant cost).
 
 use super::rbfgs::{rbfgs_warp, RbfgsParams};
 use super::{
@@ -27,8 +29,8 @@ use crate::error::FdarError;
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum WarpOptimMethod {
     /// Exact dynamic programming over a coprime move neighbourhood (by default
-    /// the classic 35-move `nbhd_dim = 7` engine; default and exactness
-    /// reference). Tunable via [`WarpOptimConfig::nbhd_dim`],
+    /// fdasrvf 2.6.0's 63-move `nbhd_dim = 10` engine with the piecewise-linear
+    /// edge cost; default and exactness reference). Tunable via [`WarpOptimConfig::nbhd_dim`],
     /// [`dp_scl`](WarpOptimConfig::dp_scl), [`dp_cost`](WarpOptimConfig::dp_cost)
     /// and [`dp_prune`](WarpOptimConfig::dp_prune).
     #[default]
@@ -95,15 +97,16 @@ pub enum WarpObjectivePenalty {
 #[non_exhaustive]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum DpEdgeCost {
-    /// SRSFs constant on each grid interval (left sample) — the classic fdars /
-    /// pre-2.5 fdasrvf `dp_edge_weight` (default).
-    #[default]
+    /// SRSFs constant on each grid interval (left sample) — the pre-#102 fdars
+    /// default ([`WarpOptimConfig::legacy`]) and pre-2.5 fdasrvf `dp_edge_weight`.
     PiecewiseConstant,
     /// SRSFs linear between samples, squared residual integrated exactly
-    /// (`dt·(f0² + f0·f1 + f1²)/3` per sub-interval) — fdasrsf ≥ 2.7.4 `DP2`
-    /// (`DynamicProgrammingQ2`). Exact on uniform grids; on a non-uniform grid
-    /// the sub-interval split uses the same index-space approximation as the
-    /// piecewise-constant model.
+    /// (`dt·(f0² + f0·f1 + f1²)/3` per sub-interval) — fdasrvf 2.6.0 `DPQ2`
+    /// and fdasrsf ≥ 2.7.4 `DP2` (`DynamicProgrammingQ2`); the default since
+    /// GH #102. Exact on uniform grids; on a non-uniform grid the sub-interval
+    /// split uses the same index-space approximation as the piecewise-constant
+    /// model.
+    #[default]
     PiecewiseLinear,
 }
 
@@ -159,10 +162,21 @@ pub enum WarpLambdaScale {
 /// Options for warp optimisation in elastic alignment.
 ///
 /// Sealed (`#[non_exhaustive]`): construct with [`WarpOptimConfig::default`]
-/// and assign fields. The default (`Dp`, `lambda = 0`, `L2Gam`) reproduces
-/// [`elastic_align_pair`](super::elastic_align_pair) and friends bit-for-bit;
-/// `Dp` + `L2Gam` with any `lambda` equals the classic functions called with
-/// that `lambda`.
+/// (or [`WarpOptimConfig::legacy`]) and assign fields. The default (`Dp`,
+/// `lambda = 0`, `L2Gam`, `nbhd_dim = 10`, [`DpEdgeCost::PiecewiseLinear`])
+/// reproduces [`elastic_align_pair`](super::elastic_align_pair) and friends
+/// bit-for-bit; `Dp` + `L2Gam` with any `lambda` equals the plain functions
+/// called with that `lambda`.
+///
+/// # Behaviour change (GH #102)
+///
+/// The default DP is fdasrvf 2.6.0's: 63 coprime moves (`nbhd_dim = 10`) with
+/// the exact piecewise-linear edge cost. It reproduces fdasrvf 2.6.0
+/// `optimum.reparam(method = "DP")` exactly (max |Δγ| ≈ 2e-16). Up to and
+/// including fdars-core 0.48 the default was the 35-move `nbhd_dim = 7`
+/// piecewise-constant DP; [`WarpOptimConfig::legacy`] reproduces those results
+/// bit-for-bit through every entry point that takes a `WarpOptimConfig`
+/// (the `*_with_config` functions, [`CurveShapeConfig::warp_optim`](super::CurveShapeConfig::warp_optim), …).
 ///
 /// # Examples
 ///
@@ -176,25 +190,29 @@ pub enum WarpLambdaScale {
 /// assert!(cfg.validate().is_ok());
 /// ```
 ///
-/// A more accurate dynamic program — fdasrsf `DP2`'s 63-move `grid_dim = 10`
-/// neighbourhood with the exact piecewise-linear cost (exact pruning is on by
-/// default):
+/// The default DP is fdasrvf 2.6.0's 63-move `nbhd_dim = 10` neighbourhood
+/// with the exact piecewise-linear cost (exact pruning is on by default);
+/// [`WarpOptimConfig::legacy`] gives the pre-#102 35-move piecewise-constant DP:
 ///
 /// ```
-/// use fdars_core::alignment::{elastic_align_pair_with_config, DpEdgeCost, WarpOptimConfig};
+/// use fdars_core::alignment::{
+///     elastic_align_pair, elastic_align_pair_with_config, DpEdgeCost, WarpOptimConfig,
+/// };
 ///
 /// let t: Vec<f64> = (0..61).map(|i| i as f64 / 60.0).collect();
 /// let f1: Vec<f64> = t.iter().map(|&s| (-(s - 0.4).powi(2) / 0.01).exp()).collect();
 /// let f2: Vec<f64> = t.iter().map(|&s| (-(s - 0.55).powi(2) / 0.01).exp()).collect();
 ///
-/// let mut cfg = WarpOptimConfig::default();
-/// cfg.nbhd_dim = 10;
-/// cfg.dp_cost = DpEdgeCost::PiecewiseLinear;
+/// let cfg = WarpOptimConfig::default();
+/// assert_eq!((cfg.nbhd_dim, cfg.dp_cost), (10, DpEdgeCost::PiecewiseLinear));
 /// assert!(cfg.dp_prune); // exact pruning is on by default
 /// let fine = elastic_align_pair_with_config(&f1, &f2, &t, &cfg).unwrap();
-/// let classic = elastic_align_pair_with_config(&f1, &f2, &t, &WarpOptimConfig::default()).unwrap();
+/// assert_eq!(fine, elastic_align_pair(&f1, &f2, &t, 0.0)); // the plain function
+///
+/// // Pre-0.49 results (35 moves, piecewise-constant cost):
+/// let legacy = elastic_align_pair_with_config(&f1, &f2, &t, &WarpOptimConfig::legacy()).unwrap();
 /// assert!(fine.gamma.windows(2).all(|w| w[1] >= w[0]));
-/// assert!(fine.distance.is_finite() && classic.distance.is_finite());
+/// assert!(fine.distance.is_finite() && legacy.distance.is_finite());
 /// ```
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -215,8 +233,9 @@ pub struct WarpOptimConfig {
     pub scl: usize,
     /// DP neighbourhood size (fdasrvf `nbhd_dim`, fdasrsf `grid_dim`): the DP
     /// moves are all `(dr, dc)` with `1 ≤ dr, dc ≤ nbhd_dim`, `gcd(dr, dc) = 1`,
-    /// so warp slopes range over `{dr/dc}`. Default `7` (35 moves, the classic
-    /// engine); fdasrsf `DP2` uses `10` (63 moves). Cost grows with the number
+    /// so warp slopes range over `{dr/dc}`. Default `10` (63 moves, fdasrvf
+    /// 2.6.0 / fdasrsf `DP2`); the pre-#102 default was `7` (35 moves,
+    /// [`legacy`](Self::legacy)). Cost grows with the number
     /// of moves (`≈ 0.61·nbhd_dim²`) and the edge length; a larger
     /// neighbourhood contains the smaller one's moves, so the DP optimum of
     /// its own objective can only decrease. Must be in `1..=64`; `1` allows
@@ -231,7 +250,8 @@ pub struct WarpOptimConfig {
     /// effect beyond rounding with [`DpEdgeCost::PiecewiseLinear`] (linear
     /// resampling of a linear interpolant is exact). Must be in `1..=64`. DP only.
     pub dp_scl: usize,
-    /// DP edge-cost model (default [`DpEdgeCost::PiecewiseConstant`]). DP only.
+    /// DP edge-cost model (default [`DpEdgeCost::PiecewiseLinear`]; the
+    /// pre-#102 default was [`DpEdgeCost::PiecewiseConstant`]). DP only.
     pub dp_cost: DpEdgeCost,
     /// DP candidate pruning (fdasrsf ≥ 2.7.4): skip a predecessor whose
     /// accumulated cost already reaches the target cell's best, without
@@ -282,9 +302,9 @@ impl Default for WarpOptimConfig {
             penalty: WarpObjectivePenalty::L2Gam,
             max_iter: 30,
             scl: 3,
-            nbhd_dim: 7,
+            nbhd_dim: super::DEFAULT_NBHD_DIM,
             dp_scl: 1,
-            dp_cost: DpEdgeCost::PiecewiseConstant,
+            dp_cost: DpEdgeCost::PiecewiseLinear,
             dp_prune: true,
             band_frac: 0.0,
             lambda_scale: WarpLambdaScale::Native,
@@ -293,6 +313,40 @@ impl Default for WarpOptimConfig {
 }
 
 impl WarpOptimConfig {
+    /// The DP that was the default up to fdars-core 0.48 (GH #102): the
+    /// 35-move `nbhd_dim = 7` neighbourhood with the piecewise-constant edge
+    /// cost ([`DpEdgeCost::PiecewiseConstant`]); every other field as
+    /// [`default`](Self::default).
+    ///
+    /// Pass it to a `*_with_config` entry point (or set it as
+    /// [`CurveShapeConfig::warp_optim`](super::CurveShapeConfig::warp_optim))
+    /// to reproduce pre-change results bit-for-bit; set `lambda` /
+    /// `band_frac` on it as on the default. Entry points without a
+    /// `WarpOptimConfig` argument always use the default DP.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::alignment::{elastic_align_pair_with_config, DpEdgeCost, WarpOptimConfig};
+    ///
+    /// let legacy = WarpOptimConfig::legacy();
+    /// assert_eq!((legacy.nbhd_dim, legacy.dp_cost), (7, DpEdgeCost::PiecewiseConstant));
+    ///
+    /// let t: Vec<f64> = (0..41).map(|i| i as f64 / 40.0).collect();
+    /// let f1: Vec<f64> = t.iter().map(|&s| (6.0 * s).sin()).collect();
+    /// let f2: Vec<f64> = t.iter().map(|&s| (6.0 * s * s).sin()).collect();
+    /// let old = elastic_align_pair_with_config(&f1, &f2, &t, &legacy).unwrap();
+    /// assert!(old.gamma.windows(2).all(|w| w[1] >= w[0]));
+    /// ```
+    #[must_use]
+    pub fn legacy() -> Self {
+        Self {
+            nbhd_dim: 7,
+            dp_cost: DpEdgeCost::PiecewiseConstant,
+            ..Self::default()
+        }
+    }
+
     /// Check the configuration.
     ///
     /// # Errors
@@ -344,7 +398,8 @@ impl WarpOptimConfig {
         Ok(())
     }
 
-    /// Config equal to the classic first-order DP with penalty weight `lambda`.
+    /// The default DP with the first-order (`L2Gam`) penalty weight `lambda` —
+    /// the configuration of the plain (non-`_with_config`) entry points.
     pub(super) fn classic_dp(lambda: f64) -> Self {
         Self {
             lambda,
@@ -410,13 +465,6 @@ pub(super) struct DpSeed {
     pub dp_prune: bool,
 }
 
-impl DpSeed {
-    /// The classic 35-move, unrefined, piecewise-constant DP.
-    pub(super) fn is_classic(&self) -> bool {
-        self.nbhd_dim == 7 && self.dp_scl == 1 && self.dp_cost == DpEdgeCost::PiecewiseConstant
-    }
-}
-
 /// `scl·E1·E2 / (div·e1·e2)` for multi-channel SRSFs: `E_i` the total
 /// Euclidean norm over all channels and samples, `e_i` the same after linear
 /// resampling `scl` times finer (`div = 1` for 1-D, `d` for the per-channel
@@ -459,7 +507,7 @@ pub(super) fn refined_euclid(q: &[&[f64]], scl: usize) -> f64 {
 
 /// Optimal warp aligning SRSF `q2` to `q1` under `cfg` (assumed validated).
 ///
-/// `band` is an explicit Sakoe–Chiba index radius (the classic banded
+/// `band` is an explicit Sakoe–Chiba index radius (the plain banded
 /// functions); `None` falls back to [`WarpOptimConfig::band_frac`]. The
 /// penalty weight is converted per [`WarpOptimConfig::lambda_scale`].
 /// `Dp` + `L2Gam` with the default DP options runs exactly the arithmetic of

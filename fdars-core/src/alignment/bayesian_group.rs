@@ -170,8 +170,8 @@
 //! interpolant of the template's grid values, whose chord error biased every draw and cut
 //! template coverage to 0.83–0.90 in the same study; they now evaluate the B-spline exactly.
 
-use super::dp_alignment_core;
 use super::karcher::sqrt_mean_inverse;
+use super::optim::{optimal_warp, WarpOptimConfig};
 use super::srsf::{reparameterize_curve, srsf_single};
 use crate::error::FdarError;
 use crate::helpers::{gradient_uniform, linear_interp, trapz};
@@ -289,6 +289,11 @@ pub struct BayesianGroupConfig {
     /// burn-in and chains stuck in poor modes. `false` starts at the identity warps,
     /// as fdasrsf does (`initcoef = 0`).
     pub init_dp: bool,
+    /// Warp optimiser of the `init_dp` start (default
+    /// [`WarpOptimConfig::default`](super::WarpOptimConfig::default): the fdasrvf
+    /// 2.6.0 DP, λ = 0). Set [`WarpOptimConfig::legacy`](super::WarpOptimConfig::legacy)
+    /// to reproduce chains started from the pre-0.49 DP (GH #102).
+    pub init_warp: WarpOptimConfig,
     /// MCMC kernel (default [`BayesianSampler::Pcn`]). The `hmc_*` fields apply only to
     /// [`BayesianSampler::InfHmc`]; `pcn_*` only to [`BayesianSampler::Pcn`].
     pub sampler: BayesianSampler,
@@ -343,6 +348,7 @@ impl Default for BayesianGroupConfig {
             credible_level: 0.95,
             center_draws: true,
             init_dp: true,
+            init_warp: WarpOptimConfig::default(),
             sampler: BayesianSampler::Pcn,
             hmc_step_size: 0.1,
             hmc_max_leapfrog: 10,
@@ -492,6 +498,7 @@ fn validate_dims(data: &FdMatrix, argvals: &[f64]) -> Result<(), FdarError> {
 }
 
 fn validate_chain_config(c: &BayesianGroupConfig) -> Result<(), FdarError> {
+    c.init_warp.validate()?;
     if c.burn_in < 1 || c.burn_in >= c.n_iter {
         return Err(invalid(
             "burn_in",
@@ -1031,7 +1038,7 @@ struct ChainRun {
 }
 
 impl ChainState {
-    fn init(prob: &Problem, init_dp: bool) -> Result<Self, FdarError> {
+    fn init(prob: &Problem, init_dp: bool, init_warp: &WarpOptimConfig) -> Result<Self, FdarError> {
         let n = prob.n_curves();
         // Template start: the curve SRSF closest to the pointwise mean SRSF.
         let t_len = prob.t_len();
@@ -1060,7 +1067,7 @@ impl ChainState {
                     return identity(i);
                 }
                 // DP alignment to the initial template, projected onto the warp basis.
-                let gamma = dp_alignment_core(&template, &q[i], &prob.t, 0.0);
+                let gamma = optimal_warp(&template, &q[i], &prob.t, init_warp, None);
                 prob.warp_from_coef(i, prob.coef_from_gamma(&gamma))
                     .unwrap_or_else(|| identity(i))
             })
@@ -1262,7 +1269,7 @@ fn exchange_states(
 
 fn run_chain(prob: &Problem, cfg: &BayesianGroupConfig, seed: u64) -> Result<ChainRun, FdarError> {
     let mut rng = StdRng::seed_from_u64(seed);
-    let init = ChainState::init(prob, cfg.init_dp)?;
+    let init = ChainState::init(prob, cfg.init_dp, &cfg.init_warp)?;
     let mut reps: Vec<Replica> = temperature_ladder(cfg)
         .into_iter()
         .map(|beta| Replica {

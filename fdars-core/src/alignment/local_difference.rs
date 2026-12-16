@@ -144,7 +144,8 @@ pub struct LocalDifferenceConfig {
     pub max_iter: usize,
     /// Karcher-mean convergence tolerance (default 1e-4).
     pub tol: f64,
-    /// Curve-to-template alignment options (default classic DP, λ = 0).
+    /// Curve-to-template alignment options (default: the default DP — fdasrvf
+    /// 2.6.0, `nbhd_dim = 10`, piecewise-linear — with λ = 0).
     pub warp: WarpOptimConfig,
 }
 

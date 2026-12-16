@@ -65,8 +65,8 @@ All 195 tests pass. Observed errors are measured from the most recent test run.
 | Detrending (linear, polynomial, LOESS, differencing) | 6 | 1e-6 – rank ρ > 0.97 | ≤ 6.66e-15 abs | stats |
 | Decomposition (STL, additive, multiplicative) | 5 | 1e-10 – 1e-3 | ≤ 2.22e-16 abs | stats |
 | Seasonal (FFT period, Lomb-Scargle, SSA, Hilbert, peaks, strength) | 7 | 0.05 rel – rank | ≤ 1.22e-15 abs, ρ = 1.00 | stats, Rssa, pracma |
-| Elastic Alignment (SRSF, pair align, distance matrix) | 6 | 1e-12 abs – 1e-10 rel (2.6.0 DP); 0.03 round-trip | ≤ 5.6e-15 abs, ≤ 3.4e-15 rel | fdasrvf 2.6.0 |
-| Karcher Mean | 1 | ρ > 0.995, L2 < 0.05 | ρ = 0.9992, L2 = 0.015 | fdasrvf 2.6.0 |
+| Elastic Alignment (SRSF, pair align, distance matrix) | 6 | 1e-12 abs – 1e-10 rel (default DP = 2.6.0 DP); 0.03 round-trip | ≤ 5.6e-15 abs, ≤ 3.4e-15 rel | fdasrvf 2.6.0 |
+| Karcher Mean | 1 | ρ > 0.995, L2 < 0.05 | ρ = 0.9993, L2 = 0.016 | fdasrvf 2.6.0 |
 | Elastic Decomposition & Cross Distance | 2 | 1e-10 rel (amplitude, cross); 0.05 abs (FR phase) | ≤ 3.4e-15 rel; phase 0.017 | fdasrvf 2.6.0 |
 | Landmark Registration | 4 | 0.01 – 0.02 | ≤ 0.02 abs | scipy PCHIP |
 | TSRVF (sphere geometry, transport, smoothing) | 6 | 1e-10 – 1e-6 rel | ≤ 2.00e-15 abs | fdasrsf (Python) |
@@ -103,9 +103,10 @@ Algorithms agree conceptually but differ in numerical details:
 - **Lp norms/distances**: R's `fda.usc` uses its own integration weights internally;
   Rust uses Simpson's 1/3. Differences ≤ 1%.
 - **SRSF gradient**: Rust uses 5-point central differences (O(h⁴)); R uses `gradient()`.
-- **Elastic alignment**: fdars' *default* DP is the classic pre-2.5.1 fdasrvf engine;
-  fdasrvf 2.6.0 uses a different DP (see "fdasrvf 2.6.0 references" below). With the
-  equivalent `WarpOptimConfig` fdars matches 2.6.0 to round-off.
+- **Elastic alignment**: since GH #102 fdars' default DP is fdasrvf 2.6.0's
+  (`nbhd_dim = 10`, piecewise-linear cost) and matches it to round-off; the
+  classic pre-2.5.1 engine is `WarpOptimConfig::legacy()` (see "fdasrvf 2.6.0
+  references" below).
 - **FSD/KFSD depth**: Different L2 norm computation between Rust (Simpson's weights)
   and R (`fda.usc`); validated by rank correlation (ρ ≥ 0.97).
 
@@ -138,7 +139,7 @@ Some functions use fundamentally different algorithms or depend on RNG:
 | Eigenvalue indexing | exp(−k), k = 0, 1, ... | exp(−(k−1)), k = 1, 2, ... | Offset corrected |
 | Karcher mean | DP + post-smoothing | fdasrvf `time_warping` | Shape correlation, not pointwise |
 | SRSF derivative | Central differences (= fdasrvf `gradient()`) | fdasrvf ≥ 2.5.1 `f_to_srvf`: cubic-spline derivative | Goldens use the `gradient()` convention |
-| Default DP | Classic: `nbhd_dim = 7`, piecewise-constant cost | fdasrvf ≥ 2.5.1: DPQ2, `nbhd_dim = 10`, linear SRSF | Compared via the equivalent fdars config |
+| Default DP | `nbhd_dim = 10`, piecewise-linear cost (since GH #102; legacy: `nbhd_dim = 7`, piecewise-constant) | fdasrvf ≥ 2.5.1: DPQ2, `nbhd_dim = 10`, linear SRSF | Identical (round-off) |
 | ψ = √γ' stencil | 5-point | Central differences | 0.017 on Fisher-Rao phase distance |
 | Hausdorff distance | 2D point-set metric | 1D sup-norm | Different metrics; rank validated |
 | Random depth | Seeded `StdRng` (ChaCha) | R's Mersenne Twister | Rank correlation (ρ ≥ 0.97) |
@@ -248,11 +249,13 @@ values bit-for-bit but not their `time_warping` results.
   SRSF with `fdasrvf:::gradient()`; the plain `f_to_srvf` values are kept in the
   `fdasrvf_api` block for reference and are not asserted.
 - `optimum.reparam` now runs DPQ2 with `nbhd_dim = 10` and linearly interpolated
-  SRSFs. fdars' default DP is the classic engine (`nbhd_dim = 7`, piecewise-constant
-  cost), and the default stays as it is to keep results unchanged. The equivalent fdars
-  configuration, `WarpOptimConfig { nbhd_dim: 10, dp_cost: DpEdgeCost::PiecewiseLinear,
-  .. }`, reproduces fdasrvf 2.6.0's warps exactly (max |Δγ| = 2.2e-16 over all 30
-  ordered pairs of the first six curves). The distance tests use that configuration.
+  SRSFs. The fdars configuration `WarpOptimConfig { nbhd_dim: 10, dp_cost:
+  DpEdgeCost::PiecewiseLinear, .. }` reproduces fdasrvf 2.6.0's warps exactly (max
+  |Δγ| = 2.2e-16 over all 30 ordered pairs of the first six curves). Since GH #102
+  this is fdars' **default** DP, so the parity checks run on the plain functions
+  (`elastic_align_pair`, `elastic_distance`, the distance matrices, the
+  decomposition). The classic engine (`nbhd_dim = 7`, piecewise-constant cost) is
+  `WarpOptimConfig::legacy()`.
 - The R distance helper used to integrate with trapezoidal weights, while fdars uses
   Simpson's 1/3. That alone accounted for the previous 8.5 % gap on
   `elastic_distance_01`. The helper now uses Simpson weights.
@@ -263,42 +266,40 @@ values bit-for-bit but not their `time_warping` results.
 |------|----------|-------:|------:|-----------------:|
 | `test_alignment_srsf_transform` | SRSF rows 0, 1 (abs) | 0.05 | 1e-12 | 5.6e-15 |
 | `test_alignment_srsf_roundtrip` | vs `srvf_to_f` (abs) | 0.05 | 0.03 | 9.6e-3 |
-| `test_alignment_elastic_distance` | distance 0–1 (rel) | 0.15 | 1e-10 (2.6.0 DP) | 3.4e-15 |
-| `test_alignment_pair_align` | γ, f∘γ with 2.6.0 DP (abs) | — | 1e-10 (new) | 1.1e-16 / 1.0e-15 |
-| `test_alignment_pair_align` | γ, f∘γ with default DP (abs) | 0.05 / 0.1 | unchanged | 0.02 / 0.039 |
-| `test_alignment_karcher_mean` | rank ρ / rel. L2 | 0.99 / 0.05 | 0.995 / 0.05 | 0.9992 / 0.0151 |
-| `test_alignment_distance_matrix` | 5×5 distances (rel) | 0.15 | 1e-10 (2.6.0 DP) | 3.4e-15 |
-| `test_elastic_cross_distance_vs_r` | 3×3 distances (rel) | 0.2 | 1e-10 (2.6.0 DP) | 1.4e-15 |
-| `test_elastic_decomposition_vs_r` | amplitude (rel) | 0.2 | 1e-10 (2.6.0 DP) | 3.4e-15 |
+| `test_alignment_elastic_distance` | distance 0–1 (rel) | 0.15 | 1e-10 (default DP) | 3.4e-15 |
+| `test_alignment_pair_align` | γ, f∘γ with default DP (abs) | — | 1e-10 (new) | 1.1e-16 / 1.0e-15 |
+| `test_alignment_pair_align` | γ, f∘γ with legacy DP (abs) | 0.05 / 0.1 | unchanged | 0.02 / 0.039 |
+| `test_alignment_karcher_mean` | rank ρ / rel. L2 | 0.99 / 0.05 | 0.995 / 0.05 | 0.9993 / 0.0160 |
+| `test_alignment_distance_matrix` | 5×5 distances (rel) | 0.15 | 1e-10 (default DP) | 3.4e-15 |
+| `test_elastic_cross_distance_vs_r` | 3×3 distances (rel) | 0.2 | 1e-10 (default DP) | 1.4e-15 |
+| `test_elastic_decomposition_vs_r` | amplitude (rel) | 0.2 | 1e-10 (default DP) | 3.4e-15 |
 | `test_elastic_decomposition_vs_r` | Fisher-Rao phase (abs) | — | 0.05 (new) | 0.017 |
-| `test_elastic_tolerance_center_vs_r` | rank ρ | 0.97 | 0.98 | 0.9940 |
+| `test_elastic_tolerance_center_vs_r` | rank ρ | 0.97 | 0.98 | 0.9967 |
 | `validate_elastic_vert_fpca` | eigenvalues (rel) / cum. var. | 1e-6 / 1e-6 | 1e-12 / 1e-12 | 8.8e-16 / 2.2e-16 |
 | `validate_elastic_vert_fpca` | \|scores\| (abs) | — | 1e-10 (new) | 8.0e-15 |
 | `validate_elastic_horiz_fpca` | eigenvalues (rel) / cum. var. | 1e-6 / 1e-6 | 5e-9 / 1e-9 | 1.3e-9 / 2.1e-10 |
 | `validate_elastic_horiz_fpca` | \|scores\| (abs) | — | 1e-8 (new) | 2.0e-9 |
 | `validate_elastic_joint_fpca` | eigenvalues (rel) / cum. var. | 1e-6 / 1e-6 | 5e-9 / 1e-9 | 1.0e-9 / 1.9e-10 |
 | `validate_elastic_joint_fpca` | \|scores\| (abs) | — | 1e-6 (new) | 2.7e-7 |
-| `validate_elastic_pcr_vert` | SSE (rel) / fitted / R² | 0.05 / 0.1 / 0.05 | 0.03 / 0.08 / 0.03 | 0.0067 / 0.022 / 0.0065 |
-| `validate_elastic_pcr_horiz` | SSE (rel) / fitted / R² | 0.05 / 0.1 / 0.05 | 0.05 / 0.08 / 0.05 | 0.016 / 0.019 / 0.015 |
-| `validate_elastic_pcr_combined` | SSE (rel) / fitted / R² | 0.05 / 0.1 / 0.05 | 0.01 / 0.08 / 0.01 | 0.0024 / 0.016 / 0.0023 |
+| `validate_elastic_pcr_vert` | SSE (rel) / fitted / R² | 0.05 / 0.1 / 0.05 | 0.03 / 0.08 / 0.03 | 0.0038 / 0.026 / 0.0037 |
+| `validate_elastic_pcr_horiz` | SSE (rel) / fitted / R² | 0.05 / 0.1 / 0.05 | 0.05 / 0.08 / 0.05 | 0.0074 / 0.015 / 0.0070 |
+| `validate_elastic_pcr_combined` | SSE (rel) / fitted / R² | 0.05 / 0.1 / 0.05 | 0.01 / 0.08 / 0.01 | 0.0022 / 0.0070 / 0.0021 |
 | `validate_elastic_amp_changepoint` | CUSUM / statistic (rel) | 0.05 | unchanged | 0.0200 (constant) |
 
 ### Where agreement stays loose, and why
 
-- **Default (classic) DP vs fdasrvf 2.6.0.** The two DP models pick warps up to four
+- **Legacy (classic) DP vs fdasrvf 2.6.0.** The two DP models pick warps up to four
   grid cells apart (max |Δγ| = 0.08 over 30 pairs, one cell = 0.02 for the pair 0–1).
   fdars' elastic distance is computed by re-differentiating f₂∘γ, which reacts
   strongly to warp kinks. A one-cell change moves that distance by up to 36 %
   (5×5 matrix) or 31 % (3×3 cross matrix). This is a difference between DP models,
-  not a bug: with the equivalent configuration the agreement is 1e-15. So the default
-  engine is compared only structurally (symmetry, positivity) and on γ / f∘γ at the
-  old tolerances.
+  not a bug; the default DP (GH #102) agrees to 1e-15, and the legacy engine is
+  compared on γ / f∘γ at the old tolerances.
 - **Karcher mean / elastic tolerance centre / elastic PCR.** fdars runs its own
-  classic-DP Karcher iteration on central-difference SRSFs. `time_warping` uses
-  DPQ2 on spline SRSFs and has its own centring and stopping rules. The estimates
-  differ at the 1–2 % level (relative L2 0.015, PCR SSE ≤ 1.6 %). Running fdars'
-  Karcher mean with the 2.6.0 DP does not close the gap (relative L2 0.016), because
-  the SRSF estimator and the iteration differ too.
+  Karcher iteration on central-difference SRSFs. `time_warping` uses DPQ2 on spline
+  SRSFs and has its own centring and stopping rules. The estimates differ at the 1–2 %
+  level even with the same DP (default DP: relative L2 0.016, PCR SSE ≤ 0.74 %;
+  legacy DP: 0.015, ≤ 1.6 %), because the SRSF estimator and the iteration differ.
 - **Horizontal / joint FPCA (~1e-9).** fdasrvf's `SqrtMean` stops at
   ‖v̄‖ < 1e-8, so fdars' Karcher mean on the ψ-sphere differs by its residual.
 - **Fisher-Rao phase distance (0.017).** For the same warp, fdars computes ψ = √γ'

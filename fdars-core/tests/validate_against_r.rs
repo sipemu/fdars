@@ -1578,17 +1578,9 @@ fn test_stl_decomposition() {
 // Reference: fdasrvf 2.6.0 (`validation/R/validate_alignment.R`, versions in the
 // JSON's `_meta`). SRSFs use the central-difference convention shared by fdars and
 // fdasrvf's `gradient()`; warps come from fdasrvf 2.6.0's default DP
-// (`optimum.reparam`, DPQ2, `nbhd_dim = 10`, linear SRSF interpolation), which fdars
-// reproduces with `fdasrvf26_dp()`. fdars' *default* DP is the classic pre-2.5.1
-// engine (`nbhd_dim = 7`, piecewise-constant cost); see VALIDATION.md for its gap.
-
-/// fdars DP configuration equivalent to fdasrvf 2.6.0's default `optimum.reparam`.
-fn fdasrvf26_dp() -> fdars_core::alignment::WarpOptimConfig {
-    let mut cfg = fdars_core::alignment::WarpOptimConfig::default();
-    cfg.nbhd_dim = 10;
-    cfg.dp_cost = fdars_core::alignment::DpEdgeCost::PiecewiseLinear;
-    cfg
-}
+// (`optimum.reparam`, DPQ2, `nbhd_dim = 10`, linear SRSF interpolation), which is
+// fdars' default DP since GH #102 (before: the classic `nbhd_dim = 7`,
+// piecewise-constant engine, now `WarpOptimConfig::legacy()`; see VALIDATION.md).
 
 #[test]
 fn test_alignment_srsf_transform() {
@@ -1654,14 +1646,11 @@ fn test_alignment_elastic_distance() {
         aligned_dist
     );
 
-    // With fdasrvf 2.6.0's DP the distance matches to round-off (observed 3.4e-15
-    // relative). The default classic DP is not compared: its warp differs from 2.6.0's
-    // by one grid cell, and the re-differentiated distance moves by 36% (VALIDATION.md).
-    let dist_26 =
-        fdars_core::alignment::elastic_distance_with_config(&f1, &f2, &d.argvals, &fdasrvf26_dp())
-            .unwrap();
+    // The default DP is fdasrvf 2.6.0's: the distance matches to round-off
+    // (observed 3.4e-15 relative). The legacy DP's warp differs by one grid cell and
+    // the re-differentiated distance by up to 36% (VALIDATION.md).
     assert_relative_close(
-        dist_26,
+        aligned_dist,
         exp.elastic_distance_01,
         1e-10,
         "elastic_distance_01",
@@ -1699,44 +1688,42 @@ fn test_alignment_pair_align() {
         );
     }
 
-    // Default (classic) DP vs fdasrvf 2.6.0's DP: different DP model, so the warps
-    // differ by up to one grid cell (observed 0.02 = h; aligned curve 0.039).
-    assert_vec_close_abs(
+    // The default DP is fdasrvf 2.6.0's: warp and aligned curve match to round-off
+    // (observed 1.1e-16 / 1.0e-15).
+    assert_eq!(result.f_aligned.len(), d.m, "aligned curve length");
+    assert_vec_close(
         &result.gamma,
         &exp.pair_align_gamma,
-        0.05,
+        1e-10,
         "pair_align_gamma",
     );
-
-    // Aligned curve should match R
-    assert_eq!(result.f_aligned.len(), d.m, "aligned curve length");
-    assert_vec_close_abs(
+    assert_vec_close(
         &result.f_aligned,
         &exp.pair_align_f_aligned,
-        0.1,
+        1e-10,
         "pair_align_f_aligned",
     );
 
-    // fdasrvf 2.6.0-equivalent DP: warp and aligned curve match to round-off
-    // (observed 1.1e-16 / 1.0e-15).
-    let r26 = fdars_core::alignment::elastic_align_pair_with_config(
+    // The legacy (pre-#102) DP is a different DP model: its warps differ by up to
+    // one grid cell (observed 0.02 = h; aligned curve 0.039).
+    let legacy = fdars_core::alignment::elastic_align_pair_with_config(
         &f1,
         &f2,
         &d.argvals,
-        &fdasrvf26_dp(),
+        &fdars_core::alignment::WarpOptimConfig::legacy(),
     )
     .unwrap();
-    assert_vec_close(
-        &r26.gamma,
+    assert_vec_close_abs(
+        &legacy.gamma,
         &exp.pair_align_gamma,
-        1e-10,
-        "pair_align_gamma_dp26",
+        0.05,
+        "pair_align_gamma_legacy",
     );
-    assert_vec_close(
-        &r26.f_aligned,
+    assert_vec_close_abs(
+        &legacy.f_aligned,
         &exp.pair_align_f_aligned,
-        1e-10,
-        "pair_align_f_aligned_dp26",
+        0.1,
+        "pair_align_f_aligned_legacy",
     );
 
     // Distance should be non-negative
@@ -1792,8 +1779,9 @@ fn test_alignment_karcher_mean() {
         var_e += de * de;
     }
     let rho = cov / (var_a * var_e).sqrt().max(1e-10);
-    // vs fdasrvf 2.6.0 time_warping: observed rho = 0.99919, relative L2 = 0.0151
-    // (classic DP + central-difference SRSF vs DPQ2 + spline SRSF inside time_warping).
+    // vs fdasrvf 2.6.0 time_warping: observed rho = 0.99928, relative L2 = 0.0160
+    // (same DP, but central-difference SRSF vs spline SRSF inside time_warping, and
+    // different Karcher iterations; legacy DP: 0.99919 / 0.0151).
     assert!(
         rho > 0.995,
         "karcher_mean: shape correlation too low (rho={:.4})",
@@ -1859,20 +1847,13 @@ fn test_alignment_distance_matrix() {
         }
     }
 
-    // Compare all 10 pairwise distances against fdasrvf 2.6.0 using the equivalent DP
-    // (observed max relative error 3.4e-15; the default classic DP differs by up to
-    // 36%, see VALIDATION.md).
-    let dist26 = fdars_core::alignment::elastic_self_distance_matrix_with_config(
-        &sub,
-        &d.argvals,
-        &fdasrvf26_dp(),
-    )
-    .unwrap();
+    // All 10 pairwise distances match fdasrvf 2.6.0 at the default DP (observed max
+    // relative error 3.4e-15; the legacy DP differs by up to 36%, see VALIDATION.md).
     let r_dist = &exp.distance_matrix_5x5;
     for i in 0..k {
         for j in (i + 1)..k {
             let r_val = r_dist.data[i * r_dist.n + j];
-            assert_relative_close(dist26[(i, j)], r_val, 1e-10, &format!("dist_{}_{}", i, j));
+            assert_relative_close(dist[(i, j)], r_val, 1e-10, &format!("dist_{}_{}", i, j));
         }
     }
 }
@@ -5061,7 +5042,8 @@ fn test_elastic_tolerance_center_vs_r() {
         .expect("elastic_tolerance_band should succeed");
 
         // Center shape should correlate with fdasrvf 2.6.0's time_warping mean
-        // (observed rho = 0.9940; the centres are different Karcher-mean estimates).
+        // (observed rho = 0.9967, legacy DP 0.9940; the centres are different
+        // Karcher-mean estimates).
         assert_ranking_correlated_tol(
             &band.center,
             &elastic_exp.center,
@@ -5291,17 +5273,10 @@ fn test_elastic_decomposition_vs_r() {
             decomp.d_phase
         );
 
-        // Against fdasrvf 2.6.0 use the equivalent DP. Amplitude: observed relative
-        // error 3.4e-15.
-        let r26 = fdars_core::alignment::elastic_align_pair_with_config(
-            &f1,
-            &f2,
-            &d.argvals,
-            &fdasrvf26_dp(),
-        )
-        .unwrap();
+        // The default DP is fdasrvf 2.6.0's. Amplitude: observed relative error 3.4e-15.
+        let r26 = fdars_core::elastic_align_pair(&f1, &f2, &d.argvals, 0.0);
         assert_relative_close(
-            r26.distance,
+            decomp.d_amplitude,
             decomp_exp.amplitude_distance,
             1e-10,
             "amplitude_distance",
@@ -5350,20 +5325,13 @@ fn test_elastic_cross_distance_vs_r() {
         assert_eq!(cross.nrows(), n1);
         assert_eq!(cross.ncols(), n2);
 
-        // Compare with fdasrvf 2.6.0 using the equivalent DP (observed max relative
-        // error 1.4e-15; the default classic DP differs by up to 31%, see VALIDATION.md).
-        let cross26 = fdars_core::alignment::elastic_cross_distance_matrix_with_config(
-            &g1,
-            &g2,
-            &d.argvals,
-            &fdasrvf26_dp(),
-        )
-        .unwrap();
+        // Matches fdasrvf 2.6.0 at the default DP (observed max relative error
+        // 1.4e-15; the legacy DP differs by up to 31%, see VALIDATION.md).
         for i in 0..n1 {
             for j in 0..n2 {
                 let r_val = cross_exp.data[i + j * n1]; // column-major
                 assert_relative_close(
-                    cross26[(i, j)],
+                    cross[(i, j)],
                     r_val,
                     1e-10,
                     &format!("cross_dist_{}_{}", i, j),
@@ -6049,8 +6017,8 @@ fn validate_elastic_pcr_vert() {
     // Alpha (intercept): exact match (mean of y)
     assert_scalar_close(result.alpha, pcr.alpha, 1e-6, "pcr_vert_alpha");
 
-    // vs fdasrvf 2.6.0 (fdars aligns with its own classic-DP Karcher mean, R with
-    // time_warping); observed: SSE 0.67%, fitted 0.022, R² 0.0065.
+    // vs fdasrvf 2.6.0 (fdars aligns with its own Karcher mean, R with time_warping);
+    // observed: SSE 0.38%, fitted 0.026, R² 0.0037 (legacy DP: 0.67%, 0.022, 0.0065).
     assert_relative_close(result.sse, pcr.sse, 0.03, "pcr_vert_sse");
 
     // Number of coefficients
@@ -6113,8 +6081,8 @@ fn validate_elastic_pcr_horiz() {
     // Alpha: exact match
     assert_scalar_close(result.alpha, pcr.alpha, 1e-6, "pcr_horiz_alpha");
 
-    // vs fdasrvf 2.6.0 (fdars aligns with its own classic-DP Karcher mean, R with
-    // time_warping); observed: SSE 1.6%, fitted 0.019, R² 0.015.
+    // vs fdasrvf 2.6.0 (fdars aligns with its own Karcher mean, R with time_warping);
+    // observed: SSE 0.74%, fitted 0.015, R² 0.0070 (legacy DP: 1.6%, 0.019, 0.015).
     assert_relative_close(result.sse, pcr.sse, 0.05, "pcr_horiz_sse");
 
     assert_eq!(
@@ -6171,8 +6139,8 @@ fn validate_elastic_pcr_combined() {
     // Alpha: exact match
     assert_scalar_close(result.alpha, pcr.alpha, 1e-6, "pcr_combined_alpha");
 
-    // vs fdasrvf 2.6.0 (fdars aligns with its own classic-DP Karcher mean, R with
-    // time_warping); observed: SSE 0.24%, fitted 0.016, R² 0.0023.
+    // vs fdasrvf 2.6.0 (fdars aligns with its own Karcher mean, R with time_warping);
+    // observed: SSE 0.22%, fitted 0.0070, R² 0.0021 (legacy DP: 0.24%, 0.016, 0.0023).
     assert_relative_close(result.sse, pcr.sse, 0.01, "pcr_combined_sse");
 
     assert_eq!(

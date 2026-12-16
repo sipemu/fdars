@@ -8,10 +8,9 @@ use crate::alignment::optim::refined_euclid;
 use crate::alignment::periodic_refine::periodic_spline_shift;
 use crate::alignment::rbfgs::{rbfgs_warp_multi, RbfgsParams};
 use crate::alignment::{
-    coprime_nbhd, dp_edge_weight_core, dp_edge_weight_linear_core, dp_grid_solve,
-    dp_grid_solve_moves, dp_l2psi_penalty, dp_lambda_penalty, dp_path_to_gamma, dp_prune_is_exact,
-    refine_srsf_linear, DpEdgeCost, DpMoves, WarpLambdaScale, WarpObjectivePenalty,
-    WarpOptimConfig, WarpOptimMethod,
+    coprime_nbhd, dp_edge_weight_core, dp_edge_weight_linear_core, dp_grid_solve_moves,
+    dp_l2psi_penalty, dp_lambda_penalty, dp_path_to_gamma, dp_prune_is_exact, refine_srsf_linear,
+    DpEdgeCost, DpMoves, WarpLambdaScale, WarpObjectivePenalty, WarpOptimConfig, WarpOptimMethod,
 };
 use crate::error::FdarError;
 use crate::helpers::linear_interp;
@@ -673,49 +672,20 @@ pub(super) fn warp_curve(beta: &FdMatrix, grid: &Grid, gamma: &[f64]) -> FdMatri
     out
 }
 
-/// R^d dynamic-programming reparametrisation: the warp `γ` minimising
-/// `‖q1 − (q2∘γ)√γ'‖²` (the shared fdasrvf coprime-neighbourhood DP engine with
-/// the edge weight summed over coordinates — no per-coordinate renormalisation,
-/// so the R^d Euclidean geometry of the SRVF is preserved).
+/// R^d dynamic-programming reparametrisation with the default DP (fdasrvf
+/// 2.6.0's `nbhd_dim = 10`, piecewise-linear edge cost): the warp `γ`
+/// minimising `‖q1 − (q2∘γ)√γ'‖² + λ∫(γ' − 1)²` (the shared coprime-
+/// neighbourhood DP engine with the edge weight summed over coordinates — no
+/// per-coordinate renormalisation, so the R^d Euclidean geometry of the SRVF is
+/// preserved). Test reference for [`dp_warp_opts`].
+#[cfg(test)]
 pub(super) fn dp_warp(q1: &FdMatrix, q2: &FdMatrix, grid: &Grid, lambda: f64) -> Vec<f64> {
-    let (d, m) = q1.shape();
-    let r1: Vec<Vec<f64>> = (0..d).map(|k| q1.row(k)).collect();
-    let r2: Vec<Vec<f64>> = (0..d).map(|k| q2.row(k)).collect();
-    let mut rslope = [[0.0f64; 8]; 8];
-    for (dr, row) in rslope.iter_mut().enumerate().skip(1) {
-        for (dc, cell) in row.iter_mut().enumerate().skip(1) {
-            *cell = (dr as f64 / dc as f64).sqrt();
-        }
-    }
-    let h = grid.h;
-    let t = &grid.t;
-    // Exact pruning: spans `dc·h` and the λ penalty are non-negative.
-    let prune = h > 0.0 && dp_prune_is_exact(t, lambda);
-    let path = dp_grid_solve(m, m, prune, |sr, sc, tr, tc| {
-        let (dr, dc) = (tr - sr, tc - sc);
-        let rs = rslope[dr][dc];
-        let span = dc as f64 * h;
-        let w: f64 = (0..d)
-            .map(|k| dp_edge_weight_core(&r1[k], &r2[k], sc, tc, sr, tr, rs, span))
-            .sum();
-        w + dp_lambda_penalty(t, sc, tc, sr, tr, lambda)
-    });
-    dp_path_to_gamma(&path, t)
-}
-
-/// Whether `opt` selects exactly the classic R^d DP of [`dp_warp`] (35 moves,
-/// original grid, piecewise-constant cost, first-order `L2Gam` penalty).
-fn is_classic_dp(opt: &WarpOptimConfig) -> bool {
-    opt.method == WarpOptimMethod::Dp
-        && opt.nbhd_dim == 7
-        && opt.dp_scl == 1
-        && opt.dp_cost == DpEdgeCost::PiecewiseConstant
-        && opt.penalty == WarpObjectivePenalty::L2Gam
+    dp_warp_opts(q1, q2, grid, lambda, &WarpOptimConfig::default())
 }
 
 /// Optimal warp of the R^d SRVF `q2` to `q1` under the warp optimiser `opt`
-/// with penalty weight `lambda` (`opt.lambda` is not used). The classic DP
-/// options run [`dp_warp`] unchanged (bit-identical).
+/// with penalty weight `lambda` (`opt.lambda` is not used), converted per
+/// `opt.lambda_scale`.
 pub(super) fn optimal_warp(
     q1: &FdMatrix,
     q2: &FdMatrix,
@@ -724,20 +694,11 @@ pub(super) fn optimal_warp(
     opt: &WarpOptimConfig,
 ) -> Vec<f64> {
     match opt.method {
-        WarpOptimMethod::Dp
-            if is_classic_dp(opt) && opt.lambda_scale == WarpLambdaScale::Native =>
-        {
-            dp_warp(q1, q2, grid, lambda)
-        }
         WarpOptimMethod::Dp => {
             let mut conv = opt.clone();
             conv.lambda = lambda;
             let lam = conv.native_lambda(WarpOptimMethod::Dp, || curve_lambda_factor(q1, q2, opt));
-            if is_classic_dp(opt) {
-                dp_warp(q1, q2, grid, lam)
-            } else {
-                dp_warp_opts(q1, q2, grid, lam, opt)
-            }
+            dp_warp_opts(q1, q2, grid, lam, opt)
         }
         WarpOptimMethod::Rbfgs => rbfgs_warp_curve(q1, q2, grid, lambda, opt),
     }

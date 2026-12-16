@@ -5,8 +5,9 @@
 #![allow(clippy::field_reassign_with_default)]
 
 use crate::alignment::{
-    elastic_align_pair_closed, elastic_outlier_detection, karcher_mean, karcher_mean_closed,
-    ElasticOutlierConfig,
+    elastic_align_pair_closed_with_config, elastic_outlier_detection,
+    karcher_mean_closed_with_config, karcher_mean_with_config, ElasticOutlierConfig,
+    WarpOptimConfig,
 };
 use crate::elastic_fpca::{horiz_fpca, joint_fpca, vert_fpca};
 use crate::matrix::FdMatrix;
@@ -62,7 +63,9 @@ fn periodic_data(n: usize, m: usize) -> (FdMatrix, Vec<f64>) {
 // ─── 1. Closed-curve rotation search: hoisting is bit-identical ─────────────
 
 /// FNV-1a hashes recorded on the pre-change code (commit ce810d5f) with the
-/// exact same probes.
+/// exact same probes. Since GH #102 they are reproduced through the config
+/// entry points with the legacy DP ([`WarpOptimConfig::legacy`]); the plain
+/// closed functions equal the default config (`optim_tests`).
 #[test]
 fn closed_curve_hoist_is_bit_identical_to_pre_change() {
     let (d, t) = periodic_data(5, 48);
@@ -71,14 +74,16 @@ fn closed_curve_hoist_is_bit_identical_to_pre_change() {
         (0.2, 0x1956_4737_9dd0_d6cb, 0x4fcf_4d97_18e9_19a7),
     ];
     for (lam, h_pair, h_k) in expected {
-        let r = elastic_align_pair_closed(&d.row(0), &d.row(3), &t, lam).unwrap();
+        let mut legacy = WarpOptimConfig::legacy();
+        legacy.lambda = lam;
+        let r = elastic_align_pair_closed_with_config(&d.row(0), &d.row(3), &t, &legacy).unwrap();
         let mut h = FNV0;
         fnv(&mut h, &r.gamma);
         fnv(&mut h, &r.f_aligned);
         fnv(&mut h, &[r.distance, r.optimal_rotation as f64]);
         assert_eq!(h, h_pair, "closed pair lam={lam}: got {h:#x}");
 
-        let k = karcher_mean_closed(&d, &t, 4, 1e-6, lam).unwrap();
+        let k = karcher_mean_closed_with_config(&d, &t, 4, 1e-6, &legacy).unwrap();
         let mut h = FNV0;
         fnv(&mut h, &k.mean);
         fnv(&mut h, &k.mean_srsf);
@@ -117,6 +122,11 @@ fn pin_outlier(r: &crate::alignment::ElasticOutlierResult, pin: &mut ValuePin) {
 /// `0xf090_a3df_024f_7ab5`); those depend on the platform libm's last-ulp results.
 /// The summaries were recorded on 925ef514, which reproduced both hashes
 /// bit-for-bit on the recording machine, and are compared at rtol 1e-10.
+///
+/// Re-pinned for GH #102 (default DP = fdasrvf 2.6.0's; `ElasticOutlierConfig`
+/// has no warp-optimiser option): the same outlier (curve 8) is flagged with
+/// both thresholds; distance summaries moved by ≤ 4% (e.g. median distances
+/// 8.589 → 8.227, mean 10.171 → 10.200).
 #[test]
 fn outlier_default_is_bit_identical_to_pre_change() {
     let (d, t) = outlier_probe();
@@ -134,50 +144,51 @@ const OUTLIER_DEFAULT_PIN: &[f64] = &[
     8.0,
     64.0,
     8.0,
-    8.588913909011078,
-    8.588913909011078,
-    33.09673254321138,
-    7.212218055547657,
-    0.8014637004883916,
-    0.8014637004883916,
-    0.6423440632005462,
-    0.8014637004883916,
-    8.588913909011078,
-    8.588913909011078,
-    33.09673254321138,
-    7.212218055547657,
-    3.0958057265775176,
-    3.0958057265775176,
-    1.202142219946005,
-    1.8089472478491437,
+    8.227469772549048,
+    8.227469772549048,
+    32.90704800056357,
+    7.02639008307253,
+    0.7370662075269478,
+    0.7370662075269478,
+    0.5432665942781577,
+    0.7370662075269478,
+    8.227469772549048,
+    8.227469772549048,
+    32.90704800056357,
+    7.02639008307253,
+    3.201954814082843,
+    3.201954814082843,
+    1.2436956056098611,
+    1.9434082420707255,
     8.0,
     8.0,
     64.0,
     8.0,
-    10.17074926107544,
-    10.17074926107544,
-    31.158179222046012,
-    7.660351630365705,
-    0.8683804812825557,
-    0.8683804812825557,
-    0.7540846602725232,
-    0.8683804812825557,
-    10.17074926107544,
-    10.17074926107544,
-    31.158179222046012,
-    7.660351630365705,
-    3.134783242105874,
-    3.134783242105874,
-    1.1527073438975408,
-    1.8626966170321457,
+    10.199823309069693,
+    10.199823309069693,
+    30.66476218795099,
+    7.681762818153953,
+    0.8613619009405029,
+    0.8613619009405029,
+    0.7419443243918368,
+    0.8613619009405029,
+    10.199823309069693,
+    10.199823309069693,
+    30.66476218795099,
+    7.681762818153953,
+    2.9982438673906455,
+    2.9982438673906455,
+    1.0642168155448233,
+    1.830276496203719,
 ];
 
 // ─── 4. Elastic FPCA: parallel loops are bit-identical ──────────────────────
 
+/// The FPCA pins are taken on the Karcher mean of the legacy (pre-#102) DP.
 #[test]
 fn elastic_fpca_is_bit_identical_to_pre_change() {
     let (d, t) = probe_data(12, 41);
-    let km = karcher_mean(&d, &t, 8, 1e-4, 0.0);
+    let km = karcher_mean_with_config(&d, &t, 8, 1e-4, &WarpOptimConfig::legacy()).unwrap();
 
     let v = vert_fpca(&km, &t, 3).unwrap();
     let mut h = FNV0;

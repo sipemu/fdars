@@ -13,6 +13,35 @@ Changed below).
 
 ## [Unreleased]
 
+### Changed
+
+- **⚠ Behaviour change — the default elastic DP is now fdasrvf 2.6.0's (GH #102).
+  Numeric results of every default elastic alignment change; the next release must be a
+  MINOR bump (0.49.0).** `WarpOptimConfig::default()` now uses `nbhd_dim = 10` (63
+  coprime moves) with `dp_cost = DpEdgeCost::PiecewiseLinear`, which reproduces fdasrvf
+  2.6.0 `optimum.reparam(method = "DP")` (DPQ2) exactly (max |Δγ| 2.2e-16 on the
+  validation set). The previous default (35 moves, `nbhd_dim = 7`, piecewise-constant
+  cost) moved warps by up to 4 grid cells and elastic distances by up to 36 %. Every
+  entry point that runs the shared DP switches: `elastic_align_pair` / `_banded` /
+  `_penalized`, `elastic_distance`, the self / cross distance matrices, `align_to_target`,
+  `karcher_mean` (+ banded / median / robust), closed curves, R^d curves (`*_nd`),
+  landmark-constrained and partial matching, `curve_shape_*` (`CurveShapeConfig::warp_optim`
+  default), the RBFGS coarse seed, the geodesic, multi-resolution, Bayesian
+  initialisation (`BayesianGroupConfig::init_dp`) and everything built on them (elastic
+  FPCA / regression / logistic / scalar-on-shape, tolerance bands, changepoint, SPM,
+  clustering, conformal, outlier detection, phase–amplitude and local-difference tests).
+  **To get the old results:** pass `WarpOptimConfig::legacy()` (new; `nbhd_dim = 7`,
+  piecewise-constant, otherwise default) to any `*_with_config` entry point, as
+  `CurveShapeConfig::warp_optim`, `LocalDifferenceConfig::warp`, or the new
+  `BayesianGroupConfig::init_warp`; this reproduces pre-change outputs bit-for-bit
+  (pinned tests). Entry points without a warp-optimiser option (e.g. elastic regression,
+  conformal, partial matching) always use the new default. Runtime: the DP evaluates
+  63 instead of 35 moves with a costlier edge integral — about 5× per pairwise DP
+  (exact pruning, on by default, recovers ~1.7× of it; m = 100: 4.5 → 21.8 ms per pair,
+  m = 200: 17 → 83 ms in `alignment_benchmarks/dp_options`).
+- `BayesianGroupConfig` gains `init_warp: WarpOptimConfig` (warp optimiser of the
+  `init_dp` start; default the default DP).
+
 ### Added
 
 - **Band exceedance regions per curve (GH #100, additive).** New

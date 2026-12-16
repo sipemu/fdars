@@ -17,14 +17,23 @@
 //!
 //! Both tests use `generate_curves(20, 50)` — the same deterministic no-RNG generator as the
 //! criterion harness in `benches/audit_hotpaths.rs`.
+//!
+//! GH #102 switched the default DP to fdasrvf 2.6.0's; the pinned values are reproduced with
+//! `WarpOptimConfig::legacy()` through `elastic_self_distance_matrix_with_config`, and the
+//! plain functions are checked against the default config.
 
 // Golden reference constants are pasted at full printed precision (`{:.17e}`); the extra digits
 // beyond f64's exact representation are intentional (round-trip fidelity), so silence the lint.
 #![allow(clippy::excessive_precision)]
+// Sealed config: external construction is `default()` + field assignment.
+#![allow(clippy::field_reassign_with_default)]
 
 use std::f64::consts::PI;
 
-use fdars_core::alignment::{elastic_self_distance_matrix, elastic_self_distance_matrix_banded};
+use fdars_core::alignment::{
+    elastic_self_distance_matrix, elastic_self_distance_matrix_banded,
+    elastic_self_distance_matrix_with_config, WarpOptimConfig,
+};
 use fdars_core::matrix::FdMatrix;
 
 /// Relative-closeness assertion: `|a-b| <= tol * max(|a|, 1e-12)`.
@@ -60,7 +69,14 @@ fn generate_curves(n: usize, m: usize) -> (FdMatrix, Vec<f64>) {
 #[test]
 fn golden_elastic_self_distance_unbanded_n20_m50() {
     let (data, argvals) = generate_curves(20, 50);
-    let dist = elastic_self_distance_matrix(&data, &argvals, 0.0);
+    let dist =
+        elastic_self_distance_matrix_with_config(&data, &argvals, &WarpOptimConfig::legacy())
+            .unwrap();
+    assert_eq!(
+        elastic_self_distance_matrix(&data, &argvals, 0.0),
+        elastic_self_distance_matrix_with_config(&data, &argvals, &WarpOptimConfig::default())
+            .unwrap()
+    );
 
     // Structural invariants.
     assert_eq!(dist.shape(), (20, 20));
@@ -102,7 +118,15 @@ fn golden_elastic_self_distance_unbanded_n20_m50() {
 #[test]
 fn golden_elastic_self_distance_banded_n20_m50() {
     let (data, argvals) = generate_curves(20, 50);
-    let dist = elastic_self_distance_matrix_banded(&data, &argvals, 0.0, 0.1);
+    let mut legacy = WarpOptimConfig::legacy();
+    legacy.band_frac = 0.1;
+    let dist = elastic_self_distance_matrix_with_config(&data, &argvals, &legacy).unwrap();
+    let mut banded = WarpOptimConfig::default();
+    banded.band_frac = 0.1;
+    assert_eq!(
+        elastic_self_distance_matrix_banded(&data, &argvals, 0.0, 0.1),
+        elastic_self_distance_matrix_with_config(&data, &argvals, &banded).unwrap()
+    );
 
     // Structural invariants.
     assert_eq!(dist.shape(), (20, 20));
