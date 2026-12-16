@@ -27,6 +27,31 @@
 //! jumping each time to the smallest corner ratio `Y/X` above the current
 //! slope. A longest-path dynamic program over the grid vertices then gives the
 //! exact supremum in `O(N1² N2² (N1 + N2))` operations.
+//!
+//! **Slope-window pruning** (Lahiri et al. Theorem 6(3), which Bauer et al.
+//! §4.1 inherit "verbatim" for the rectangular weight `κ ≥ 0`). If a P-segment
+//! ends at vertex `(i1, j1)` with final slope `H_A` in cell `A`, and the next
+//! P-segment starts — directly or after an N-segment — at `(i2, j2)` with
+//! initial slope `H_B` in cell `B`, then `H_B = µ² H_A` with
+//! `µ ∈ [D²/(AB), AB/C²]`, where `C = κ(column of A, row of B)`,
+//! `D = κ(column of B, row of A)`; the lower bound drops if `D = 0`, the upper
+//! one if `C = 0`. The proof is a *strict* local improvement (bending the
+//! corner through `D` resp. `C`), so every optimal matching built from P- and
+//! N-segments obeys it at every transition, whatever its prefix. Hence the
+//! dynamic program may restrict the sweep from a vertex to the window given
+//! by the last P-segment of the *stored* best path into it: along any optimal
+//! matching γ, the stored prefix followed by the rest of γ is again optimal,
+//! so its next P-segment lies in the window and is still relaxed (induction
+//! over the vertices of γ; edge moves are never pruned). The window is
+//! widened by a relative `1e-6` (a superset keeps exactness) and, because the
+//! sweep's events do not depend on the start slope between two events, the
+//! surviving P-segments are bit-identical to those of the full sweep. Grids
+//! with a rounding-level segment (relative length below `1e-10`) are solved
+//! without pruning: there the theorem's strict improvement can be smaller
+//! than one ulp of `S`, and the full sweep may keep a float-tied
+//! representative that pruning would drop. With these two safeguards the
+//! pruned program returns bit-identical distances and matchings
+//! ([`AbPlConfig::prune`](super::AbPlConfig::prune) switches it off).
 
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
@@ -83,6 +108,8 @@ pub(super) struct PlGrid {
     t: Vec<f64>,
     /// Cell weights `κ_ij` at `i + N1·j`.
     kappa: Vec<f64>,
+    /// Restrict the P-segment sweep to the Theorem-6(3) slope window.
+    prune: bool,
 }
 
 impl PlGrid {
@@ -98,6 +125,12 @@ impl PlGrid {
     /// Vertex index of `(i, j)`, `i ≤ N1`, `j ≤ N2`.
     fn vid(&self, i: usize, j: usize) -> usize {
         i + (self.n1() + 1) * j
+    }
+    /// Enable / disable the Theorem-6(3) slope-window pruning (on by default
+    /// unless a segment is at rounding level, see [`PRUNE_MIN_REL_LENGTH`]).
+    pub(super) fn with_prune(mut self, prune: bool) -> Self {
+        self.prune = self.prune && prune;
+        self
     }
 }
 
@@ -167,6 +200,22 @@ fn cell_weight(u: &[f64], w: &[f64], lam: f64) -> f64 {
     }
 }
 
+/// Shortest segment (relative to the polygon length) for which the pruning
+/// is used. Theorem 6(3) excludes slopes by a *strict* improvement whose size
+/// scales with the square root of the lengths of the cells involved; next to
+/// a rounding-level segment (e.g. the closing segment of a polygon that only
+/// returns to its start up to rounding) that improvement can fall below the
+/// floating-point resolution of the similarity, where the full enumeration
+/// may keep a float-tied — in exact arithmetic suboptimal — representative.
+/// Such grids are solved without pruning, so the result stays bit-identical
+/// to the full enumeration.
+const PRUNE_MIN_REL_LENGTH: f64 = 1e-10;
+
+fn well_conditioned(l: &[f64]) -> bool {
+    let total: f64 = l.iter().sum();
+    l.iter().all(|&v| v >= PRUNE_MIN_REL_LENGTH * total)
+}
+
 fn cumulative(l: &[f64]) -> Vec<f64> {
     let mut s = Vec::with_capacity(l.len() + 1);
     s.push(0.0);
@@ -208,6 +257,7 @@ impl PlGrid {
         Self {
             s: cumulative(&l1),
             t: cumulative(&l2),
+            prune: well_conditioned(&l1) && well_conditioned(&l2),
             l1,
             l2,
             kappa,
@@ -258,6 +308,8 @@ struct Corner {
     ratio: f64,
     /// P-segment value `κ0 √(XY)`.
     value: f64,
+    /// Final physical slope `dt/ds` of the P-segment (in its last cell).
+    slope: f64,
 }
 
 /// What a ray trace is asked for.
@@ -380,6 +432,7 @@ fn cell_step(
         j: ray.r + 1,
         ratio,
         value: ray.k0 * (xend * yend).sqrt(),
+        slope: ratio * ray.al / ray.be,
     };
     if mode == TraceMode::Hit && ratio == h {
         return CellStep::Hit(corner);
@@ -452,42 +505,111 @@ struct Pred {
     h: Option<f64>,
 }
 
+/// End of the last P-segment of a stored best path: vertex `(i, j)` and the
+/// final physical slope `H_A` of the P-segment in its last cell `(i−1, j−1)`.
+#[derive(Debug, Clone, Copy)]
+struct LastP {
+    i: usize,
+    j: usize,
+    slope: f64,
+}
+
 /// Longest-path dynamic program over the grid vertices.
 struct VertexDp {
     best: Vec<f64>,
     pred: Vec<Option<Pred>>,
+    /// Last P-segment of the stored best path into each vertex (`None` if the
+    /// path consists of edge moves only).
+    last_p: Vec<Option<LastP>>,
 }
 
 impl VertexDp {
-    fn relax(&mut self, v: usize, val: f64, p: Pred) {
+    fn relax(&mut self, v: usize, val: f64, p: Pred, last: Option<LastP>) {
         if val > self.best[v] {
             self.best[v] = val;
             self.pred[v] = Some(p);
+            self.last_p[v] = last;
         }
     }
 }
 
+/// Relative widening of the Theorem-6(3) slope window. Any superset of the
+/// window keeps the program exact; the margin absorbs the rounding of the
+/// slopes and weights (in exact arithmetic the window boundaries are
+/// themselves admissible).
+const WINDOW_SLACK: f64 = 1e-6;
+
+/// Lahiri–Robinson–Klassen (2015) Theorem 6(3) window `[h_lo, h_hi]` of the
+/// initial slope of a P-segment leaving vertex `(i, j)` (whose NE cell `B` is
+/// positive) after the last P-segment `last` of the stored best path (ending
+/// at `(i1, j1)` in cell `A`, possibly followed by edge moves to `(i, j)`).
+/// With `C = κ(col of A, row of B)` and `D = κ(col of B, row of A)`:
+/// `H_B / H_A = µ²`, `µ ∈ [D²/(AB), AB/C²]` (no lower bound if `D = 0`, no
+/// upper bound if `C = 0`). The physical initial slope equals the
+/// straightened sweep slope `h` (the start cell has unit scales).
+fn slope_window(g: &PlGrid, i: usize, j: usize, last: LastP) -> (f64, f64) {
+    let (ia, ja) = (last.i - 1, last.j - 1);
+    let a = g.kap(ia, ja);
+    let b = g.kap(i, j);
+    let c = g.kap(ia, j);
+    let d = g.kap(i, ja);
+    let ab = a * b;
+    let lo = if d > 0.0 {
+        let m = d * d / ab;
+        last.slope * m * m * (1.0 - WINDOW_SLACK)
+    } else {
+        0.0
+    };
+    let hi = if c > 0.0 {
+        let m = ab / (c * c);
+        last.slope * m * m * (1.0 + WINDOW_SLACK)
+    } else {
+        f64::INFINITY
+    };
+    (lo, hi)
+}
+
 /// Relax every P-segment leaving vertex `(i, j)` (whose NE cell is positive).
+///
+/// The sweep visits the P-segments in increasing initial slope; with pruning
+/// it starts at the window's lower end and stops above its upper end. Between
+/// two events the ray's cell sequence does not depend on `h`, so the events
+/// inside the window — corner, ratio and value — are bit-identical to those
+/// of the full sweep.
 fn sweep_p_segments(g: &PlGrid, dp: &mut VertexDp, i: usize, j: usize) {
-    let base = dp.best[g.vid(i, j)];
+    let v = g.vid(i, j);
+    let base = dp.best[v];
+    let (lo, hi) = match dp.last_p[v] {
+        Some(last) if g.prune => slope_window(g, i, j, last),
+        _ => (0.0, f64::INFINITY),
+    };
     let cap = 2 * (g.n1() + 1) * (g.n2() + 1) + 8;
-    let mut h = 0.0;
+    let mut h = lo;
     for _ in 0..cap {
         let Some(cn) = trace(g, i, j, h, TraceMode::Sweep).corner else {
             break;
         };
+        if cn.ratio > hi {
+            break;
+        }
         let pred = Pred {
             from: (i, j),
             h: Some(cn.ratio),
         };
-        dp.relax(g.vid(cn.i, cn.j), base + cn.value, pred);
+        let last = LastP {
+            i: cn.i,
+            j: cn.j,
+            slope: cn.slope,
+        };
+        dp.relax(g.vid(cn.i, cn.j), base + cn.value, pred, Some(last));
         h = cn.ratio;
     }
 }
 
 /// Relax the edge moves and P-segments leaving vertex `(i, j)`.
 fn relax_from(g: &PlGrid, dp: &mut VertexDp, i: usize, j: usize) {
-    let val = dp.best[g.vid(i, j)];
+    let v = g.vid(i, j);
+    let val = dp.best[v];
     if val == f64::NEG_INFINITY {
         return;
     }
@@ -496,11 +618,12 @@ fn relax_from(g: &PlGrid, dp: &mut VertexDp, i: usize, j: usize) {
         from: (i, j),
         h: None,
     };
+    let last = dp.last_p[v];
     if i < n1 {
-        dp.relax(g.vid(i + 1, j), val, edge);
+        dp.relax(g.vid(i + 1, j), val, edge, last);
     }
     if j < n2 {
-        dp.relax(g.vid(i, j + 1), val, edge);
+        dp.relax(g.vid(i, j + 1), val, edge, last);
     }
     if i < n1 && j < n2 && g.kap(i, j) > 0.0 {
         sweep_p_segments(g, dp, i, j);
@@ -512,6 +635,7 @@ fn solve(g: &PlGrid) -> VertexDp {
     let mut dp = VertexDp {
         best: vec![f64::NEG_INFINITY; nv],
         pred: vec![None; nv],
+        last_p: vec![None; nv],
     };
     dp.best[0] = 0.0;
     // row-major order: every predecessor of a vertex is processed before it
@@ -610,8 +734,19 @@ pub fn ab_elastic_match_pl(
     a: f64,
     b: f64,
 ) -> Result<AbPlMatching, FdarError> {
+    match_pl_open(c1, c2, a, b, true)
+}
+
+/// [`ab_elastic_match_pl`] with the Theorem-6(3) pruning switched on or off.
+pub(super) fn match_pl_open(
+    c1: &FdMatrix,
+    c2: &FdMatrix,
+    a: f64,
+    b: f64,
+    prune: bool,
+) -> Result<AbPlMatching, FdarError> {
     validate_ab(c1, c2, a, b)?;
-    let g = PlGrid::new(c1, c2, a / (2.0 * b))?;
+    let g = PlGrid::new(c1, c2, a / (2.0 * b))?.with_prune(prune);
     let dp = solve(&g);
     let (l1, l2) = (g.s[g.n1()], g.t[g.n2()]);
     let similarity = dp.best[g.vid(g.n1(), g.n2())];

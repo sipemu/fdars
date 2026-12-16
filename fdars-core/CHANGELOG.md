@@ -9,6 +9,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Exact PL (a,b) distance: Theorem-6(3) pruning (GH #97, non-breaking).** The
+  searchlight sweep of `ab_elastic_match_pl` / `ab_elastic_match_pl_with` now only
+  enumerates P-segments whose initial slope lies in the Lahiri–Robinson–Klassen (2015)
+  Theorem 6(3) window relative to the last P-segment of the stored best path (widened by
+  1e-6; grids with a rounding-level segment are solved unpruned). Distances, similarities,
+  matching paths, rotations and cuts are bit-identical to the full enumeration (tested on
+  all existing fixtures and hundreds of random open/closed/rotated, planar and space
+  polygons). Speed-up (release, random planar polygons): 3.7× / 5.6× / 7.7× / 11× at
+  N = 20 / 40 / 80 / 160 segments open, 2–3× closed. New `AbPlConfig::prune` (default
+  `true`) switches it off.
+
 - **PERMDISP spatial-median type (GH #96, additive).** New `inference::PermdispType`
   (`Centroid` default, `Median`) and `inference::permdisp_with(dist, labels, strata,
   n_perm, seed, kind)`; `PhaseAmplitudeTestConfig` gains `dispersion_type` (default

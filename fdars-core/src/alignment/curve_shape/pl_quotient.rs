@@ -1,5 +1,5 @@
 //! Rotation quotient and closed curves for the exact piecewise-linear
-//! `(a, b)` elastic distance (GH #91, extending [`ab_elastic_match_pl`]).
+//! `(a, b)` elastic distance (GH #91, extending [`ab_elastic_match_pl`](super::ab_elastic_match_pl)).
 //!
 //! * **Rotation** (`SO(d)`): the similarity `S(R)` of `(c1, R c2)` is evaluated
 //!   exactly by the PL dynamic program. For planar curves `R = Rot(φ)` and
@@ -19,7 +19,7 @@
 //!   minimum of the open exact distance over all `N1 · N2` vertex cuts.
 
 use super::pl_exact::{
-    ab_elastic_match_pl, indexed_segments, pl_backtrack, pl_similarity, validate_ab, PlGrid,
+    indexed_segments, match_pl_open, pl_backtrack, pl_similarity, validate_ab, PlGrid,
 };
 use super::AbPlMatching;
 use crate::error::FdarError;
@@ -29,7 +29,7 @@ use crate::matrix::FdMatrix;
 use rayon::iter::ParallelIterator;
 
 /// Options of [`ab_elastic_match_pl_with`]. The default (`rotation = false`,
-/// `closed = false`) is the plain exact distance of [`ab_elastic_match_pl`].
+/// `closed = false`) is the plain exact distance of [`ab_elastic_match_pl`](super::ab_elastic_match_pl).
 ///
 /// ```
 /// use fdars_core::alignment::AbPlConfig;
@@ -59,6 +59,13 @@ pub struct AbPlConfig {
     /// `d ≥ 3` rotation search: maximum rounds of the match ↔ Kabsch
     /// alternation per start (≥ 1). Default 20.
     pub max_iter: usize,
+    /// Restrict the searchlight sweep of the exact program to the P-segment
+    /// slopes admitted by Lahiri–Robinson–Klassen (2015) Theorem 6(3) (see
+    /// the `pl_exact` module notes). The result is unchanged — the pruned
+    /// slopes provably cannot occur on an optimal matching — only faster;
+    /// `false` enumerates every P-segment (reference / diagnostics).
+    /// Default `true`.
+    pub prune: bool,
 }
 
 impl Default for AbPlConfig {
@@ -69,6 +76,7 @@ impl Default for AbPlConfig {
             rotation_grid: 36,
             rotation_tol: 1e-8,
             max_iter: 20,
+            prune: true,
         }
     }
 }
@@ -110,6 +118,7 @@ struct Problem {
     start2: Vec<usize>,
     lam: f64,
     closed: bool,
+    prune: bool,
 }
 
 /// Best similarity for one rotation, with the vertex cut that attains it.
@@ -126,11 +135,12 @@ fn cycled(v: &[Vec<f64>], k: usize) -> Vec<Vec<f64>> {
 
 impl Problem {
     fn grid(&self, r: Option<&FdMatrix>, (i, j): (usize, usize)) -> PlGrid {
-        if (i, j) == (0, 0) {
+        let g = if (i, j) == (0, 0) {
             PlGrid::from_segments(&self.s1, &self.s2, r, self.lam)
         } else {
             PlGrid::from_segments(&cycled(&self.s1, i), &cycled(&self.s2, j), r, self.lam)
-        }
+        };
+        g.with_prune(self.prune)
     }
 
     /// Exact similarity of `(c1, R c2)` (maximised over the vertex cuts if closed).
@@ -457,7 +467,7 @@ fn polish(p: &Problem, (mut r, mut e): (FdMatrix, Eval), tol: f64) -> (FdMatrix,
 
 /// Exact `(a, b)` elastic matching of two piecewise-linear curves with
 /// optional rotation quotient and closed curves (GH #91); extends
-/// [`ab_elastic_match_pl`], which is the `AbPlConfig::default()` case
+/// [`ab_elastic_match_pl`](super::ab_elastic_match_pl), which is the `AbPlConfig::default()` case
 /// (bit-identical).
 ///
 /// * `rotation = true`: the distance is minimised over `R ∈ SO(d)` applied
@@ -487,7 +497,7 @@ fn polish(p: &Problem, (mut r, mut e): (FdMatrix, Eval), tol: f64) -> (FdMatrix,
 /// about `rotation_grid + 120` evaluations for the planar rotation search.
 ///
 /// # Errors
-/// As [`ab_elastic_match_pl`], plus [`AbPlConfig::validate`] errors.
+/// As [`ab_elastic_match_pl`](super::ab_elastic_match_pl), plus [`AbPlConfig::validate`] errors.
 ///
 /// # Example
 /// ```
@@ -519,7 +529,7 @@ pub fn ab_elastic_match_pl_with(
 ) -> Result<AbPlMatching, FdarError> {
     cfg.validate()?;
     if !cfg.rotation && !cfg.closed {
-        return ab_elastic_match_pl(c1, c2, a, b);
+        return match_pl_open(c1, c2, a, b, cfg.prune);
     }
     validate_ab(c1, c2, a, b)?;
     let (s1, start1) = indexed_segments(c1, "c1", cfg.closed)?;
@@ -531,6 +541,7 @@ pub fn ab_elastic_match_pl_with(
         start2,
         lam: a / (2.0 * b),
         closed: cfg.closed,
+        prune: cfg.prune,
     };
     let d = c1.nrows();
     let (r, e) = match (cfg.rotation, d) {

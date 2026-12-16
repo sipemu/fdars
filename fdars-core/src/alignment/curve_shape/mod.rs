@@ -88,6 +88,8 @@ mod pl_exact;
 mod pl_exact_quotient_tests;
 #[cfg(test)]
 mod pl_exact_tests;
+#[cfg(test)]
+mod pl_prune_tests;
 mod pl_quotient;
 #[cfg(test)]
 mod seed_refine_tests;
