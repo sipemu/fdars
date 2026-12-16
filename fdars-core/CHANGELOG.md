@@ -9,6 +9,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Exact piecewise-linear `(a, b)` elastic distance: rotation quotient and closed
+  polygons (GH #91, additive, opt-in).** `ab_elastic_match_pl_with` /
+  `ab_elastic_distance_pl_with` with `AbPlConfig { rotation, closed, rotation_grid,
+  rotation_tol, max_iter }` (default = `ab_elastic_match_pl`, bit-identical).
+  `rotation = true` minimises over `R ∈ SO(d)` applied to `c2`, every evaluation by the
+  exact PL dynamic program: planar curves by a global 1-D angle search (grid incl. the
+  identity + golden-section refinement), `d ≥ 3` by a multi-start exact-match ↔
+  weighted-Kabsch alternation with a compass-search polish (never worse than the
+  non-rotated distance). `closed = true` closes both polygons (last → first vertex,
+  repeated first vertex allowed) and minimises over all `N1·N2` starting-vertex cuts,
+  so the distance is independent of the vertex labelling. New result fields
+  `AbPlMatching::rotation`, `start1`, `start2`. Lahiri et al. Theorem-6(3) slope pruning
+  is not implemented.
+
 - **Closed-contour curve shapes: sub-sample start-point refinement (GH #92, additive,
   opt-in).** `CurveShapeConfig::seed_refine` (default `false`, serde default): after the
   integer seed search, a golden-section search of the fractional start offset

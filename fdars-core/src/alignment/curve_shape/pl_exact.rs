@@ -31,13 +31,22 @@
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 
+fn identity(d: usize) -> FdMatrix {
+    let mut r = FdMatrix::zeros(d, d);
+    for k in 0..d {
+        r[(k, k)] = 1.0;
+    }
+    r
+}
+
 /// Exact `(a, b)` elastic matching of two piecewise-linear curves (see
 /// [`ab_elastic_match_pl`]).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct AbPlMatching {
     /// Quotient distance `2b √(L1 + L2 − 2S)` (modulo translation and
-    /// reparametrisation; no rotation or scale quotient).
+    /// reparametrisation; also rotation / starting point with
+    /// [`AbPlConfig`](super::AbPlConfig); never scale).
     pub distance: f64,
     /// Optimal matching value `S = sup ∫ κ √(γ1'γ2')` (arc-length units).
     pub similarity: f64,
@@ -50,10 +59,20 @@ pub struct AbPlMatching {
     /// `c1` at arc length `s1·L1` with `c2` at arc length `s2·L2`. Horizontal /
     /// vertical pieces collapse a part of one curve onto a point of the other.
     pub path: Vec<(f64, f64)>,
+    /// Optimal rotation `R` (`d × d`) applied as `R · c2`
+    /// ([`AbPlConfig::rotation`](super::AbPlConfig::rotation); the identity
+    /// otherwise).
+    pub rotation: FdMatrix,
+    /// Input vertex index of `c1` where the matching starts
+    /// ([`AbPlConfig::closed`](super::AbPlConfig::closed); 0 for open curves).
+    pub start1: usize,
+    /// Input vertex index of `c2` matched to vertex `start1` of `c1` (0 for
+    /// open curves).
+    pub start2: usize,
 }
 
 /// Matching grid of two polygons in arc-length coordinates.
-struct PlGrid {
+pub(super) struct PlGrid {
     /// Segment lengths of `c1` (columns).
     l1: Vec<f64>,
     /// Segment lengths of `c2` (rows).
@@ -85,6 +104,17 @@ impl PlGrid {
 /// Non-degenerate segment vectors of a `d × n` polygon (zero-length segments,
 /// i.e. repeated vertices, are dropped: they do not change the curve).
 fn segments(c: &FdMatrix, parameter: &'static str) -> Result<Vec<Vec<f64>>, FdarError> {
+    indexed_segments(c, parameter, false).map(|(segs, _)| segs)
+}
+
+/// [`segments`] with the input vertex index each segment starts at; with
+/// `closed` the closing segment from the last vertex back to the first is
+/// appended (and dropped like any other zero-length segment).
+pub(super) fn indexed_segments(
+    c: &FdMatrix,
+    parameter: &'static str,
+    closed: bool,
+) -> Result<(Vec<Vec<f64>>, Vec<usize>), FdarError> {
     let (d, n) = c.shape();
     if d == 0 || n < 2 {
         return Err(FdarError::InvalidDimension {
@@ -99,21 +129,24 @@ fn segments(c: &FdMatrix, parameter: &'static str) -> Result<Vec<Vec<f64>>, Fdar
             message: "contains non-finite values".to_string(),
         });
     }
-    let segs: Vec<Vec<f64>> = (1..n)
+    let ends = if closed { n } else { n - 1 };
+    let (segs, starts): (Vec<Vec<f64>>, Vec<usize>) = (0..ends)
         .map(|j| {
-            (0..d)
-                .map(|k| c[(k, j)] - c[(k, j - 1)])
-                .collect::<Vec<f64>>()
+            let next = (j + 1) % n;
+            let u = (0..d)
+                .map(|k| c[(k, next)] - c[(k, j)])
+                .collect::<Vec<f64>>();
+            (u, j)
         })
-        .filter(|u| u.iter().any(|&v| v != 0.0))
-        .collect();
+        .filter(|(u, _)| u.iter().any(|&v| v != 0.0))
+        .unzip();
     if segs.is_empty() {
         return Err(FdarError::ComputationFailed {
             operation: "ab_elastic_match_pl",
             detail: format!("{parameter} has zero length"),
         });
     }
-    Ok(segs)
+    Ok((segs, starts))
 }
 
 fn norm(u: &[f64]) -> f64 {
@@ -147,22 +180,72 @@ impl PlGrid {
     fn new(c1: &FdMatrix, c2: &FdMatrix, lam: f64) -> Result<Self, FdarError> {
         let s1 = segments(c1, "c1")?;
         let s2 = segments(c2, "c2")?;
+        Ok(Self::from_segments(&s1, &s2, None, lam))
+    }
+
+    /// Grid of the segment lists `s1`, `s2`, with `c2` rotated by `r` (cell
+    /// weights from `u_i` and `R w_j`; lengths from the unrotated segments).
+    pub(super) fn from_segments(
+        s1: &[Vec<f64>],
+        s2: &[Vec<f64>],
+        r: Option<&FdMatrix>,
+        lam: f64,
+    ) -> Self {
         let l1: Vec<f64> = s1.iter().map(|u| norm(u)).collect();
         let l2: Vec<f64> = s2.iter().map(|u| norm(u)).collect();
         let mut kappa = Vec::with_capacity(l1.len() * l2.len());
-        for w in &s2 {
-            for u in &s1 {
+        for w in s2 {
+            let rw = r.map(|r| {
+                (0..w.len())
+                    .map(|a| (0..w.len()).map(|b| r[(a, b)] * w[b]).sum::<f64>())
+                    .collect::<Vec<f64>>()
+            });
+            let w = rw.as_deref().unwrap_or(w);
+            for u in s1 {
                 kappa.push(cell_weight(u, w, lam));
             }
         }
-        Ok(Self {
+        Self {
             s: cumulative(&l1),
             t: cumulative(&l2),
             l1,
             l2,
             kappa,
-        })
+        }
     }
+}
+
+/// Exact supremum `S` of a grid.
+pub(super) fn pl_similarity(g: &PlGrid) -> f64 {
+    solve(g).best[g.vid(g.n1(), g.n2())]
+}
+
+/// Exact supremum `S`, the optimal normalised matching polyline and the
+/// lengths `(L1, L2)` of a grid.
+pub(super) fn pl_backtrack(g: &PlGrid) -> (f64, Vec<(f64, f64)>, (f64, f64)) {
+    let dp = solve(g);
+    let lengths = (g.s[g.n1()], g.t[g.n2()]);
+    (dp.best[g.vid(g.n1(), g.n2())], backtrack(g, &dp), lengths)
+}
+
+/// Validate `a`, `b` and the dimensions of the two polygons.
+pub(super) fn validate_ab(c1: &FdMatrix, c2: &FdMatrix, a: f64, b: f64) -> Result<(), FdarError> {
+    for (parameter, v) in [("a", a), ("b", b)] {
+        if !(v.is_finite() && v > 0.0) {
+            return Err(FdarError::InvalidParameter {
+                parameter,
+                message: format!("must be finite and > 0, got {v}"),
+            });
+        }
+    }
+    if c1.nrows() != c2.nrows() {
+        return Err(FdarError::InvalidDimension {
+            parameter: "c2",
+            expected: format!("{} rows (dimension of c1)", c1.nrows()),
+            actual: format!("{} rows", c2.nrows()),
+        });
+    }
+    Ok(())
 }
 
 /// A grid vertex reached by a P-segment ray.
@@ -490,6 +573,8 @@ fn backtrack(g: &PlGrid, dp: &VertexDp) -> Vec<(f64, f64)> {
 /// the lifted tangent-angle difference stays in `[−π/(2λ), π/(2λ)]` along the
 /// matching.
 ///
+/// Rotation quotient and closed polygons: [`ab_elastic_match_pl_with`](super::ab_elastic_match_pl_with).
+///
 /// Cost: `O(N1² N2² (N1 + N2))` for `N1`, `N2` segments (polynomial, but
 /// meant for polygons with tens of vertices, not densely sampled curves —
 /// use [`curve_shape_distance`](super::curve_shape_distance) for those).
@@ -525,21 +610,7 @@ pub fn ab_elastic_match_pl(
     a: f64,
     b: f64,
 ) -> Result<AbPlMatching, FdarError> {
-    for (parameter, v) in [("a", a), ("b", b)] {
-        if !(v.is_finite() && v > 0.0) {
-            return Err(FdarError::InvalidParameter {
-                parameter,
-                message: format!("must be finite and > 0, got {v}"),
-            });
-        }
-    }
-    if c1.nrows() != c2.nrows() {
-        return Err(FdarError::InvalidDimension {
-            parameter: "c2",
-            expected: format!("{} rows (dimension of c1)", c1.nrows()),
-            actual: format!("{} rows", c2.nrows()),
-        });
-    }
+    validate_ab(c1, c2, a, b)?;
     let g = PlGrid::new(c1, c2, a / (2.0 * b))?;
     let dp = solve(&g);
     let (l1, l2) = (g.s[g.n1()], g.t[g.n2()]);
@@ -551,6 +622,9 @@ pub fn ab_elastic_match_pl(
         length1: l1,
         length2: l2,
         path: backtrack(&g, &dp),
+        rotation: identity(c1.nrows()),
+        start1: 0,
+        start2: 0,
     })
 }
 

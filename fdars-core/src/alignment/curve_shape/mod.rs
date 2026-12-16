@@ -59,7 +59,8 @@
 //! [`ab_closure_residual`] / projection [`ab_project_closed`]. For polygons,
 //! [`ab_elastic_distance_pl`] computes the exact `(a, b)` distance modulo
 //! reparametrisation (Bauer et al., J. Nonlinear Sci. 2024, §4.1) without any
-//! discretisation of the matching.
+//! discretisation of the matching; [`ab_elastic_distance_pl_with`] adds the
+//! rotation quotient and closed polygons ([`AbPlConfig`]).
 //!
 //! Reference: Srivastava & Klassen, *Functional and Shape Data Analysis*
 //! (Springer 2016), ch. 5–6; fdasrsf 2.7.5 `curve_functions` / `curve_stats`;
@@ -84,7 +85,10 @@ mod model_ci_tests;
 mod optim_tests;
 mod pl_exact;
 #[cfg(test)]
+mod pl_exact_quotient_tests;
+#[cfg(test)]
 mod pl_exact_tests;
+mod pl_quotient;
 #[cfg(test)]
 mod seed_refine_tests;
 #[cfg(test)]
@@ -106,6 +110,7 @@ pub use karcher::{
 };
 pub use model_ci::CurveShapeModelCi;
 pub use pl_exact::{ab_elastic_distance_pl, ab_elastic_match_pl, AbPlMatching};
+pub use pl_quotient::{ab_elastic_distance_pl_with, ab_elastic_match_pl_with, AbPlConfig};
 
 use geometry::Grid;
 
