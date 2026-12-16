@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-16T00:45:45.154Z"
+last_updated: "2026-12-16T04:01:21.512Z"
 last_activity: 2026-12-16
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 278750a52510406bbbef5893c31d8fecb9938ea9
+state_head: ce6b2f33007e9d7f14cbca26c59148b42b6d73f2
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-16 - Completed quick task 261216-2ca: GH #90 fallible try_landmark_register / try_detect_and_register
+Last activity: 2026-12-16 - Completed quick task 261216-2hw: GH #87 parity of alignment_quality (scikit-fda) and elastic_tolerance_band (fdasrvf pcaTB)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -219,6 +219,7 @@ Decisions relevant to current work (v0.47.0):
 | 41 | README-Banner (header.svg + header-mobile.svg + Generator) im Stil von ggplot-rs | 2026-12-12 | d3a43c51 | — |
 | 261215-wub | ITP data-driven nbasis selection (Auto) + sensitivity ladder (#86) | 2026-12-16 | 3c68042b | [261215-wub-itp-data-driven-nbasis-selection-gcv-sen](./quick/261215-wub-itp-data-driven-nbasis-selection-gcv-sen/) |
 | 261216-2ca | Fallible try_landmark_register / try_detect_and_register (GH #90) | 2026-12-16 | 278750a5 | [261216-2ca-fallible-try-landmark-register-gh-90](./quick/261216-2ca-fallible-try-landmark-register-gh-90/) |
+| 261216-2hw | GH #87: verify alignment_quality vs scikit-fda (amplitude_phase_decomposition) and elastic_tolerance_band vs fdasrvf pcaTB | 2026-12-16 | ce6b2f33 | [261216-2hw-verify-alignment-quality-vs-scikit-fda-a](./quick/261216-2hw-verify-alignment-quality-vs-scikit-fda-a/) |
 
 ## Deferred Items
 
