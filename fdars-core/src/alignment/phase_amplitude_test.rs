@@ -37,6 +37,26 @@
 //! possibly dispersion). The amplitude and phase tests share the same
 //! permutations (same `seed`), so their p-values are coupled; no multiplicity
 //! correction is applied.
+//!
+//! # Optional companion tests (GH #88)
+//!
+//! On the **same** distance matrices and permutations, opt-in:
+//!
+//! * [`PhaseAmplitudeTestConfig::energy`] — the k-sample energy-distance test
+//!   (Székely–Rizzo; [`crate::inference::energy_test`]), consistent against
+//!   any difference in distribution, not only location;
+//! * [`PhaseAmplitudeTestConfig::dispersion`] — PERMDISP (Anderson 2006;
+//!   [`crate::inference::permdisp`]), a test of equal dispersion (distance to
+//!   the group centroid), which tells a location effect apart from a spread
+//!   difference when the PERMANOVA rejects;
+//! * [`PhaseAmplitudeTestConfig::strata`] — stratified (blocked) permutations:
+//!   labels are permuted only within the levels of a nuisance factor (batch,
+//!   subject, site), for **all** tests. The alignment stays label- and
+//!   stratum-free, so the tests remain exact for H0 "no group effect within
+//!   strata" even when the strata shift the curves.
+//!
+//! With the defaults (`energy = false`, `dispersion = false`, `strata = None`)
+//! the results are bit-identical to the PERMANOVA-only test of GH #62.
 
 use super::karcher::karcher_mean;
 use super::pairwise::elastic_self_distance_matrix;
@@ -44,7 +64,11 @@ use super::srsf::srsf_transform;
 use super::KarcherMeanResult;
 use crate::error::FdarError;
 use crate::helpers::{l2_distance, simpsons_weights};
-use crate::inference::permanova::{validate_group_labels, PermanovaResult, SquaredDistances};
+use crate::inference::energy::{EnergyTestResult, UpperDistances};
+use crate::inference::permanova::{
+    validate_group_labels, validate_strata, PermanovaResult, SquaredDistances,
+};
+use crate::inference::permdisp::{permdisp_blocked, PermdispResult};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 use crate::warping::{gam_to_psi, inner_product_l2, l2_norm_l2};
@@ -98,6 +122,16 @@ pub struct PhaseAmplitudeTestConfig {
     pub amplitude_metric: AmplitudeMetric,
     /// Also run the joint amplitude + phase test (default `true`).
     pub joint: bool,
+    /// Also run the k-sample energy-distance test on each distance matrix
+    /// (default `false`; results in `*_energy`).
+    pub energy: bool,
+    /// Also run the PERMDISP dispersion test on each distance matrix
+    /// (default `false`; results in `*_dispersion`).
+    pub dispersion: bool,
+    /// Optional stratum label per curve (any `usize` values, length n): when
+    /// set, every test permutes labels only within strata (default `None` =
+    /// free permutations).
+    pub strata: Option<Vec<usize>>,
 }
 
 impl Default for PhaseAmplitudeTestConfig {
@@ -110,6 +144,9 @@ impl Default for PhaseAmplitudeTestConfig {
             tol: 1e-4,
             amplitude_metric: AmplitudeMetric::Pairwise,
             joint: true,
+            energy: false,
+            dispersion: false,
+            strata: None,
         }
     }
 }
@@ -134,6 +171,49 @@ pub struct PhaseAmplitudeTestResult {
     pub group_labels: Vec<usize>,
     /// Number of curves per group (same order as `group_labels`).
     pub group_sizes: Vec<usize>,
+    /// Energy-distance test on the amplitude distances (when `config.energy`).
+    pub amplitude_energy: Option<EnergyTestResult>,
+    /// Energy-distance test on the phase distances (when `config.energy`).
+    pub phase_energy: Option<EnergyTestResult>,
+    /// Energy-distance test on the joint distances (when `config.energy && config.joint`).
+    pub joint_energy: Option<EnergyTestResult>,
+    /// PERMDISP on the amplitude distances (when `config.dispersion`).
+    pub amplitude_dispersion: Option<PermdispResult>,
+    /// PERMDISP on the phase distances (when `config.dispersion`).
+    pub phase_dispersion: Option<PermdispResult>,
+    /// PERMDISP on the joint distances (when `config.dispersion && config.joint`).
+    pub joint_dispersion: Option<PermdispResult>,
+}
+
+/// The tests run on one distance matrix.
+struct DistanceTests {
+    permanova: PermanovaResult,
+    energy: Option<EnergyTestResult>,
+    dispersion: Option<PermdispResult>,
+}
+
+/// Run PERMANOVA (+ optional energy / PERMDISP) on one distance matrix with the
+/// shared permutation scheme.
+fn run_distance_tests(
+    d: &FdMatrix,
+    ids: &[usize],
+    k: usize,
+    blocks: Option<&[Vec<usize>]>,
+    config: &PhaseAmplitudeTestConfig,
+) -> DistanceTests {
+    let (n_perm, seed) = (config.n_perm, config.seed);
+    let permanova = SquaredDistances::new(d).test_blocked(ids, k, blocks, n_perm, seed);
+    let energy = config
+        .energy
+        .then(|| UpperDistances::new(d).test_blocked(ids, k, blocks, n_perm, seed));
+    let dispersion = config
+        .dispersion
+        .then(|| permdisp_blocked(d, ids, k, blocks, n_perm, seed));
+    DistanceTests {
+        permanova,
+        energy,
+        dispersion,
+    }
 }
 
 /// Validate data / argvals / config shape.
@@ -302,7 +382,8 @@ fn joint_distances(amp: &FdMatrix, phase: &FdMatrix) -> FdMatrix {
 /// [`FdarError::InvalidDimension`] for fewer than 3 curves or an `argvals` /
 /// `labels` length mismatch; [`FdarError::InvalidParameter`] for non-increasing
 /// `argvals`, non-finite data, a negative λ, `max_iter = 0`, fewer than two
-/// groups or `n ≤ k`.
+/// groups or `n ≤ k`; [`FdarError::InvalidDimension`] when `config.strata` is
+/// set with the wrong length.
 ///
 /// # Examples
 ///
@@ -341,6 +422,11 @@ pub fn elastic_phase_amplitude_test(
 ) -> Result<PhaseAmplitudeTestResult, FdarError> {
     validate_inputs(data, argvals, config)?;
     let (ids, k) = validate_group_labels(labels, data.nrows())?;
+    let blocks = config
+        .strata
+        .as_deref()
+        .map(|s| validate_strata(s, data.nrows()))
+        .transpose()?;
 
     // Label-free joint alignment: labels are never passed below this line
     // except to the permutation tests.
@@ -353,12 +439,16 @@ pub fn elastic_phase_amplitude_test(
     };
     let phase_distances = phase_distances(&alignment.gammas, argvals);
 
-    let run = |d: &FdMatrix| SquaredDistances::new(d).test(&ids, k, config.n_perm, config.seed);
+    let run = |d: &FdMatrix| run_distance_tests(d, &ids, k, blocks.as_deref(), config);
     let amplitude = run(&amplitude_distances);
     let phase = run(&phase_distances);
     let joint = config
         .joint
         .then(|| run(&joint_distances(&amplitude_distances, &phase_distances)));
+    let (joint, joint_energy, joint_dispersion) = match joint {
+        Some(t) => (Some(t.permanova), t.energy, t.dispersion),
+        None => (None, None, None),
+    };
 
     let mut group_labels: Vec<usize> = labels.to_vec();
     group_labels.sort_unstable();
@@ -369,14 +459,20 @@ pub fn elastic_phase_amplitude_test(
     }
 
     Ok(PhaseAmplitudeTestResult {
-        amplitude,
-        phase,
+        amplitude: amplitude.permanova,
+        phase: phase.permanova,
         joint,
         amplitude_distances,
         phase_distances,
         alignment,
         group_labels,
         group_sizes,
+        amplitude_energy: amplitude.energy,
+        phase_energy: phase.energy,
+        joint_energy,
+        amplitude_dispersion: amplitude.dispersion,
+        phase_dispersion: phase.dispersion,
+        joint_dispersion,
     })
 }
 
@@ -597,6 +693,122 @@ mod tests {
         assert_eq!(a.alignment, c.alignment);
         assert_eq!(a.amplitude_distances, c.amplitude_distances);
         assert_eq!(a.phase_distances, c.phase_distances);
+    }
+
+    /// GH #88: the default configuration is bit-identical to the GH #62
+    /// PERMANOVA-only test (literals captured from the pre-#88 code on this
+    /// exact input), and the new optional results stay `None`.
+    #[test]
+    fn default_config_bit_identical_to_pre_88() {
+        let labels: Vec<usize> = (0..14).map(|i| i % 2).collect();
+        let mut rng = StdRng::seed_from_u64(88);
+        let data = simulate(&mut rng, &labels, 30, [-0.8, 0.8], [1.0, 1.3]);
+        let r = elastic_phase_amplitude_test(&data, &grid(30), &labels, &cfg(99)).unwrap();
+        let j = r.joint.as_ref().unwrap();
+        let bits = [
+            r.amplitude.statistic.to_bits(),
+            r.amplitude.p_value.to_bits(),
+            r.phase.statistic.to_bits(),
+            r.phase.p_value.to_bits(),
+            j.statistic.to_bits(),
+            j.p_value.to_bits(),
+        ];
+        assert_eq!(
+            bits,
+            [
+                0x4013_84f7_3cd6_3a63,
+                0x3f94_7ae1_47ae_147b,
+                0x4038_ec5a_5585_4a22,
+                0x3f84_7ae1_47ae_147b,
+                0x4026_5616_ad31_ffe1,
+                0x3f84_7ae1_47ae_147b,
+            ]
+        );
+        assert!(r.amplitude_energy.is_none() && r.phase_energy.is_none());
+        assert!(r.joint_energy.is_none() && r.joint_dispersion.is_none());
+        assert!(r.amplitude_dispersion.is_none() && r.phase_dispersion.is_none());
+    }
+
+    /// GH #88 options: energy / PERMDISP / strata results equal the standalone
+    /// inference functions on the returned distance matrices (same seed), and
+    /// the PERMANOVA under strata equals `permanova_stratified`.
+    #[test]
+    fn optional_tests_consistent_with_standalone_functions() {
+        use crate::inference::{energy_test, permanova_stratified, permdisp};
+        let labels = two_groups(12);
+        let strata: Vec<usize> = (0..12).map(|i| i / 4).collect();
+        let mut rng = StdRng::seed_from_u64(4);
+        let data = simulate(&mut rng, &labels, 30, [-0.7, 0.7], [1.0, 1.2]);
+        let mut c = cfg(99);
+        c.energy = true;
+        c.dispersion = true;
+        c.strata = Some(strata.clone());
+        let r = elastic_phase_amplitude_test(&data, &grid(30), &labels, &c).unwrap();
+        let s = Some(&strata[..]);
+        for (d, pm, en, di) in [
+            (
+                &r.amplitude_distances,
+                &r.amplitude,
+                &r.amplitude_energy,
+                &r.amplitude_dispersion,
+            ),
+            (
+                &r.phase_distances,
+                &r.phase,
+                &r.phase_energy,
+                &r.phase_dispersion,
+            ),
+        ] {
+            assert_eq!(
+                pm,
+                &permanova_stratified(d, &labels, &strata, 99, 42).unwrap()
+            );
+            assert_eq!(
+                en.as_ref().unwrap(),
+                &energy_test(d, &labels, s, 99, 42).unwrap()
+            );
+            assert_eq!(
+                di.as_ref().unwrap(),
+                &permdisp(d, &labels, s, 99, 42).unwrap()
+            );
+        }
+        assert!(r.joint_energy.is_some() && r.joint_dispersion.is_some());
+        // Strata must not influence the (label- and stratum-free) alignment.
+        let plain = elastic_phase_amplitude_test(&data, &grid(30), &labels, &cfg(99)).unwrap();
+        assert_eq!(plain.amplitude_distances, r.amplitude_distances);
+        assert_eq!(plain.phase_distances, r.phase_distances);
+        let mut bad = c.clone();
+        bad.strata = Some(vec![0; 5]);
+        assert!(elastic_phase_amplitude_test(&data, &grid(30), &labels, &bad).is_err());
+    }
+
+    /// PERMDISP tells a phase-**dispersion** difference apart: both groups
+    /// share the same mean warp, but group 1's warps are far more variable.
+    #[test]
+    fn phase_dispersion_difference_detected_by_permdisp() {
+        let labels = two_groups(20);
+        let m = 40;
+        let t = grid(m);
+        let mut rng = StdRng::seed_from_u64(31);
+        let mut data = FdMatrix::zeros(20, m);
+        for (i, &g) in labels.iter().enumerate() {
+            let spread = if g == 0 { 0.15 } else { 1.5 };
+            let s = rng.gen_range(-spread..spread);
+            for j in 0..m {
+                data[(i, j)] = template(warp(s, t[j]));
+            }
+        }
+        let mut c = cfg(199);
+        c.dispersion = true;
+        c.energy = true;
+        let r = elastic_phase_amplitude_test(&data, &t, &labels, &c).unwrap();
+        let pd = r.phase_dispersion.unwrap();
+        assert!(pd.p_value <= 0.01, "phase PERMDISP p {}", pd.p_value);
+        assert!(pd.group_mean_distances[1] > pd.group_mean_distances[0]);
+        assert!(
+            r.phase_energy.unwrap().p_value <= 0.05,
+            "energy detects the distributional difference"
+        );
     }
 
     #[test]

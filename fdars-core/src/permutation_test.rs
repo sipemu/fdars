@@ -79,6 +79,60 @@ where
     (n_ge as f64 + 1.0) / (n_perm as f64 + 1.0)
 }
 
+/// Draw permutation `perm` of a blocked (stratified) design.
+///
+/// `blocks` partitions the positions `0..n` (each block lists its positions in
+/// increasing order). The returned position-permutation maps every position to
+/// a position **of the same block**: block `b`'s positions are shuffled among
+/// themselves with an `StdRng` reseeded at `seed + perm`, the blocks consumed in
+/// the given order. Observations therefore never move across strata.
+pub(crate) fn stratified_permutation(
+    blocks: &[Vec<usize>],
+    n: usize,
+    seed: u64,
+    perm: usize,
+) -> Vec<usize> {
+    let mut rng = seed_for_thread(seed, perm);
+    let mut perm_idx: Vec<usize> = (0..n).collect();
+    for block in blocks {
+        let mut shuffled = block.clone();
+        shuffled.shuffle(&mut rng);
+        for (&pos, &src) in block.iter().zip(&shuffled) {
+            perm_idx[pos] = src;
+        }
+    }
+    perm_idx
+}
+
+/// Stratified analogue of [`permutation_pvalue`]: permutations are drawn by
+/// [`stratified_permutation`] (free shuffling **within** each block only), with
+/// the same `seed + perm` reseeding, threshold-gated parallel dispatch and
+/// `(1 + n_ge) / (1 + n_perm)` p-value — so it is likewise bit-identical with
+/// and without the `parallel` feature.
+pub(crate) fn stratified_permutation_pvalue<F>(
+    observed: f64,
+    blocks: &[Vec<usize>],
+    n: usize,
+    n_perm: usize,
+    seed: u64,
+    threshold: usize,
+    stat: F,
+) -> f64
+where
+    F: Fn(&[usize]) -> f64 + Sync,
+{
+    let count_ge = |perm: usize| -> usize {
+        let perm_idx = stratified_permutation(blocks, n, seed, perm);
+        usize::from(stat(&perm_idx) >= observed)
+    };
+    let n_ge: usize = if n_perm >= threshold {
+        iter_maybe_parallel!(0..n_perm).map(count_ge).sum()
+    } else {
+        (0..n_perm).map(count_ge).sum()
+    };
+    (n_ge as f64 + 1.0) / (n_perm as f64 + 1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -114,5 +168,40 @@ mod tests {
         let stat = |_idx: &[usize]| -> f64 { 1.0 };
         let p = permutation_pvalue(0.0, 5, 49, 7, 200, stat);
         assert_eq!(p, (49.0 + 1.0) / (49.0 + 1.0));
+    }
+
+    /// Stratified permutations never move a position out of its block, are
+    /// genuine permutations, and actually shuffle within blocks.
+    #[test]
+    fn stratified_permutation_stays_within_blocks() {
+        let strata = [0usize, 1, 0, 2, 1, 0, 2, 2, 1, 0, 0, 1];
+        let n = strata.len();
+        let mut blocks: Vec<Vec<usize>> = vec![Vec::new(); 3];
+        for (i, &s) in strata.iter().enumerate() {
+            blocks[s].push(i);
+        }
+        let mut moved = 0usize;
+        for perm in 0..500 {
+            let p = stratified_permutation(&blocks, n, 99, perm);
+            let mut seen = vec![false; n];
+            for (i, &src) in p.iter().enumerate() {
+                assert_eq!(strata[i], strata[src], "perm {perm} crosses strata at {i}");
+                assert!(!seen[src]);
+                seen[src] = true;
+                moved += usize::from(src != i);
+            }
+        }
+        assert!(moved > 500, "permutations should shuffle within blocks");
+    }
+
+    /// Stratified scaffold: parallel and sequential branches agree; a single
+    /// block covering everything is a valid (full) permutation scheme.
+    #[test]
+    fn stratified_parallel_and_sequential_agree() {
+        let blocks = vec![(0..15).collect::<Vec<_>>(), (15..30).collect::<Vec<_>>()];
+        let stat = |idx: &[usize]| -> f64 { idx.iter().map(|&x| x as f64).take(3).sum() };
+        let p_par = stratified_permutation_pvalue(20.0, &blocks, 30, 400, 42, 200, stat);
+        let p_seq = stratified_permutation_pvalue(20.0, &blocks, 30, 400, 42, usize::MAX, stat);
+        assert_eq!(p_par, p_seq);
     }
 }

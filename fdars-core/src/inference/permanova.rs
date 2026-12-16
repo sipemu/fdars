@@ -25,10 +25,10 @@ use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 
 /// Permutation count at and above which permutations are dispatched in parallel.
-const PERMANOVA_PERM_PARALLEL_THRESHOLD: usize = 200;
+pub(crate) const PERMANOVA_PERM_PARALLEL_THRESHOLD: usize = 200;
 
 /// Tie tolerance on the pseudo-F comparison (vegan `anova.cca`: `sqrt(.Machine$double.eps)`).
-const PERMANOVA_TIE_EPS: f64 = 1.490_116_119_384_765_6e-8;
+pub(crate) const PERMANOVA_TIE_EPS: f64 = 1.490_116_119_384_765_6e-8;
 
 /// Result of a one-way PERMANOVA on a distance matrix.
 #[derive(Debug, Clone, PartialEq)]
@@ -173,22 +173,32 @@ impl SquaredDistances {
         n_perm: usize,
         seed: u64,
     ) -> PermanovaResult {
+        self.test_blocked(ids, k, None, n_perm, seed)
+    }
+
+    /// Full PERMANOVA with optional blocked (stratified) permutations.
+    ///
+    /// `blocks = None` is exactly the unstratified [`Self::test`].
+    pub(crate) fn test_blocked(
+        &self,
+        ids: &[usize],
+        k: usize,
+        blocks: Option<&[Vec<usize>]>,
+        n_perm: usize,
+        seed: u64,
+    ) -> PermanovaResult {
         let (f_obs, ss_a, ss_w) = self.pseudo_f(ids, k);
-        let p_value = if n_perm == 0 {
-            1.0
-        } else {
-            crate::permutation_test::permutation_pvalue(
-                f_obs - PERMANOVA_TIE_EPS,
-                self.n,
-                n_perm,
-                seed,
-                PERMANOVA_PERM_PARALLEL_THRESHOLD,
-                |perm_idx: &[usize]| -> f64 {
-                    let perm_ids: Vec<usize> = perm_idx.iter().map(|&i| ids[i]).collect();
-                    self.pseudo_f(&perm_ids, k).0
-                },
-            )
-        };
+        let p_value = permutation_p(
+            f_obs - PERMANOVA_TIE_EPS,
+            self.n,
+            blocks,
+            n_perm,
+            seed,
+            |perm_idx: &[usize]| -> f64 {
+                let perm_ids: Vec<usize> = perm_idx.iter().map(|&i| ids[i]).collect();
+                self.pseudo_f(&perm_ids, k).0
+            },
+        );
         PermanovaResult {
             statistic: f_obs,
             p_value,
@@ -205,6 +215,64 @@ impl SquaredDistances {
             n_perm,
         }
     }
+}
+
+/// Permutation p-value `(1 + #{T* ≥ threshold}) / (1 + n_perm)`, `1.0` when
+/// `n_perm = 0`. `blocks = None` uses free permutations through the crate's
+/// [`crate::permutation_test::permutation_pvalue`] scaffold (unchanged
+/// behaviour); `Some(blocks)` permutes only within each block.
+pub(crate) fn permutation_p<F>(
+    threshold: f64,
+    n: usize,
+    blocks: Option<&[Vec<usize>]>,
+    n_perm: usize,
+    seed: u64,
+    stat: F,
+) -> f64
+where
+    F: Fn(&[usize]) -> f64 + Sync,
+{
+    if n_perm == 0 {
+        return 1.0;
+    }
+    match blocks {
+        None => crate::permutation_test::permutation_pvalue(
+            threshold,
+            n,
+            n_perm,
+            seed,
+            PERMANOVA_PERM_PARALLEL_THRESHOLD,
+            stat,
+        ),
+        Some(b) => crate::permutation_test::stratified_permutation_pvalue(
+            threshold,
+            b,
+            n,
+            n_perm,
+            seed,
+            PERMANOVA_PERM_PARALLEL_THRESHOLD,
+            stat,
+        ),
+    }
+}
+
+/// Validate a stratum (block) label per observation and return the blocks:
+/// the positions of each distinct stratum value, strata in increasing label
+/// order, positions increasing.
+pub(crate) fn validate_strata(strata: &[usize], n: usize) -> Result<Vec<Vec<usize>>, FdarError> {
+    if strata.len() != n {
+        return Err(FdarError::InvalidDimension {
+            parameter: "strata",
+            expected: format!("{n} stratum labels (one per observation)"),
+            actual: format!("{} stratum labels", strata.len()),
+        });
+    }
+    let (ids, n_strata) = contiguous_labels(strata);
+    let mut blocks: Vec<Vec<usize>> = vec![Vec::new(); n_strata];
+    for (i, &b) in ids.iter().enumerate() {
+        blocks[b].push(i);
+    }
+    Ok(blocks)
 }
 
 /// Check one off-diagonal pair: finite, non-negative and symmetric.
@@ -304,6 +372,58 @@ pub fn permanova(
     validate_distance_matrix(dist)?;
     let (ids, k) = validate_group_labels(labels, dist.nrows())?;
     Ok(SquaredDistances::new(dist).test(&ids, k, n_perm, seed))
+}
+
+/// One-way PERMANOVA with **stratified (blocked) permutations**.
+///
+/// Identical to [`permanova`] — same pseudo-F, sums of squares and R² — except
+/// that the labels are permuted only **within** strata: observation `i` can only
+/// trade its label with observations of the same `strata[i]`. This is the
+/// restricted-permutation scheme of R `vegan::adonis2(..., permutations =
+/// how(blocks = strata))` and gives an exact test of "no group effect within
+/// strata" when a nuisance factor (batch, subject, site) shifts the
+/// distribution. Strata containing a single group (or a single observation)
+/// simply contribute no reshuffling of labels.
+///
+/// # Arguments
+/// * `dist`, `labels`, `n_perm`, `seed` — as in [`permanova`].
+/// * `strata` — Stratum label per observation (any `usize` values, length `N`).
+///
+/// # Errors
+/// As [`permanova`], plus [`FdarError::InvalidDimension`] when `strata` does not
+/// have one entry per observation.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::inference::{permanova, permanova_stratified};
+/// use fdars_core::FdMatrix;
+///
+/// let x: [f64; 8] = [0.0, 0.4, 1.0, 1.3, 5.0, 5.2, 6.1, 6.0];
+/// let mut d = FdMatrix::zeros(8, 8);
+/// for i in 0..8 {
+///     for j in 0..8 {
+///         d[(i, j)] = (x[i] - x[j]).abs();
+///     }
+/// }
+/// let labels = [0, 0, 1, 1, 0, 0, 1, 1];
+/// let strata = [0, 0, 0, 0, 1, 1, 1, 1];
+/// let s = permanova_stratified(&d, &labels, &strata, 99, 1).unwrap();
+/// let u = permanova(&d, &labels, 99, 1).unwrap();
+/// assert_eq!(s.statistic, u.statistic); // only the permutations differ
+/// ```
+#[must_use = "returns the PERMANOVA result; examine the statistic and p-value"]
+pub fn permanova_stratified(
+    dist: &FdMatrix,
+    labels: &[usize],
+    strata: &[usize],
+    n_perm: usize,
+    seed: u64,
+) -> Result<PermanovaResult, FdarError> {
+    validate_distance_matrix(dist)?;
+    let (ids, k) = validate_group_labels(labels, dist.nrows())?;
+    let blocks = validate_strata(strata, dist.nrows())?;
+    Ok(SquaredDistances::new(dist).test_blocked(&ids, k, Some(&blocks), n_perm, seed))
 }
 
 #[cfg(test)]

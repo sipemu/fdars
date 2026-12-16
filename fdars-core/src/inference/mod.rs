@@ -28,14 +28,19 @@
 
 mod anova;
 pub(crate) mod dist;
+#[cfg(test)]
+mod distance_tests_golden;
+pub(crate) mod energy;
 mod flm;
 mod hotelling;
 mod itp;
 pub(crate) mod permanova;
+pub(crate) mod permdisp;
 mod permutation;
 mod scb;
 
 pub use anova::oneway_anova_vstat;
+pub use energy::{energy_test, EnergyTestResult};
 pub use flm::{flm_f_test, flm_gof_test};
 pub use hotelling::two_sample_mean_test;
 pub use itp::{
@@ -44,7 +49,8 @@ pub use itp::{
     ItpNbasisSelection, ItpRegionConfig, ItpRegionsResult, ItpResult,
     ITP_DEFAULT_NBASIS_CANDIDATES,
 };
-pub use permanova::{permanova, PermanovaResult};
+pub use permanova::{permanova, permanova_stratified, PermanovaResult};
+pub use permdisp::{permdisp, PermdispResult};
 pub use permutation::{f_perm_test, t_perm_test, DEFAULT_N_PERM};
 pub use scb::{mean_scb, scb_two_sample_band, scb_two_sample_test, ScbTwoSampleBand};
 

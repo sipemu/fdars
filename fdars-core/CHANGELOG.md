@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Phase/amplitude test companions: energy statistic, PERMDISP, stratified permutations
+  (GH #88, additive).** `PhaseAmplitudeTestConfig` gains opt-in `energy`, `dispersion`
+  and `strata` (defaults `false` / `false` / `None` keep results bit-identical to GH #62);
+  `PhaseAmplitudeTestResult` gains `{amplitude,phase,joint}_energy` and
+  `{amplitude,phase,joint}_dispersion`. New standalone tests on any distance matrix:
+  `inference::energy_test` (k-sample Székely–Rizzo E statistic and pairwise e-distances,
+  `EnergyTestResult`; matches R `energy::eqdist.etest` / `edist` 1.7.12 to 1e-10),
+  `inference::permdisp` (Anderson 2006 distances to group centroids in the PCoA embedding,
+  ANOVA F, residual permutations, `PermdispResult`; matches `vegan::betadisper(type =
+  "centroid")` + `permutest` 2.7.8 to 1e-10) and `inference::permanova_stratified`
+  (blocked permutations, vegan `how(blocks = )`). `energy_test` and `permdisp` take an
+  optional stratum vector. Permutation p-values agree with R within Monte-Carlo error.
+
 - **Kneip–Ramsay amplitude/phase decomposition (GH #87, additive).** New
   `alignment::amplitude_phase_decomposition(data, registered, argvals)` returns
   `AmplitudePhaseDecomposition { r_squared, mse_amplitude, mse_phase, mse_total, c_r }`,
