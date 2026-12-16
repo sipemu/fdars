@@ -1,47 +1,3 @@
-//! fdasrvf `pcaTB`-compatible elastic tolerance region on joint FPCA scores.
-//!
-//! fdasrvf 2.6.0 `pcaTB(f, time, m, B, a, p)` runs `time_warping` →
-//! `jointFPCA(no = m)` → `tolerance::mvtol.region(coef, alpha = a, P = p, B)`.
-//! [`elastic_pca_tolerance_region`] does the same with fdars' Karcher
-//! alignment and joint FPCA, and returns the hyper-ellipsoid
-//! `{x : (x − x̄)ᵀ S⁻¹ (x − x̄) ≤ k}` on the joint (amplitude + phase) scores
-//! together with the state needed to score and test new curves.
-//!
-//! # How this differs from [`elastic_tolerance_band`](super::elastic_tolerance_band)
-//!
-//! | | `elastic_pca_tolerance_region` (pcaTB) | `elastic_tolerance_band` |
-//! |---|---|---|
-//! | object | one ellipsoid in the `p`-dimensional joint score space | a band `[lower(t), upper(t)]` over t |
-//! | variability | amplitude **and** phase (joint FPCA) | amplitude only (aligned curves) |
-//! | calibration | factor `k` of a multivariate normal tolerance region (Krishnamoorthy–Mondal Monte Carlo, a pivotal quantity in `(n, p, α, P)`) | bootstrap of FPCA scores, pointwise or sup-norm critical value |
-//! | guarantee | with confidence `1 − α`, the ellipsoid contains ≥ `P` of the score population (under normal scores) | band contains a curve with probability ≈ coverage |
-//! | membership | a curve is inside iff its projected scores satisfy the inequality | a curve is inside iff it lies in the band at every t (or pointwise) |
-//!
-//! The region only constrains the `p` retained score directions: a curve that
-//! differs from the training curves mostly in discarded directions (or, for
-//! very large warps, where the shooting vectors saturate) can still be inside.
-//!
-//! # Comparability with fdasrvf 2.6.0
-//!
-//! * Joint FPCA is fdasrvf's `jointFPCA`: augmented SRSFs (extra coordinate
-//!   `sign(f(t_id))·√|f(t_id)|` at R's 1-based `id = round(m/2)`, i.e. the
-//!   0-based index `round_half_even(m/2) − 1`, which differs from fdars'
-//!   [`joint_fpca`](crate::elastic_fpca::joint_fpca) index `m/2` whenever
-//!   `m mod 4 ≠ 3`) stacked with `C`·shooting vectors of the warps.
-//! * The balance weight `C`: fdasrvf 2.6.0 `jointFPCA` chooses `C` with
-//!   `optimize(findC, ...)`, but calls `findC` with *all* `m` components, so the
-//!   reconstruction is exact and the objective is flat up to rounding — the
-//!   selected `C` is numerically arbitrary. fdars' automatic choice
-//!   (`balance_c = None`) minimises the rank-`ncomp` reconstruction error
-//!   (fdasrsf `find_C`). To reproduce a specific R run, pass R's `C`.
-//! * Alignment: with [`ElasticPcaToleranceConfig::default`] the DP is fdasrvf
-//!   2.6.0's (`nbhd_dim = 10`, piecewise-linear edge cost), which reproduces its
-//!   pairwise warps exactly on identical SRSFs. `time_warping` itself differs
-//!   (spline-derivative SRSFs since fdasrvf 2.5.1, its own template and
-//!   centring), so the Karcher stage agrees only approximately.
-//! * The KM factor uses fdars' random numbers, so it agrees with R in
-//!   distribution (Monte Carlo error `∝ 1/√n_mc`), not draw for draw.
-
 use super::mvtol::{mvnorm_tolerance_factor, MvTolMethod};
 use crate::alignment::{
     align_to_target_with_config, karcher_mean_with_config, srsf_transform, DpEdgeCost,
@@ -198,14 +154,13 @@ fn validate_config(cfg: &ElasticPcaToleranceConfig, n: usize, m: usize) -> Resul
 ///
 /// 1. Karcher mean alignment with `cfg.warp` (fdasrvf `time_warping`).
 /// 2. Joint amplitude + phase FPCA with `cfg.ncomp` components (fdasrvf
-///    `jointFPCA`, see the [module docs](self) for the `C` and augmentation
+///    `jointFPCA`, see [Details](#details) below for the `C` and augmentation
 ///    conventions).
 /// 3. Multivariate normal tolerance factor on the `n × p` scores
 ///    ([`mvnorm_tolerance_factor`], R `tolerance::mvtol.region`).
 ///
 /// The result tests new curves with
-/// [`ElasticPcaToleranceRegion::contains_curves`]. See the [module
-/// docs](self) for how this differs from
+/// [`ElasticPcaToleranceRegion::contains_curves`]. See [Details](#details) below for how this differs from
 /// [`elastic_tolerance_band`](super::elastic_tolerance_band).
 ///
 /// # Errors
@@ -240,6 +195,52 @@ fn validate_config(cfg: &ElasticPcaToleranceConfig, n: usize, m: usize) -> Resul
 /// assert_eq!(inside, n);
 /// # Ok::<(), fdars_core::FdarError>(())
 /// ```
+///
+/// # Details
+///
+/// fdasrvf `pcaTB`-compatible elastic tolerance region on joint FPCA scores.
+///
+/// fdasrvf 2.6.0 `pcaTB(f, time, m, B, a, p)` runs `time_warping` →
+/// `jointFPCA(no = m)` → `tolerance::mvtol.region(coef, alpha = a, P = p, B)`.
+/// [`elastic_pca_tolerance_region`] does the same with fdars' Karcher
+/// alignment and joint FPCA, and returns the hyper-ellipsoid
+/// `{x : (x − x̄)ᵀ S⁻¹ (x − x̄) ≤ k}` on the joint (amplitude + phase) scores
+/// together with the state needed to score and test new curves.
+///
+/// # How this differs from [`elastic_tolerance_band`](super::elastic_tolerance_band)
+///
+/// | | `elastic_pca_tolerance_region` (pcaTB) | `elastic_tolerance_band` |
+/// |---|---|---|
+/// | object | one ellipsoid in the `p`-dimensional joint score space | a band `[lower(t), upper(t)]` over t |
+/// | variability | amplitude **and** phase (joint FPCA) | amplitude only (aligned curves) |
+/// | calibration | factor `k` of a multivariate normal tolerance region (Krishnamoorthy–Mondal Monte Carlo, a pivotal quantity in `(n, p, α, P)`) | bootstrap of FPCA scores, pointwise or sup-norm critical value |
+/// | guarantee | with confidence `1 − α`, the ellipsoid contains ≥ `P` of the score population (under normal scores) | band contains a curve with probability ≈ coverage |
+/// | membership | a curve is inside iff its projected scores satisfy the inequality | a curve is inside iff it lies in the band at every t (or pointwise) |
+///
+/// The region only constrains the `p` retained score directions: a curve that
+/// differs from the training curves mostly in discarded directions (or, for
+/// very large warps, where the shooting vectors saturate) can still be inside.
+///
+/// # Comparability with fdasrvf 2.6.0
+///
+/// * Joint FPCA is fdasrvf's `jointFPCA`: augmented SRSFs (extra coordinate
+///   `sign(f(t_id))·√|f(t_id)|` at R's 1-based `id = round(m/2)`, i.e. the
+///   0-based index `round_half_even(m/2) − 1`, which differs from fdars'
+///   [`joint_fpca`](crate::elastic_fpca::joint_fpca) index `m/2` whenever
+///   `m mod 4 ≠ 3`) stacked with `C`·shooting vectors of the warps.
+/// * The balance weight `C`: fdasrvf 2.6.0 `jointFPCA` chooses `C` with
+///   `optimize(findC, ...)`, but calls `findC` with *all* `m` components, so the
+///   reconstruction is exact and the objective is flat up to rounding — the
+///   selected `C` is numerically arbitrary. fdars' automatic choice
+///   (`balance_c = None`) minimises the rank-`ncomp` reconstruction error
+///   (fdasrsf `find_C`). To reproduce a specific R run, pass R's `C`.
+/// * Alignment: with [`ElasticPcaToleranceConfig::default`] the DP is fdasrvf
+///   2.6.0's (`nbhd_dim = 10`, piecewise-linear edge cost), which reproduces its
+///   pairwise warps exactly on identical SRSFs. `time_warping` itself differs
+///   (spline-derivative SRSFs since fdasrvf 2.5.1, its own template and
+///   centring), so the Karcher stage agrees only approximately.
+/// * The KM factor uses fdars' random numbers, so it agrees with R in
+///   distribution (Monte Carlo error `∝ 1/√n_mc`), not draw for draw.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_pca_tolerance_region(
     data: &FdMatrix,

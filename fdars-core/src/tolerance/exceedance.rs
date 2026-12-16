@@ -1,70 +1,3 @@
-//! Exceedance regions: where, how long and how far each curve leaves a band.
-//!
-//! A simultaneous band (e.g. [`conformal_prediction_band`] with
-//! [`NonConformityScore::SupNorm`]) gives a calibrated family-wise verdict per
-//! curve: the curve is flagged when it leaves the band anywhere. This module
-//! adds the *descriptive* part — the maximal intervals of the domain where a
-//! curve lies outside a pointwise `[lower, upper]` pair:
-//!
-//! * start / end of each interval, with linear interpolation of the crossing
-//!   points between grid points (the curve and both band limits are treated as
-//!   piecewise linear in `t`),
-//! * duration, side ([`ExceedanceSide::Above`] / [`ExceedanceSide::Below`]),
-//! * maximal deviation beyond the band (absolute, and in band half-widths
-//!   `(upper − lower) / 2` at that `t`),
-//! * area outside the band (exact integral of the piecewise-linear excess),
-//! * a per-curve summary (any exceedance, total time outside) and a
-//!   minimal-duration filter.
-//!
-//! The calibrated flag is [`CurveExceedance::flagged`]: the curve is outside
-//! the band at at least one grid point, irrespective of the duration filter.
-//! For a sup-norm conformal band this is exactly the conformal decision and
-//! keeps the band's family-wise false-alarm rate; the regions and the filter
-//! are descriptive only.
-//!
-//! # Entry points
-//!
-//! * [`band_exceedance_regions`] — any pointwise `lower` / `upper` pair.
-//! * [`ToleranceBand::exceedance_regions`] — any band of this module
-//!   ([`conformal_prediction_band`], [`fpca_tolerance_band`],
-//!   [`scb_mean_degras`], [`elastic_tolerance_band`] (aligned space),
-//!   [`exponential_family_tolerance_band`]).
-//! * [`ConformalAnomalyResult::exceedance_regions`] — localise the curves of an
-//!   [`elastic_conformal_anomaly`] run in a band; the flag is the elastic
-//!   conformal decision.
-//!
-//! # Example
-//!
-//! ```
-//! use fdars_core::matrix::FdMatrix;
-//! use fdars_core::tolerance::{band_exceedance_regions, ExceedanceConfig, ExceedanceSide};
-//!
-//! let t = [0.0, 1.0, 2.0, 3.0, 4.0];
-//! let lower = [-1.0; 5];
-//! let upper = [1.0; 5];
-//! // One curve with a dip to -3 at t = 2.
-//! let data = FdMatrix::from_column_major(vec![0.0, 0.0, -3.0, 0.0, 0.0], 1, 5).unwrap();
-//! let res = band_exceedance_regions(&data, &t, &lower, &upper, &ExceedanceConfig::default())
-//!     .unwrap();
-//! let c = &res.curves[0];
-//! assert!(c.flagged && c.any_exceedance);
-//! let r = &c.regions[0];
-//! assert_eq!(r.side, ExceedanceSide::Below);
-//! // Crossings of y = -1 on the segments 0 → -3: t = 1 + 1/3 and t = 3 - 1/3.
-//! assert!((r.start - 4.0 / 3.0).abs() < 1e-12 && (r.end - 8.0 / 3.0).abs() < 1e-12);
-//! assert!((r.max_deviation - 2.0).abs() < 1e-12);
-//! assert!((r.max_deviation_bandwidths - 2.0).abs() < 1e-12); // half-width 1
-//! assert!((r.area - 4.0 / 3.0).abs() < 1e-12); // triangle: base 4/3, height 2
-//! ```
-//!
-//! [`conformal_prediction_band`]: super::conformal_prediction_band
-//! [`fpca_tolerance_band`]: super::fpca_tolerance_band
-//! [`scb_mean_degras`]: super::scb_mean_degras
-//! [`elastic_tolerance_band`]: super::elastic_tolerance_band
-//! [`exponential_family_tolerance_band`]: super::exponential_family_tolerance_band
-//! [`elastic_conformal_anomaly`]: super::elastic_conformal_anomaly
-//! [`NonConformityScore::SupNorm`]: super::NonConformityScore::SupNorm
-
 use super::{ConformalAnomalyResult, ToleranceBand};
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
@@ -169,7 +102,7 @@ pub struct BandExceedanceResult {
 
 /// Maximal intervals where each curve lies outside a pointwise band.
 ///
-/// See the [module documentation](self) for the definitions. A curve value equal
+/// See [Details](#details) below for the definitions. A curve value equal
 /// to a band limit counts as inside. Above- and below-regions are computed
 /// independently (they cannot overlap because `lower ≤ upper`); a curve that
 /// crosses the whole band between two grid points yields two adjacent regions.
@@ -199,6 +132,75 @@ pub struct BandExceedanceResult {
 /// assert!(res.curves[0].flagged);
 /// assert!(!res.curves[0].any_exceedance);
 /// ```
+///
+/// # Details
+///
+/// Exceedance regions: where, how long and how far each curve leaves a band.
+///
+/// A simultaneous band (e.g. [`conformal_prediction_band`] with
+/// [`NonConformityScore::SupNorm`]) gives a calibrated family-wise verdict per
+/// curve: the curve is flagged when it leaves the band anywhere. This module
+/// adds the *descriptive* part — the maximal intervals of the domain where a
+/// curve lies outside a pointwise `[lower, upper]` pair:
+///
+/// * start / end of each interval, with linear interpolation of the crossing
+///   points between grid points (the curve and both band limits are treated as
+///   piecewise linear in `t`),
+/// * duration, side ([`ExceedanceSide::Above`] / [`ExceedanceSide::Below`]),
+/// * maximal deviation beyond the band (absolute, and in band half-widths
+///   `(upper − lower) / 2` at that `t`),
+/// * area outside the band (exact integral of the piecewise-linear excess),
+/// * a per-curve summary (any exceedance, total time outside) and a
+///   minimal-duration filter.
+///
+/// The calibrated flag is [`CurveExceedance::flagged`]: the curve is outside
+/// the band at at least one grid point, irrespective of the duration filter.
+/// For a sup-norm conformal band this is exactly the conformal decision and
+/// keeps the band's family-wise false-alarm rate; the regions and the filter
+/// are descriptive only.
+///
+/// # Entry points
+///
+/// * [`band_exceedance_regions`] — any pointwise `lower` / `upper` pair.
+/// * [`ToleranceBand::exceedance_regions`] — any band of this module
+///   ([`conformal_prediction_band`], [`fpca_tolerance_band`],
+///   [`scb_mean_degras`], [`elastic_tolerance_band`] (aligned space),
+///   [`exponential_family_tolerance_band`]).
+/// * [`ConformalAnomalyResult::exceedance_regions`] — localise the curves of an
+///   [`elastic_conformal_anomaly`] run in a band; the flag is the elastic
+///   conformal decision.
+///
+/// # Example
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::tolerance::{band_exceedance_regions, ExceedanceConfig, ExceedanceSide};
+///
+/// let t = [0.0, 1.0, 2.0, 3.0, 4.0];
+/// let lower = [-1.0; 5];
+/// let upper = [1.0; 5];
+/// // One curve with a dip to -3 at t = 2.
+/// let data = FdMatrix::from_column_major(vec![0.0, 0.0, -3.0, 0.0, 0.0], 1, 5).unwrap();
+/// let res = band_exceedance_regions(&data, &t, &lower, &upper, &ExceedanceConfig::default())
+///     .unwrap();
+/// let c = &res.curves[0];
+/// assert!(c.flagged && c.any_exceedance);
+/// let r = &c.regions[0];
+/// assert_eq!(r.side, ExceedanceSide::Below);
+/// // Crossings of y = -1 on the segments 0 → -3: t = 1 + 1/3 and t = 3 - 1/3.
+/// assert!((r.start - 4.0 / 3.0).abs() < 1e-12 && (r.end - 8.0 / 3.0).abs() < 1e-12);
+/// assert!((r.max_deviation - 2.0).abs() < 1e-12);
+/// assert!((r.max_deviation_bandwidths - 2.0).abs() < 1e-12); // half-width 1
+/// assert!((r.area - 4.0 / 3.0).abs() < 1e-12); // triangle: base 4/3, height 2
+/// ```
+///
+/// [`conformal_prediction_band`]: super::conformal_prediction_band
+/// [`fpca_tolerance_band`]: super::fpca_tolerance_band
+/// [`scb_mean_degras`]: super::scb_mean_degras
+/// [`elastic_tolerance_band`]: super::elastic_tolerance_band
+/// [`exponential_family_tolerance_band`]: super::exponential_family_tolerance_band
+/// [`elastic_conformal_anomaly`]: super::elastic_conformal_anomaly
+/// [`NonConformityScore::SupNorm`]: super::NonConformityScore::SupNorm
 #[must_use = "computes per-curve exceedance regions; use the result"]
 pub fn band_exceedance_regions(
     data: &FdMatrix,
