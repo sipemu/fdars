@@ -56,6 +56,7 @@ mod continuous;
 mod curve_shape;
 mod diagnostics;
 mod differentiable;
+mod dp_linear;
 mod dpmeans;
 mod elastic_boxplot;
 mod elastic_depth;
@@ -95,6 +96,8 @@ mod wfda;
 
 #[cfg(test)]
 mod closed_refine_tests;
+#[cfg(test)]
+mod dp_linear_tests;
 #[cfg(test)]
 mod hygiene_tests;
 #[cfg(test)]
@@ -802,6 +805,34 @@ where
     })
 }
 
+/// Copy of the thread-local DP scratch `(cost grid, parent pointers)` left by
+/// the last grid fill on this thread (bit-identity tests, GH #103).
+#[cfg(test)]
+pub(super) fn dp_scratch_snapshot() -> (Vec<f64>, Vec<u32>) {
+    DP_SCRATCH.with(|cell| cell.borrow().clone())
+}
+
+/// Run `f` on the thread-local DP scratch, reset to an `nrows × ncols` grid:
+/// cost `+∞` everywhere except the origin (`0`), parents `u32::MAX` (the
+/// same reset as [`dp_grid_solve_moves`]; used by the piecewise-linear fill).
+fn with_dp_scratch<R>(
+    nrows: usize,
+    ncols: usize,
+    f: impl FnOnce(&mut [f64], &mut [u32]) -> R,
+) -> R {
+    DP_SCRATCH.with(|cell| {
+        let mut scratch = cell.borrow_mut();
+        let (e, parent) = &mut *scratch;
+        let size = nrows * ncols;
+        e.clear();
+        e.resize(size, f64::INFINITY);
+        parent.clear();
+        parent.resize(size, u32::MAX);
+        e[0] = 0.0;
+        f(e, parent)
+    })
+}
+
 /// Column range visited in DP row `tr`.
 ///
 /// * `band = None` — the full row `0..ncols`.
@@ -1106,15 +1137,6 @@ where
             dp_edge_weight_core,
             penalty,
         ),
-        (DpEdgeCost::PiecewiseLinear, 1) => dp_path_weighted(
-            &q1n,
-            &q2n,
-            argvals,
-            band,
-            opts.moves,
-            dp_edge_weight_linear_core,
-            penalty,
-        ),
         (DpEdgeCost::PiecewiseConstant, _) => dp_path_weighted(
             &q1n,
             &q2n,
@@ -1126,7 +1148,45 @@ where
             },
             penalty,
         ),
-        (DpEdgeCost::PiecewiseLinear, _) => dp_path_weighted(
+        // Lane-parallel table-driven fill (GH #103), bit-identical to
+        // `dp_path_weighted` with `dp_edge_weight_linear_core` (the reference,
+        // see `dp_path_opts_reference`).
+        (DpEdgeCost::PiecewiseLinear, _) => {
+            dp_linear::dp_path_linear(&q1n, &q2n, argvals, band, opts.moves, s, penalty)
+        }
+    }
+}
+
+/// Reference form of [`dp_path_opts`] before GH #103: every cost model runs
+/// the scalar per-edge walk through [`dp_path_weighted`]. Retained for the
+/// bit-identity tests of the lane-parallel piecewise-linear fill.
+#[cfg(test)]
+pub(super) fn dp_path_opts_reference<P>(
+    q1: &[f64],
+    q2: &[f64],
+    argvals: &[f64],
+    band: Option<usize>,
+    opts: &DpEngineOptions<'_>,
+    penalty: P,
+) -> Vec<(usize, usize)>
+where
+    P: Fn(usize, usize, usize, usize) -> f64,
+{
+    let (q1n, q2n) = dp_prepare_srsfs(q1, q2, opts.scl);
+    let s = opts.scl;
+    match opts.cost {
+        DpEdgeCost::PiecewiseConstant => dp_path_weighted(
+            &q1n,
+            &q2n,
+            argvals,
+            band,
+            opts.moves,
+            |a: &[f64], b: &[f64], sc, tc, sr, tr, rs, span| {
+                dp_edge_weight_core(a, b, sc * s, tc * s, sr * s, tr * s, rs, span)
+            },
+            penalty,
+        ),
+        DpEdgeCost::PiecewiseLinear => dp_path_weighted(
             &q1n,
             &q2n,
             argvals,

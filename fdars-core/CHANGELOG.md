@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Performance
+
+- **Default elastic DP ~4× faster, bit-identical (GH #103).** The piecewise-linear
+  edge cost (the default since GH #102: `nbhd_dim = 10`, `DpEdgeCost::PiecewiseLinear`)
+  now runs a table-driven, lane-parallel grid fill: per-move merged-breakpoint segment
+  tables replace the branchy integer walk, the row-constant q2 interpolants are
+  computed once per (row, move), and the cells of a DP row — independent because every
+  move has `dr ≥ 1` — are relaxed move by move with the pruned candidates packed and
+  evaluated four at a time (auto-vectorised, each lane in the reference
+  floating-point order). Every warp, distance, cost grid and parent pointer is bitwise
+  identical to the previous engine (randomized bit-identity test against the retained
+  scalar reference; fdasrvf goldens and all pins unchanged). `elastic_align_pair`
+  m = 100: 19.8 → 5.0 ms, m = 200: 80.9 → 20.4 ms; `karcher_mean` n = 20, m = 50:
+  203 → 81 ms (criterion, same session). Applies to every path through the 1-D DP
+  engine (pair / distances / Karcher / closed / RBFGS seed / regression internals,
+  any `dp_scl`, banded, non-uniform grids); the legacy piecewise-constant engine is
+  unchanged.
+
 ## [0.49.0] - 2026-12-16
 
 ### Changed
