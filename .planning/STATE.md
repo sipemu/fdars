@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-16T12:16:53.347Z"
+last_updated: "2026-12-16T12:35:16.970Z"
 last_activity: 2026-12-16
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 1c55b9f293d30239f1b6dcdf1cc849c86066c226
+state_head: 722f187a8bf36c8e57ef1157662dc36c0bc57985
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-16 - Completed quick task 261216-hkz: GH #98 fdasrvf pcaTB-compatible elastic PCA tolerance region (elastic_pca_tolerance_region + mvnorm_tolerance_factor; validated vs fdasrvf 2.6.0 / tolerance 3.0.0)
+Last activity: 2026-12-16 - Completed quick task 261216-iji: GH #99 partial conformal with fragmented / sparse reference curves (PartialReferenceMissing::ObservedSupport; MCAR finite-sample validity, MC + rotation + brute-force validated)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -230,6 +230,7 @@ Decisions relevant to current work (v0.47.0):
 | 261216-gu6 | PERMDISP spatial-median type (vegan default) #96 | 2026-12-16 | c835dd19 | [261216-gu6-permdisp-spatial-median-type-vegan-defau](./quick/261216-gu6-permdisp-spatial-median-type-vegan-defau/) |
 | 261216-h4b | ALN exact PL Theorem-6(3) pruning (#97) | 2026-12-16 | 3022669a | [261216-h4b-aln-exact-pl-theorem-6-3-pruning-97](./quick/261216-h4b-aln-exact-pl-theorem-6-3-pruning-97/) |
 | 261216-hkz | ALN pcaTB-compatible elastic PCA tolerance region (#98) | 2026-12-16 | 1c55b9f2 | [261216-hkz-aln-pcatb-compatible-elastic-pca-toleran](./quick/261216-hkz-aln-pcatb-compatible-elastic-pca-toleran/) |
+| 261216-iji | partial conformal fragmented/sparse reference curves (#99) | 2026-12-16 | 722f187a | [261216-iji-partial-conformal-fragmented-sparse-refe](./quick/261216-iji-partial-conformal-fragmented-sparse-refe/) |
 
 ## Deferred Items
 
