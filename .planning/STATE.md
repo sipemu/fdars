@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-16 - Completed quick task 261216-iji: GH #99 partial conformal with fragmented / sparse reference curves (PartialReferenceMissing::ObservedSupport; MCAR finite-sample validity, MC + rotation + brute-force validated)
+Last activity: 2026-12-16 - Completed quick task 261216-iwy: GH #102 default elastic DP switched to fdasrvf 2.6.0 (nbhd_dim 10, piecewise-linear; WarpOptimConfig::legacy() reproduces pre-change pins; behaviour change, minor bump)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -231,8 +231,9 @@ Decisions relevant to current work (v0.47.0):
 | 261216-h4b | ALN exact PL Theorem-6(3) pruning (#97) | 2026-12-16 | 3022669a | [261216-h4b-aln-exact-pl-theorem-6-3-pruning-97](./quick/261216-h4b-aln-exact-pl-theorem-6-3-pruning-97/) |
 | 261216-hkz | ALN pcaTB-compatible elastic PCA tolerance region (#98) | 2026-12-16 | 1c55b9f2 | [261216-hkz-aln-pcatb-compatible-elastic-pca-toleran](./quick/261216-hkz-aln-pcatb-compatible-elastic-pca-toleran/) |
 | 261216-iji | partial conformal fragmented/sparse reference curves (#99) | 2026-12-16 | 722f187a | [261216-iji-partial-conformal-fragmented-sparse-refe](./quick/261216-iji-partial-conformal-fragmented-sparse-refe/) |
-| 261216-x100 | GH #100 per-curve band exceedance regions | 2026-12-16 | 61b1df25 | [261216-x100-spm-exceedance-regions-100](./quick/261216-x100-spm-exceedance-regions-100/) |
+| 261216-x100 | GH #100 per-curve band exceedance regions | 2026-12-16 | fe1b72cb | [261216-x100-spm-exceedance-regions-100](./quick/261216-x100-spm-exceedance-regions-100/) |
 | 261216-x101 | GH #101 SPM local residual sup/scan statistics | 2026-12-16 | 61b1df25 | [261216-x101-spm-local-residual-scan-statistic-101](./quick/261216-x101-spm-local-residual-scan-statistic-101/) |
+| 261216-iwy | ALN switch default elastic DP to fdasrvf 2.6.0 setting (#102) | 2026-12-16 | 35c19397 | [261216-iwy-aln-switch-default-elastic-dp-to-fdasrvf](./quick/261216-iwy-aln-switch-default-elastic-dp-to-fdasrvf/) |
 
 ## Deferred Items
 
