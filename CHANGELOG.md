@@ -15,6 +15,17 @@ Changed below).
 
 ### Added
 
+- **PERMDISP spatial-median type (GH #96, additive).** New `inference::PermdispType`
+  (`Centroid` default, `Median`) and `inference::permdisp_with(dist, labels, strata,
+  n_perm, seed, kind)`; `PhaseAmplitudeTestConfig` gains `dispersion_type` (default
+  `Centroid`). `Median` reproduces vegan's default `betadisper(type = "median")`: PCoA
+  embedding, spatial median computed separately on the positive- and negative-eigenvalue
+  axes by a line-for-line port of R `optim(method = "BFGS")` from the coordinate-wise
+  median, `z = √max(0, real² − imaginary²)`. Matches vegan 2.7.8 distances, group
+  dispersions and F to 1e-8 on Euclidean and non-Euclidean (9 and 11 negative
+  eigenvalues) distance matrices; p-values within Monte-Carlo error. `permdisp` and the
+  centroid default are bit-identical.
+
 - **1-D closed (periodic) alignment: sub-sample circular-shift refinement (GH #95,
   additive, opt-in).** New `ClosedAlignConfig { warp_optim, seed_refine }` and
   `elastic_align_pair_closed_with_options`, `elastic_distance_closed_with_options`,

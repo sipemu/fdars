@@ -68,7 +68,7 @@ use crate::inference::energy::{EnergyTestResult, UpperDistances};
 use crate::inference::permanova::{
     validate_group_labels, validate_strata, PermanovaResult, SquaredDistances,
 };
-use crate::inference::permdisp::{permdisp_blocked, PermdispResult};
+use crate::inference::permdisp::{permdisp_blocked, PermdispResult, PermdispType};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 use crate::warping::{gam_to_psi, inner_product_l2, l2_norm_l2};
@@ -128,6 +128,10 @@ pub struct PhaseAmplitudeTestConfig {
     /// Also run the PERMDISP dispersion test on each distance matrix
     /// (default `false`; results in `*_dispersion`).
     pub dispersion: bool,
+    /// Group centre of the PERMDISP test (default [`PermdispType::Centroid`];
+    /// [`PermdispType::Median`] is vegan's default spatial median). Only used
+    /// when `dispersion` is `true`.
+    pub dispersion_type: PermdispType,
     /// Optional stratum label per curve (any `usize` values, length n): when
     /// set, every test permutes labels only within strata (default `None` =
     /// free permutations).
@@ -146,6 +150,7 @@ impl Default for PhaseAmplitudeTestConfig {
             joint: true,
             energy: false,
             dispersion: false,
+            dispersion_type: PermdispType::Centroid,
             strata: None,
         }
     }
@@ -208,7 +213,7 @@ fn run_distance_tests(
         .then(|| UpperDistances::new(d).test_blocked(ids, k, blocks, n_perm, seed));
     let dispersion = config
         .dispersion
-        .then(|| permdisp_blocked(d, ids, k, blocks, n_perm, seed));
+        .then(|| permdisp_blocked(d, ids, k, blocks, n_perm, seed, config.dispersion_type));
     DistanceTests {
         permanova,
         energy,
@@ -780,6 +785,27 @@ mod tests {
         let mut bad = c.clone();
         bad.strata = Some(vec![0; 5]);
         assert!(elastic_phase_amplitude_test(&data, &grid(30), &labels, &bad).is_err());
+    }
+
+    /// GH #96: `dispersion_type = Median` equals the standalone
+    /// `permdisp_with(.., Median)` on the returned distance matrices.
+    #[test]
+    fn median_dispersion_type_consistent_with_permdisp_with() {
+        use crate::inference::{permdisp_with, PermdispType};
+        let labels = two_groups(12);
+        let mut rng = StdRng::seed_from_u64(9);
+        let data = simulate(&mut rng, &labels, 30, [-0.5, 0.5], [1.0, 1.3]);
+        let mut c = cfg(49);
+        c.dispersion = true;
+        c.dispersion_type = PermdispType::Median;
+        let r = elastic_phase_amplitude_test(&data, &grid(30), &labels, &c).unwrap();
+        for (d, di) in [
+            (&r.amplitude_distances, &r.amplitude_dispersion),
+            (&r.phase_distances, &r.phase_dispersion),
+        ] {
+            let want = permdisp_with(d, &labels, None, 49, 42, PermdispType::Median).unwrap();
+            assert_eq!(di.as_ref().unwrap(), &want);
+        }
     }
 
     /// PERMDISP tells a phase-**dispersion** difference apart: both groups

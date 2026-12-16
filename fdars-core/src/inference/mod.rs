@@ -36,6 +36,7 @@ mod hotelling;
 mod itp;
 pub(crate) mod permanova;
 pub(crate) mod permdisp;
+mod permdisp_median;
 mod permutation;
 mod scb;
 
@@ -50,7 +51,7 @@ pub use itp::{
     ITP_DEFAULT_NBASIS_CANDIDATES,
 };
 pub use permanova::{permanova, permanova_stratified, PermanovaResult};
-pub use permdisp::{permdisp, PermdispResult};
+pub use permdisp::{permdisp, permdisp_with, PermdispResult, PermdispType};
 pub use permutation::{f_perm_test, t_perm_test, DEFAULT_N_PERM};
 pub use scb::{mean_scb, scb_two_sample_band, scb_two_sample_test, ScbTwoSampleBand};
 

@@ -24,6 +24,10 @@
 //! (vegan drops eigen-axes with `|λ| ≤ √ε · max(1, λ₁)`, which changes `zᵢ` by at
 //! most that relative amount.)
 //!
+//! [`permdisp_with`] with [`PermdispType::Median`] uses the group **spatial
+//! median** instead (vegan's default `type = "median"`), which requires the
+//! explicit PCoA embedding (see `permdisp_median.rs`).
+//!
 //! PERMDISP complements PERMANOVA: PERMANOVA is sensitive to both location and
 //! dispersion differences, so a significant PERMANOVA with a non-significant
 //! PERMDISP points to a location effect.
@@ -33,10 +37,30 @@ use super::permanova::{
     permutation_p, validate_distance_matrix, validate_group_labels, validate_strata,
     PERMANOVA_TIE_EPS,
 };
+use super::permdisp_median::median_distances;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 
-/// Result of a PERMDISP test (distances to group centroids).
+/// Group centre used by PERMDISP (vegan `betadisper(type = )`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum PermdispType {
+    /// Group centroid (mean) in the PCoA embedding — Anderson (2006),
+    /// `type = "centroid"`. The default of [`permdisp`].
+    #[default]
+    Centroid,
+    /// Group spatial median in the PCoA embedding — vegan's default
+    /// `type = "median"`, more robust to outlying observations. As in vegan,
+    /// the median is computed separately on the real (positive-eigenvalue)
+    /// and imaginary (negative-eigenvalue) axes, each by BFGS minimisation of
+    /// the sum of Euclidean distances from the coordinate-wise median (a port
+    /// of R `optim(method = "BFGS")` with its default tolerances), so results
+    /// agree with vegan rather than with a fully converged spatial median.
+    Median,
+}
+
+/// Result of a PERMDISP test (distances to group centroids or spatial medians).
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -136,9 +160,13 @@ pub(crate) fn permdisp_blocked(
     blocks: Option<&[Vec<usize>]>,
     n_perm: usize,
     seed: u64,
+    kind: PermdispType,
 ) -> PermdispResult {
     let n = dist.nrows();
-    let z = centroid_distances(dist, ids, k);
+    let z = match kind {
+        PermdispType::Centroid => centroid_distances(dist, ids, k),
+        PermdispType::Median => median_distances(dist, ids, k),
+    };
     let (f_obs, means) = anova_f(&z, ids, k);
     let resid: Vec<f64> = z.iter().zip(ids).map(|(&v, &g)| v - means[g]).collect();
     let p_value = permutation_p(
@@ -185,8 +213,9 @@ pub(crate) fn permdisp_blocked(
 /// Use it next to [`super::permanova`]: PERMANOVA reacts to location **and**
 /// dispersion differences, PERMDISP to dispersion only.
 ///
-/// Note that vegan's **default** is `type = "median"` (spatial median); this
-/// function implements Anderson's (2006) centroid version.
+/// This function implements Anderson's (2006) centroid version; vegan's
+/// **default** `type = "median"` (spatial median) is available through
+/// [`permdisp_with`] with [`PermdispType::Median`].
 ///
 /// # Arguments
 /// * `dist` — Symmetric `N × N` distance matrix with zero diagonal.
@@ -238,5 +267,72 @@ pub fn permdisp(
         blocks.as_deref(),
         n_perm,
         seed,
+        PermdispType::Centroid,
+    ))
+}
+
+/// PERMDISP with a selectable group centre: [`permdisp`] generalised to
+/// vegan's `betadisper(d, g, type = )`.
+///
+/// `kind = PermdispType::Centroid` is exactly [`permdisp`];
+/// `kind = PermdispType::Median` reproduces vegan's default
+/// `betadisper(d, g, type = "median")` + `permutest()`: distances to the group
+/// spatial medians in the PCoA embedding (real and imaginary axes handled
+/// separately, negative squared distances set to 0), then the same ANOVA F
+/// statistic and residual-permutation p-value. The median type needs an
+/// `O(N³)` eigendecomposition of the double-centred matrix (the centroid type
+/// has a closed form).
+///
+/// # Arguments
+/// * `dist` — Symmetric `N × N` distance matrix with zero diagonal.
+/// * `labels` — Group label per observation (any `usize` values; at least 2 groups, `N > k`).
+/// * `strata` — Optional stratum label per observation for blocked permutations.
+/// * `n_perm` — Number of permutations (`0` skips them; p-value `1.0`).
+/// * `seed` — Base RNG seed (permutation `k` reseeds at `seed + k`).
+/// * `kind` — Group centre ([`PermdispType::Centroid`] or [`PermdispType::Median`]).
+///
+/// # Errors
+/// As [`permdisp`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::inference::{permdisp_with, PermdispType};
+/// use fdars_core::FdMatrix;
+///
+/// // Group 1 has one far outlier: the spatial median is barely moved by it.
+/// let x: [f64; 10] = [-0.2, -0.1, 0.0, 0.1, 0.2, -0.2, -0.1, 0.0, 0.1, 20.0];
+/// let mut d = FdMatrix::zeros(10, 10);
+/// for i in 0..10 {
+///     for j in 0..10 {
+///         d[(i, j)] = (x[i] - x[j]).abs();
+///     }
+/// }
+/// let labels = [0, 0, 0, 0, 0, 1, 1, 1, 1, 1];
+/// let med = permdisp_with(&d, &labels, None, 99, 1, PermdispType::Median).unwrap();
+/// // In 1-D the spatial median is the ordinary median (0.0 here).
+/// assert!((med.distances[9] - 20.0).abs() < 1e-8);
+/// ```
+#[must_use = "returns the PERMDISP result; examine the statistic and p-value"]
+pub fn permdisp_with(
+    dist: &FdMatrix,
+    labels: &[usize],
+    strata: Option<&[usize]>,
+    n_perm: usize,
+    seed: u64,
+    kind: PermdispType,
+) -> Result<PermdispResult, FdarError> {
+    validate_distance_matrix(dist)?;
+    let n = dist.nrows();
+    let (ids, k) = validate_group_labels(labels, n)?;
+    let blocks = strata.map(|s| validate_strata(s, n)).transpose()?;
+    Ok(permdisp_blocked(
+        dist,
+        &ids,
+        k,
+        blocks.as_deref(),
+        n_perm,
+        seed,
+        kind,
     ))
 }

@@ -11,7 +11,7 @@
 // Golden literals are R's `%.17g` output, kept verbatim.
 #![allow(clippy::excessive_precision)]
 
-use super::{energy_test, permanova, permanova_stratified, permdisp};
+use super::{energy_test, permanova, permanova_stratified, permdisp, permdisp_with, PermdispType};
 use crate::matrix::FdMatrix;
 
 /// R: `sin(0.37 i c + (c − 1)) (1 + scale·g) + sshift·stratum`, then
@@ -380,4 +380,218 @@ fn stratified_size_under_null_with_stratum_effect() {
         rate_u > 0.05 + 8.0 * sd,
         "unstratified size {rate_u} should be inflated"
     );
+}
+
+/// Case G (GH #96): Manhattan distances raised to the power 1.7 — strongly
+/// non-Euclidean, 11 negative PCoA eigenvalues; 3 groups of 7/7/6.
+const LABELS_G: [usize; 20] = [0, 1, 2, 2, 1, 0, 0, 1, 2, 0, 1, 2, 2, 1, 0, 0, 1, 2, 1, 0];
+
+fn case_g() -> FdMatrix {
+    let mut d = dist_matrix(&points(&LABELS_G, 0.6, 0.2, &[0; 20], 0.0), true);
+    for v in d.as_mut_slice() {
+        *v = v.powf(1.7);
+    }
+    d
+}
+
+/// Compare a median-type PERMDISP result with vegan 2.7.8
+/// `betadisper(as.dist(D), factor(g), type = "median")` + `permutest(.., 9999)`
+/// + `anova()` (script `.planning/quick/261216-gu6-…/golden_permdisp_median.R`).
+fn check_median_golden(
+    r: &super::PermdispResult,
+    z: &[f64],
+    gd: &[f64],
+    f: f64,
+    param_p: f64,
+    perm_p: f64,
+    what: &str,
+) {
+    assert_eq!(r.distances.len(), z.len());
+    for (i, (&a, &b)) in r.distances.iter().zip(z).enumerate() {
+        assert!(rel_close(a, b, 1e-8), "{what} z[{i}] {a} vs {b}");
+    }
+    for (&a, &b) in r.group_mean_distances.iter().zip(gd) {
+        assert!(rel_close(a, b, 1e-8), "{what} group {a} vs {b}");
+    }
+    assert!(
+        rel_close(r.statistic, f, 1e-8),
+        "{what} F {} vs {f}",
+        r.statistic
+    );
+    assert!(
+        rel_close(r.parametric_p_value, param_p, 1e-8),
+        "{what} param p {} vs {param_p}",
+        r.parametric_p_value
+    );
+    check_p(r.p_value, perm_p, what);
+}
+
+/// vegan `betadisper(type = "median")`, case D: Euclidean, 3 unbalanced groups (no negative eigenvalues).
+#[test]
+fn permdisp_median_matches_vegan_case_d() {
+    let r = permdisp_with(&case_d(), &LABELS_D, None, 9999, 96, PermdispType::Median).unwrap();
+    let z = [
+        0.85647327802915207,
+        2.0501804539818109,
+        2.772171118482389,
+        1.3789241415695319,
+        3.4441135612762892,
+        3.1166146694638979,
+        0.74983083816378504,
+        1.8778671659494308,
+        1.0094842781486655,
+        1.5886420871195943,
+        1.2106770354355199,
+        3.1002629417079093,
+        1.6869023668112435,
+        3.8487366479219127,
+        1.9472214095123854,
+        0.787447211146026,
+        1.8232218631309387,
+        3.2305591971476666,
+    ];
+    let gd = [1.0971055927577034, 2.121874423495075, 3.2136689149447553];
+    check_median_golden(
+        &r,
+        &z,
+        &gd,
+        27.698516412262286,
+        9.2050634210057712e-06,
+        0.0001,
+        "median D",
+    );
+}
+
+/// vegan `betadisper(type = "median")`, case E: Manhattan, 8 positive / 9 negative PCoA axes.
+#[test]
+fn permdisp_median_matches_vegan_case_e() {
+    let r = permdisp_with(&case_e(), &labels_e(), None, 9999, 97, PermdispType::Median).unwrap();
+    let z = [
+        1.0782773798178289,
+        1.9169639596108043,
+        1.808876539782621,
+        2.0590495356261087,
+        2.4955685429883649,
+        2.2597989559594485,
+        1.2728808237044367,
+        1.7567424939058105,
+        1.4581958873819252,
+        1.677888114137466,
+        1.8446823806409691,
+        2.1554365294807072,
+        2.4463949564232608,
+        2.570977457041117,
+        1.5994007635410956,
+        1.3212090397603404,
+        1.7729121622557469,
+        1.0749254458889317,
+    ];
+    let gd = [1.9213881332813114, 1.6335587859789369];
+    check_median_golden(
+        &r,
+        &z,
+        &gd,
+        1.7240523029007073,
+        0.20769314395019911,
+        0.20710000000000001,
+        "median E",
+    );
+}
+
+/// vegan `betadisper(type = "median")`, case G: Manhattan^1.7, 8 positive / 11 negative PCoA axes.
+#[test]
+fn permdisp_median_matches_vegan_case_g() {
+    let r = permdisp_with(&case_g(), &LABELS_G, None, 9999, 98, PermdispType::Median).unwrap();
+    let z = [
+        2.4639470062384752,
+        4.2229116908590258,
+        10.028280374680595,
+        12.491500306399477,
+        18.816519424457248,
+        3.2707017946877399,
+        0.57699549918747417,
+        3.1069088765791579,
+        15.465407664147008,
+        4.4487895970174502,
+        14.943379133061423,
+        16.106078794069038,
+        19.000237278096268,
+        14.235794175289644,
+        2.4881524682777862,
+        2.9872821077910596,
+        9.8979677974802431,
+        15.714855237890948,
+        4.2164712650479839,
+        3.9867887210198525,
+    ];
+    let gd = [2.8889510277456911, 9.9199931946821032, 14.801059942547223];
+    check_median_golden(
+        &r,
+        &z,
+        &gd,
+        13.627393959908092,
+        0.00029386887411193537,
+        0.00029999999999999997,
+        "median G",
+    );
+}
+
+/// `permdisp_with(.., Centroid)` is `permdisp` bit for bit.
+#[test]
+fn permdisp_with_centroid_is_permdisp() {
+    for (d, l) in [(case_d(), LABELS_D.to_vec()), (case_e(), labels_e())] {
+        let a = permdisp(&d, &l, None, 199, 3).unwrap();
+        let b = permdisp_with(&d, &l, None, 199, 3, PermdispType::Centroid).unwrap();
+        assert_eq!(a, b);
+    }
+    assert_eq!(PermdispType::default(), PermdispType::Centroid);
+}
+
+/// Euclidean configuration: the vegan-style (BFGS, reltol √ε) median distance
+/// is close to the distance to the exact spatial median (Weiszfeld to
+/// convergence on the raw points), and the median type is invariant to a
+/// relabelling of the groups.
+#[test]
+fn permdisp_median_close_to_exact_spatial_median() {
+    let labels: Vec<usize> = (0..14).map(|i| i % 2).collect();
+    let pts = points(&labels, 0.7, 1.0, &[0; 14], 0.0);
+    let d = dist_matrix(&pts, false);
+    let r = permdisp_with(&d, &labels, None, 0, 0, PermdispType::Median).unwrap();
+    for g in 0..2 {
+        let members: Vec<[f64; 3]> = pts
+            .iter()
+            .zip(&labels)
+            .filter(|(_, &l)| l == g)
+            .map(|(p, _)| *p)
+            .collect();
+        let mut m = [0.0; 3];
+        for p in &members {
+            for (mk, pk) in m.iter_mut().zip(p) {
+                *mk += pk / members.len() as f64;
+            }
+        }
+        for _ in 0..10_000 {
+            let (mut num, mut den) = ([0.0; 3], 0.0);
+            for p in &members {
+                let w = 1.0 / (0..3).map(|k| (p[k] - m[k]).powi(2)).sum::<f64>().sqrt();
+                for k in 0..3 {
+                    num[k] += w * p[k];
+                }
+                den += w;
+            }
+            m = [num[0] / den, num[1] / den, num[2] / den];
+        }
+        for (i, p) in pts.iter().enumerate().filter(|(i, _)| labels[*i] == g) {
+            let e = (0..3).map(|k| (p[k] - m[k]).powi(2)).sum::<f64>().sqrt();
+            assert!(
+                (r.distances[i] - e).abs() < 1e-3,
+                "{i}: {} vs {e}",
+                r.distances[i]
+            );
+        }
+    }
+    let swapped: Vec<usize> = labels.iter().map(|&l| 7 * (1 - l)).collect();
+    let s = permdisp_with(&d, &swapped, None, 0, 0, PermdispType::Median).unwrap();
+    assert_eq!(s.distances, r.distances);
+    assert!(permdisp_with(&d, &[0; 14], None, 9, 0, PermdispType::Median).is_err());
 }
