@@ -104,5 +104,6 @@ if (!is.null(warp_result)) {
   message("  Skipping FPCA (alignment failed)")
 }
 
+results$`_meta` <- pkg_versions(c("fdasrvf", "jsonlite"))
 save_expected(results, "elastic_fpca")
 message("Done.\n")

@@ -121,5 +121,6 @@ result$elastic_tolerance <- tryCatch({
   NULL
 })
 
+result$`_meta` <- pkg_versions(c("fda.usc", "KernSmooth", "fdasrvf", "jsonlite"))
 save_expected(result, "tolerance_expected")
 message("=== Tolerance band validation complete ===")

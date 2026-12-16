@@ -1,6 +1,22 @@
 # Shared helpers for validation scripts
 
+# Prefer the pinned reference library (fdasrvf 2.6.0 lives in ~/.cache/R-lib).
+# R_LIBS_USER would otherwise win and load an older fdasrvf; parallel workers
+# additionally need R_LIBS=~/.cache/R-lib in the environment.
+local({
+  pinned <- path.expand("~/.cache/R-lib")
+  if (dir.exists(pinned)) .libPaths(c(pinned, .libPaths()))
+})
+
 library(jsonlite)
+
+# R + reference-package versions, recorded as `_meta` in expected JSON so a
+# regeneration is traceable (serde ignores the extra key on the Rust side).
+pkg_versions <- function(pkgs) {
+  v <- lapply(pkgs, function(p) as.character(utils::packageVersion(p)))
+  names(v) <- pkgs
+  list(R = paste(R.version$major, R.version$minor, sep = "."), packages = v)
+}
 
 # Resolve paths relative to the validation/ directory
 validation_dir <- function() {

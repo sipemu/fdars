@@ -102,6 +102,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   band) and that only the alignment step is comparable (golden-tested against fdasrvf 2.6.0
   `time_warping`).
 
+### Testing
+
+- **Legacy `validation/R` fdasrvf goldens regenerated with fdasrvf 2.6.0 (GH #93).** Tests
+  and validation data only; no library code or numeric change. Alignment, elastic FPCA,
+  elastic PCR, elastic changepoint and the elastic tolerance centre are regenerated, and each
+  file records its R and package versions in `_meta`. The alignment goldens use fdars'
+  central-difference SRSF convention, and the distance tests use the fdars DP configuration
+  equivalent to fdasrvf 2.6.0's default DP (`nbhd_dim = 10`, `DpEdgeCost::PiecewiseLinear`),
+  which reproduces 2.6.0's warps exactly. Tolerances tighten from 5–20 % to 1e-10 for
+  distances, 0.05 to 1e-12 for SRSFs, 1e-6 to 1e-12 / 5e-9 for vertical / horizontal-joint
+  elastic FPCA eigenvalues (plus new score checks), and PCR SSE 5 % to 1–5 %. The remaining
+  gaps (classic default DP, Karcher mean, phase stencil) are explained in
+  `validation/VALIDATION.md`.
+
 ## [0.48.1] - 2026-11-27
 
 **Bug-fix release.** Fixes GH #77–#85 and the `itp_two_pop` permutation scheme, and adds

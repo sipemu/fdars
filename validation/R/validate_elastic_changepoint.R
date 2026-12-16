@@ -99,5 +99,6 @@ if (has_changepoint) {
   }
 }
 
+results$`_meta` <- pkg_versions(c("fdasrvf", "jsonlite"))
 save_expected(results, "elastic_changepoint")
 message("Done.\n")

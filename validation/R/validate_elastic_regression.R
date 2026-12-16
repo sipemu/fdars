@@ -84,5 +84,6 @@ results$elastic_pcr_combined <- tryCatch({
   NULL
 })
 
+results$`_meta` <- pkg_versions(c("fdasrvf", "jsonlite"))
 save_expected(results, "elastic_regression")
 message("Done.\n")

@@ -583,6 +583,9 @@ struct AlignmentExpected {
 struct ElasticDecompositionExpected {
     amplitude_distance: f64,
     phase_distance: f64,
+    /// Fisher-Rao phase distance, fdasrvf `elastic.distance()$Dx` formula.
+    #[serde(default)]
+    phase_distance_fr: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -1571,6 +1574,21 @@ fn test_stl_decomposition() {
 }
 
 // ─── Alignment ───────────────────────────────────────────────────────────
+//
+// Reference: fdasrvf 2.6.0 (`validation/R/validate_alignment.R`, versions in the
+// JSON's `_meta`). SRSFs use the central-difference convention shared by fdars and
+// fdasrvf's `gradient()`; warps come from fdasrvf 2.6.0's default DP
+// (`optimum.reparam`, DPQ2, `nbhd_dim = 10`, linear SRSF interpolation), which fdars
+// reproduces with `fdasrvf26_dp()`. fdars' *default* DP is the classic pre-2.5.1
+// engine (`nbhd_dim = 7`, piecewise-constant cost); see VALIDATION.md for its gap.
+
+/// fdars DP configuration equivalent to fdasrvf 2.6.0's default `optimum.reparam`.
+fn fdasrvf26_dp() -> fdars_core::alignment::WarpOptimConfig {
+    let mut cfg = fdars_core::alignment::WarpOptimConfig::default();
+    cfg.nbhd_dim = 10;
+    cfg.dp_cost = fdars_core::alignment::DpEdgeCost::PiecewiseLinear;
+    cfg
+}
 
 #[test]
 fn test_alignment_srsf_transform() {
@@ -1583,9 +1601,10 @@ fn test_alignment_srsf_transform() {
     let q0: Vec<f64> = srsf.row(0);
     let q1: Vec<f64> = srsf.row(1);
 
-    // SRSF uses finite differences which differ slightly from R's gradient()
-    assert_vec_close(&q0, &exp.srsf_row0, 0.05, "srsf_row0");
-    assert_vec_close(&q1, &exp.srsf_row1, 0.05, "srsf_row1");
+    // Same central-difference stencil as fdasrvf's gradient(): observed max error
+    // 5.6e-15 (fdasrvf 2.6.0's spline-based f_to_srvf differs, see VALIDATION.md).
+    assert_vec_close(&q0, &exp.srsf_row0, 1e-12, "srsf_row0");
+    assert_vec_close(&q1, &exp.srsf_row1, 1e-12, "srsf_row1");
 }
 
 #[test]
@@ -1600,11 +1619,12 @@ fn test_alignment_srsf_roundtrip() {
     let f0_initial = mat[(0, 0)];
     let reconstructed = fdars_core::srsf_inverse(&q0, &d.argvals, f0_initial);
 
-    // Compare against R's round-trip (5-point gradient helps accuracy)
+    // Compare against fdasrvf 2.6.0 srvf_to_f (spline cumulative integral vs fdars'
+    // trapezoidal cumulative sum): observed max error 9.6e-3.
     assert_vec_close(
         &reconstructed,
         &exp.srsf_roundtrip_row0,
-        0.05,
+        0.03,
         "srsf_roundtrip_vs_r",
     );
 
@@ -1634,11 +1654,16 @@ fn test_alignment_elastic_distance() {
         aligned_dist
     );
 
-    // Aligned distance should match R's fdasrvf within 15% relative tolerance
+    // With fdasrvf 2.6.0's DP the distance matches to round-off (observed 3.4e-15
+    // relative). The default classic DP is not compared: its warp differs from 2.6.0's
+    // by one grid cell, and the re-differentiated distance moves by 36% (VALIDATION.md).
+    let dist_26 =
+        fdars_core::alignment::elastic_distance_with_config(&f1, &f2, &d.argvals, &fdasrvf26_dp())
+            .unwrap();
     assert_relative_close(
-        aligned_dist,
+        dist_26,
         exp.elastic_distance_01,
-        0.15,
+        1e-10,
         "elastic_distance_01",
     );
 }
@@ -1674,7 +1699,8 @@ fn test_alignment_pair_align() {
         );
     }
 
-    // Gamma should match R's warping function pointwise
+    // Default (classic) DP vs fdasrvf 2.6.0's DP: different DP model, so the warps
+    // differ by up to one grid cell (observed 0.02 = h; aligned curve 0.039).
     assert_vec_close_abs(
         &result.gamma,
         &exp.pair_align_gamma,
@@ -1689,6 +1715,28 @@ fn test_alignment_pair_align() {
         &exp.pair_align_f_aligned,
         0.1,
         "pair_align_f_aligned",
+    );
+
+    // fdasrvf 2.6.0-equivalent DP: warp and aligned curve match to round-off
+    // (observed 1.1e-16 / 1.0e-15).
+    let r26 = fdars_core::alignment::elastic_align_pair_with_config(
+        &f1,
+        &f2,
+        &d.argvals,
+        &fdasrvf26_dp(),
+    )
+    .unwrap();
+    assert_vec_close(
+        &r26.gamma,
+        &exp.pair_align_gamma,
+        1e-10,
+        "pair_align_gamma_dp26",
+    );
+    assert_vec_close(
+        &r26.f_aligned,
+        &exp.pair_align_f_aligned,
+        1e-10,
+        "pair_align_f_aligned_dp26",
     );
 
     // Distance should be non-negative
@@ -1744,8 +1792,10 @@ fn test_alignment_karcher_mean() {
         var_e += de * de;
     }
     let rho = cov / (var_a * var_e).sqrt().max(1e-10);
+    // vs fdasrvf 2.6.0 time_warping: observed rho = 0.99919, relative L2 = 0.0151
+    // (classic DP + central-difference SRSF vs DPQ2 + spline SRSF inside time_warping).
     assert!(
-        rho > 0.99,
+        rho > 0.995,
         "karcher_mean: shape correlation too low (rho={:.4})",
         rho
     );
@@ -1809,12 +1859,20 @@ fn test_alignment_distance_matrix() {
         }
     }
 
-    // Compare all 10 pairwise distances against R's fdasrvf (15% relative tolerance)
+    // Compare all 10 pairwise distances against fdasrvf 2.6.0 using the equivalent DP
+    // (observed max relative error 3.4e-15; the default classic DP differs by up to
+    // 36%, see VALIDATION.md).
+    let dist26 = fdars_core::alignment::elastic_self_distance_matrix_with_config(
+        &sub,
+        &d.argvals,
+        &fdasrvf26_dp(),
+    )
+    .unwrap();
     let r_dist = &exp.distance_matrix_5x5;
     for i in 0..k {
         for j in (i + 1)..k {
             let r_val = r_dist.data[i * r_dist.n + j];
-            assert_relative_close(dist[(i, j)], r_val, 0.15, &format!("dist_{}_{}", i, j));
+            assert_relative_close(dist26[(i, j)], r_val, 1e-10, &format!("dist_{}_{}", i, j));
         }
     }
 }
@@ -5002,10 +5060,12 @@ fn test_elastic_tolerance_center_vs_r() {
         )
         .expect("elastic_tolerance_band should succeed");
 
-        // Center shape should correlate with R's elastic mean
-        assert_ranking_correlated(
+        // Center shape should correlate with fdasrvf 2.6.0's time_warping mean
+        // (observed rho = 0.9940; the centres are different Karcher-mean estimates).
+        assert_ranking_correlated_tol(
             &band.center,
             &elastic_exp.center,
+            0.98,
             "elastic_tolerance_center",
         );
     }
@@ -5216,12 +5276,12 @@ fn test_elastic_decomposition_vs_r() {
 
         let decomp = fdars_core::alignment::elastic_decomposition(&f1, &f2, &d.argvals, 0.0);
 
-        // Amplitude distance should be close to R's
-        assert_relative_close(
+        // The decomposition's amplitude part is the (default-DP) elastic distance.
+        assert_scalar_close(
             decomp.d_amplitude,
-            decomp_exp.amplitude_distance,
-            0.2,
-            "amplitude_distance",
+            fdars_core::elastic_distance(&f1, &f2, &d.argvals, 0.0),
+            1e-14,
+            "amplitude_is_elastic_distance",
         );
 
         // Phase distance is more sensitive to alignment details
@@ -5230,6 +5290,30 @@ fn test_elastic_decomposition_vs_r() {
             "Phase distance should be finite and non-negative: {}",
             decomp.d_phase
         );
+
+        // Against fdasrvf 2.6.0 use the equivalent DP. Amplitude: observed relative
+        // error 3.4e-15.
+        let r26 = fdars_core::alignment::elastic_align_pair_with_config(
+            &f1,
+            &f2,
+            &d.argvals,
+            &fdasrvf26_dp(),
+        )
+        .unwrap();
+        assert_relative_close(
+            r26.distance,
+            decomp_exp.amplitude_distance,
+            1e-10,
+            "amplitude_distance",
+        );
+
+        // Phase (Fisher-Rao, same warp): fdars differentiates γ with a 5-point stencil,
+        // fdasrvf's gam_to_psi with central differences; on the DP's piecewise-linear
+        // warp this alone gives 0.1245 vs 0.1074 (observed |diff| = 0.0171).
+        if let Some(r_phase) = decomp_exp.phase_distance_fr {
+            let d_phase26 = fdars_core::warping::phase_distance(&r26.gamma, &d.argvals);
+            assert_scalar_close(d_phase26, r_phase, 0.05, "phase_distance_fr");
+        }
     }
 }
 
@@ -5266,14 +5350,22 @@ fn test_elastic_cross_distance_vs_r() {
         assert_eq!(cross.nrows(), n1);
         assert_eq!(cross.ncols(), n2);
 
-        // Compare with R's cross distances (moderate tolerance due to DP alignment differences)
+        // Compare with fdasrvf 2.6.0 using the equivalent DP (observed max relative
+        // error 1.4e-15; the default classic DP differs by up to 31%, see VALIDATION.md).
+        let cross26 = fdars_core::alignment::elastic_cross_distance_matrix_with_config(
+            &g1,
+            &g2,
+            &d.argvals,
+            &fdasrvf26_dp(),
+        )
+        .unwrap();
         for i in 0..n1 {
             for j in 0..n2 {
                 let r_val = cross_exp.data[i + j * n1]; // column-major
                 assert_relative_close(
-                    cross[(i, j)],
+                    cross26[(i, j)],
                     r_val,
-                    0.2,
+                    1e-10,
                     &format!("cross_dist_{}_{}", i, j),
                 );
             }
@@ -5732,6 +5824,22 @@ struct JointFpcaSubExpected {
     balance_c: f64,
 }
 
+/// Compare FPCA scores (n x k, R column-major) up to the per-component sign of the SVD.
+fn assert_scores_close_abs(rust: &FdMatrix, r_scores: &[f64], tol: f64, label: &str) {
+    let (n, k) = rust.shape();
+    assert_eq!(r_scores.len(), n * k, "{label}: score count");
+    let rust_cm: Vec<f64> = (0..k)
+        .flat_map(|c| (0..n).map(move |i| (i, c)))
+        .map(|(i, c)| rust[(i, c)])
+        .collect();
+    assert_vec_close_abs(&rust_cm, r_scores, tol, label);
+}
+
+// Reference: fdasrvf 2.6.0 vertFPCA / horizFPCA / jointFPCA on fdasrvf's own
+// time_warping output (fed to fdars directly). Vertical FPCA agrees to round-off;
+// horizontal and joint go through fdasrvf's iterative SqrtMean (stops at
+// ||vbar|| < 1e-8), which leaves ~1e-9 relative differences.
+
 #[test]
 fn validate_elastic_vert_fpca() {
     use fdars_core::elastic_fpca::vert_fpca;
@@ -5759,25 +5867,29 @@ fn validate_elastic_vert_fpca() {
     for w in result.eigenvalues.windows(2) {
         assert!(w[0] >= w[1] - 1e-10, "vert eigenvalues not decreasing");
     }
-    // Direct eigenvalue comparison against R (same aligned input + pre-computed SRSFs → exact)
+    // Direct eigenvalue comparison against R (same aligned input + pre-computed SRSFs →
+    // exact; observed max relative error 8.8e-16)
     for (i, (rust_ev, r_ev)) in result.eigenvalues.iter().zip(&vf.eigenvalues).enumerate() {
-        assert_relative_close(*rust_ev, *r_ev, 1e-6, &format!("vert_ev_{}", i));
+        assert_relative_close(*rust_ev, *r_ev, 1e-12, &format!("vert_ev_{}", i));
     }
 
-    // Cumulative variance: exact match with R
+    // Cumulative variance: exact match with R (observed 2.2e-16)
     for (i, (rust_cv, r_cv)) in result
         .cumulative_variance
         .iter()
         .zip(&vf.cumulative_variance)
         .enumerate()
     {
-        assert_scalar_close(*rust_cv, *r_cv, 1e-6, &format!("vert_cumvar_{}", i));
+        assert_scalar_close(*rust_cv, *r_cv, 1e-12, &format!("vert_cumvar_{}", i));
     }
 
     // Scores shape
     let (sn, sk) = result.scores.shape();
     assert_eq!(sn, vf.scores_nrow, "vert_scores n mismatch");
     assert_eq!(sk, vf.scores_ncol, "vert_scores k mismatch");
+
+    // Scores up to sign (observed max abs error 8.0e-15, scale 11.7)
+    assert_scores_close_abs(&result.scores, &vf.scores, 1e-10, "vert_scores");
 }
 
 #[test]
@@ -5805,25 +5917,29 @@ fn validate_elastic_horiz_fpca() {
     for w in result.eigenvalues.windows(2) {
         assert!(w[0] >= w[1] - 1e-10, "horiz eigenvalues not decreasing");
     }
-    // Direct eigenvalue comparison against R (same gammas + matching gradient → exact)
+    // Direct eigenvalue comparison against R (same gammas + matching gradient; observed
+    // max relative error 1.3e-9 from fdasrvf's SqrtMean stopping rule)
     for (i, (rust_ev, r_ev)) in result.eigenvalues.iter().zip(&hf.eigenvalues).enumerate() {
-        assert_relative_close(*rust_ev, *r_ev, 1e-6, &format!("horiz_ev_{}", i));
+        assert_relative_close(*rust_ev, *r_ev, 5e-9, &format!("horiz_ev_{}", i));
     }
 
-    // Cumulative variance: exact match with R
+    // Cumulative variance (observed 2.1e-10)
     for (i, (rust_cv, r_cv)) in result
         .cumulative_variance
         .iter()
         .zip(&hf.cumulative_variance)
         .enumerate()
     {
-        assert_scalar_close(*rust_cv, *r_cv, 1e-6, &format!("horiz_cumvar_{}", i));
+        assert_scalar_close(*rust_cv, *r_cv, 1e-9, &format!("horiz_cumvar_{}", i));
     }
 
     // Scores shape
     let (sn, sk) = result.scores.shape();
     assert_eq!(sn, hf.scores_nrow, "horiz_scores n mismatch");
     assert_eq!(sk, hf.scores_ncol, "horiz_scores k mismatch");
+
+    // Scores up to sign (observed max abs error 2.0e-9, scale 4.0)
+    assert_scores_close_abs(&result.scores, &hf.scores, 1e-8, "horiz_scores");
 }
 
 #[test]
@@ -5852,9 +5968,10 @@ fn validate_elastic_joint_fpca() {
     for w in result.eigenvalues.windows(2) {
         assert!(w[0] >= w[1] - 1e-10, "joint eigenvalues not decreasing");
     }
-    // Direct eigenvalue comparison (same data + same balance_c + pre-computed SRSFs → exact)
+    // Direct eigenvalue comparison (same data + same balance_c + pre-computed SRSFs;
+    // observed max relative error 1.0e-9 from fdasrvf's SqrtMean stopping rule)
     for (i, (rust_ev, r_ev)) in result.eigenvalues.iter().zip(&jf.eigenvalues).enumerate() {
-        assert_relative_close(*rust_ev, *r_ev, 1e-6, &format!("joint_ev_{}", i));
+        assert_relative_close(*rust_ev, *r_ev, 5e-9, &format!("joint_ev_{}", i));
     }
 
     // Balance C: should match since we provided it
@@ -5867,13 +5984,17 @@ fn validate_elastic_joint_fpca() {
         .zip(&jf.cumulative_variance)
         .enumerate()
     {
-        assert_scalar_close(*rust_cv, *r_cv, 1e-6, &format!("joint_cumvar_{}", i));
+        // observed 1.9e-10
+        assert_scalar_close(*rust_cv, *r_cv, 1e-9, &format!("joint_cumvar_{}", i));
     }
 
     // Scores shape
     let (sn, sk) = result.scores.shape();
     assert_eq!(sn, jf.scores_nrow, "joint_scores n mismatch");
     assert_eq!(sk, jf.scores_ncol, "joint_scores k mismatch");
+
+    // Scores up to sign (observed max abs error 2.7e-7, scale 31.8)
+    assert_scores_close_abs(&result.scores, &jf.scores, 1e-6, "joint_scores");
 }
 
 // ═══════════════════════════════════════════════════════════════════════════
@@ -5928,8 +6049,9 @@ fn validate_elastic_pcr_vert() {
     // Alpha (intercept): exact match (mean of y)
     assert_scalar_close(result.alpha, pcr.alpha, 1e-6, "pcr_vert_alpha");
 
-    // SSE: within 5% of R
-    assert_relative_close(result.sse, pcr.sse, 0.05, "pcr_vert_sse");
+    // vs fdasrvf 2.6.0 (fdars aligns with its own classic-DP Karcher mean, R with
+    // time_warping); observed: SSE 0.67%, fitted 0.022, R² 0.0065.
+    assert_relative_close(result.sse, pcr.sse, 0.03, "pcr_vert_sse");
 
     // Number of coefficients
     assert_eq!(
@@ -5951,7 +6073,7 @@ fn validate_elastic_pcr_vert() {
             .zip(&pcr.fitted_values)
             .enumerate()
         {
-            assert_scalar_close(*rust_v, *r_v, 0.1, &format!("pcr_vert_fitted_{}", i));
+            assert_scalar_close(*rust_v, *r_v, 0.08, &format!("pcr_vert_fitted_{}", i));
         }
     }
 
@@ -5960,7 +6082,7 @@ fn validate_elastic_pcr_vert() {
     let ss_tot: f64 = exp.y.iter().map(|&yi| (yi - mean_y).powi(2)).sum();
     let r2 = 1.0 - result.sse / ss_tot;
     if let Some(r_r2) = pcr.r_squared {
-        assert_scalar_close(r2, r_r2, 0.05, "pcr_vert_r_squared");
+        assert_scalar_close(r2, r_r2, 0.03, "pcr_vert_r_squared");
     }
 }
 
@@ -5991,7 +6113,8 @@ fn validate_elastic_pcr_horiz() {
     // Alpha: exact match
     assert_scalar_close(result.alpha, pcr.alpha, 1e-6, "pcr_horiz_alpha");
 
-    // SSE: within 5% of R
+    // vs fdasrvf 2.6.0 (fdars aligns with its own classic-DP Karcher mean, R with
+    // time_warping); observed: SSE 1.6%, fitted 0.019, R² 0.015.
     assert_relative_close(result.sse, pcr.sse, 0.05, "pcr_horiz_sse");
 
     assert_eq!(
@@ -6008,7 +6131,7 @@ fn validate_elastic_pcr_horiz() {
             .zip(&pcr.fitted_values)
             .enumerate()
         {
-            assert_scalar_close(*rust_v, *r_v, 0.1, &format!("pcr_horiz_fitted_{}", i));
+            assert_scalar_close(*rust_v, *r_v, 0.08, &format!("pcr_horiz_fitted_{}", i));
         }
     }
 
@@ -6048,8 +6171,9 @@ fn validate_elastic_pcr_combined() {
     // Alpha: exact match
     assert_scalar_close(result.alpha, pcr.alpha, 1e-6, "pcr_combined_alpha");
 
-    // SSE: within 5% of R
-    assert_relative_close(result.sse, pcr.sse, 0.05, "pcr_combined_sse");
+    // vs fdasrvf 2.6.0 (fdars aligns with its own classic-DP Karcher mean, R with
+    // time_warping); observed: SSE 0.24%, fitted 0.016, R² 0.0023.
+    assert_relative_close(result.sse, pcr.sse, 0.01, "pcr_combined_sse");
 
     assert_eq!(
         result.coefficients.len(),
@@ -6065,7 +6189,7 @@ fn validate_elastic_pcr_combined() {
             .zip(&pcr.fitted_values)
             .enumerate()
         {
-            assert_scalar_close(*rust_v, *r_v, 0.1, &format!("pcr_combined_fitted_{}", i));
+            assert_scalar_close(*rust_v, *r_v, 0.08, &format!("pcr_combined_fitted_{}", i));
         }
     }
 
@@ -6074,7 +6198,7 @@ fn validate_elastic_pcr_combined() {
         let mean_y: f64 = exp.y.iter().sum::<f64>() / exp.y.len() as f64;
         let ss_tot: f64 = exp.y.iter().map(|&yi| (yi - mean_y).powi(2)).sum();
         let r2 = 1.0 - result.sse / ss_tot;
-        assert_scalar_close(r2, r_r2, 0.05, "pcr_combined_r_squared");
+        assert_scalar_close(r2, r_r2, 0.01, "pcr_combined_r_squared");
     }
 }
 
