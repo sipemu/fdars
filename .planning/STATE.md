@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-16T11:17:24.552Z"
+last_updated: "2026-12-16T11:37:47.817Z"
 last_activity: 2026-12-16
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: c835dd19a1e281bb31dfdb4b68096ee1317cdad7
+state_head: 3022669adef2c5fa353ec0302656fb416340aefc
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-16 - Completed quick task 261216-gu6: GH #96 PERMDISP spatial-median type (PermdispType::Median, permdisp_with; vegan 2.7.8 betadisper(type = "median") to 1e-8)
+Last activity: 2026-12-16 - Completed quick task 261216-h4b: GH #97 exact PL (a,b) Theorem-6(3) slope-window pruning (bit-identical, AbPlConfig::prune default true; 3.7-11x at N = 20-160)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -228,6 +228,7 @@ Decisions relevant to current work (v0.47.0):
 | 261216-fyt | Fallible try_elastic_align_pair_constrained / try_elastic_align_pair_with_landmarks (GH #94) | 2026-12-16 | ff7a8415 | [261216-fyt-fallible-try-elastic-align-pair-constrai](./quick/261216-fyt-fallible-try-elastic-align-pair-constrai/) |
 | 261216-gd0 | ALN 1-D closed alignment sub-sample start-point refinement (#95) | 2026-12-16 | c6b463f7 | [261216-gd0-aln-1-d-closed-alignment-sub-sample-star](./quick/261216-gd0-aln-1-d-closed-alignment-sub-sample-star/) |
 | 261216-gu6 | PERMDISP spatial-median type (vegan default) #96 | 2026-12-16 | c835dd19 | [261216-gu6-permdisp-spatial-median-type-vegan-defau](./quick/261216-gu6-permdisp-spatial-median-type-vegan-defau/) |
+| 261216-h4b | ALN exact PL Theorem-6(3) pruning (#97) | 2026-12-16 | 3022669a | [261216-h4b-aln-exact-pl-theorem-6-3-pruning-97](./quick/261216-h4b-aln-exact-pl-theorem-6-3-pruning-97/) |
 
 ## Deferred Items
 
