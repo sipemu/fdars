@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-16T07:28:46.777Z"
+last_updated: "2026-12-16T08:23:41.228Z"
 last_activity: 2026-12-16
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 90d8f846a7fbb35752978fccb6fdd4f761091b9e
+state_head: 361c49a38c70ddb824c96702162a099a1dfd6465
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-16 - Completed quick task 261216-8zt: GH #89 residual-standardised sup-norm partial conformal bands + fragmented-regime limits
+Last activity: 2026-12-16 - Completed quick task 261216-bsx: GH #92 closed-contour sub-sample start-point refinement (CurveShapeConfig::seed_refine)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -222,6 +222,7 @@ Decisions relevant to current work (v0.47.0):
 | 261216-2hw | GH #87: verify alignment_quality vs scikit-fda (amplitude_phase_decomposition) and elastic_tolerance_band vs fdasrvf pcaTB | 2026-12-16 | ce6b2f33 | [261216-2hw-verify-alignment-quality-vs-scikit-fda-a](./quick/261216-2hw-verify-alignment-quality-vs-scikit-fda-a/) |
 | 261216-7c1 | ALN-PHTEST follow-up: energy statistic, PERMDISP, stratified permutations (#88) | 2026-12-16 | 4b17f41a | [261216-7c1-aln-phtest-follow-up-energy-statistic-pe](./quick/261216-7c1-aln-phtest-follow-up-energy-statistic-pe/) |
 | 261216-8zt | ALN partial conformal sup-norm residual-standardised bands + fragmented regime limits (#89) | 2026-12-16 | 90d8f846 | [261216-8zt-aln-partial-conformal-sup-norm-residual-](./quick/261216-8zt-aln-partial-conformal-sup-norm-residual-/) |
+| 261216-bsx | ALN closed-contour sub-sample start-point seed refinement (#92) | 2026-12-16 | 361c49a3 | [261216-bsx-aln-closed-contour-sub-sample-start-poin](./quick/261216-bsx-aln-closed-contour-sub-sample-start-poin/) |
 
 ## Deferred Items
 
