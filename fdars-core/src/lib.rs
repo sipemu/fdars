@@ -378,8 +378,8 @@ pub use seasonal::{
 
 // Re-export landmark registration types
 pub use landmark::{
-    detect_and_register, detect_landmarks, landmark_register, Landmark, LandmarkKind,
-    LandmarkResult,
+    detect_and_register, detect_landmarks, landmark_register, try_detect_and_register,
+    try_landmark_register, Landmark, LandmarkKind, LandmarkResult,
 };
 
 // Re-export detrending types

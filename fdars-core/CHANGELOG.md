@@ -23,6 +23,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (`Fixed`, bit-identical results); the docs of both functions describe the two failure
   modes.
 
+- **Fallible landmark registration (GH #90, additive).** `try_landmark_register` and
+  `try_detect_and_register` (in `landmark`, re-exported at the crate root) return
+  `Result<LandmarkResult, FdarError>` and reject inconsistent input that the infallible
+  `landmark_register` / `detect_and_register` silently answer with identity warps: empty
+  data, `argvals` of the wrong length or not finite/strictly increasing, a landmark list
+  whose length differs from the number of curves, curves with different landmark counts,
+  non-finite, out-of-domain or non-increasing landmarks, and a target of the wrong length
+  or with invalid values (`InvalidDimension` / `InvalidParameter` naming the parameter and
+  curve). On valid input the result is bit-identical to the infallible function. The
+  infallible functions are unchanged; their docs point to the new ones, which are the
+  candidates to replace them at 1.0.
+
 ## [0.48.1] - 2026-11-27
 
 **Bug-fix release.** Fixes GH #77–#85 and the `itp_two_pop` permutation scheme, and adds

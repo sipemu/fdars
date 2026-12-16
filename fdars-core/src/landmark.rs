@@ -7,8 +7,11 @@
 //! - [`detect_landmarks`] — Detect features in a single curve
 //! - [`landmark_register`] — Register curves given known landmark positions
 //! - [`detect_and_register`] — Convenience: detect landmarks then register
+//! - [`try_landmark_register`] / [`try_detect_and_register`] — Fallible variants that
+//!   reject inconsistent input with an [`FdarError`] instead of returning identity warps
 
 use crate::alignment::reparameterize_curve;
+use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 use crate::seasonal::{compute_prominence, find_peaks_1d};
 
@@ -399,6 +402,11 @@ fn identity_warps(n: usize, m: usize, argvals: &[f64]) -> FdMatrix {
 /// If the input is inconsistent (`n == 0`, `m == 0`, `argvals.len() != m` or
 /// `landmarks.len() != n`), the curves are returned unchanged with identity
 /// warps on the domain `[argvals[0], argvals[last]]`.
+///
+/// This function cannot report inconsistent input. Prefer
+/// [`try_landmark_register`], which returns a contextual [`FdarError`] instead
+/// and gives the same result on valid input. `try_landmark_register` is the
+/// candidate to replace this function at 1.0.
 pub fn landmark_register(
     data: &FdMatrix,
     argvals: &[f64],
@@ -481,6 +489,10 @@ pub fn landmark_register(
 /// [`LandmarkResult`] with detected landmarks and registered curves. Inconsistent
 /// input (`n == 0`, `m == 0` or `argvals.len() != m`) returns the curves unchanged
 /// with identity warps.
+///
+/// Prefer [`try_detect_and_register`], which reports such input as an
+/// [`FdarError`] and gives the same result on valid input. It is the candidate
+/// to replace this function at 1.0.
 pub fn detect_and_register(
     data: &FdMatrix,
     argvals: &[f64],
@@ -523,6 +535,244 @@ pub fn detect_and_register(
         landmarks: all_landmarks,
         target_landmarks: result.target_landmarks,
     }
+}
+
+// ─── Fallible registration ──────────────────────────────────────────────────
+
+/// Check that `data` is non-empty and `argvals` is a finite, strictly
+/// increasing grid of length `m`. Returns `(n, m)`.
+fn validate_data_argvals(data: &FdMatrix, argvals: &[f64]) -> Result<(usize, usize), FdarError> {
+    let (n, m) = data.shape();
+    if n == 0 || m == 0 {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data",
+            expected: "at least 1 curve and 1 evaluation point".to_string(),
+            actual: format!("{n} x {m}"),
+        });
+    }
+    if argvals.len() != m {
+        return Err(FdarError::InvalidDimension {
+            parameter: "argvals",
+            expected: format!("{m} (number of columns of data)"),
+            actual: argvals.len().to_string(),
+        });
+    }
+    check_sorted_finite(argvals, "argvals", "argvals")?;
+    Ok((n, m))
+}
+
+/// Check that `values` are finite and strictly increasing. `what` names the
+/// offending vector in the error message (e.g. `"landmarks of curve 3"`).
+fn check_sorted_finite(
+    values: &[f64],
+    parameter: &'static str,
+    what: &str,
+) -> Result<(), FdarError> {
+    if let Some(j) = values.iter().position(|v| !v.is_finite()) {
+        return Err(FdarError::InvalidParameter {
+            parameter,
+            message: format!("{what}: value at index {j} is not finite ({})", values[j]),
+        });
+    }
+    if let Some(j) = values.windows(2).position(|w| w[1] <= w[0]) {
+        return Err(FdarError::InvalidParameter {
+            parameter,
+            message: format!(
+                "{what}: must be strictly increasing, but index {} ({}) <= index {j} ({})",
+                j + 1,
+                values[j + 1],
+                values[j]
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Check that finite, strictly increasing `values` lie in `[t0, t1]`.
+fn check_in_domain(
+    values: &[f64],
+    t0: f64,
+    t1: f64,
+    parameter: &'static str,
+    what: &str,
+) -> Result<(), FdarError> {
+    check_sorted_finite(values, parameter, what)?;
+    if let Some(j) = values.iter().position(|&v| v < t0 || v > t1) {
+        return Err(FdarError::InvalidParameter {
+            parameter,
+            message: format!(
+                "{what}: value at index {j} ({}) lies outside the domain [{t0}, {t1}]",
+                values[j]
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Validate the per-curve landmarks and the optional target against the
+/// domain `[argvals[0], argvals[m-1]]`.
+fn validate_landmarks_target(
+    n: usize,
+    argvals: &[f64],
+    landmarks: &[Vec<f64>],
+    target: Option<&[f64]>,
+) -> Result<(), FdarError> {
+    if landmarks.len() != n {
+        return Err(FdarError::InvalidDimension {
+            parameter: "landmarks",
+            expected: format!("{n} landmark vectors (one per curve)"),
+            actual: landmarks.len().to_string(),
+        });
+    }
+    let (t0, t1) = (argvals[0], argvals[argvals.len() - 1]);
+    let k = landmarks[0].len();
+    for (i, lm) in landmarks.iter().enumerate() {
+        if lm.len() != k {
+            return Err(FdarError::InvalidDimension {
+                parameter: "landmarks",
+                expected: format!("{k} landmarks per curve (as for curve 0)"),
+                actual: format!("{} landmarks for curve {i}", lm.len()),
+            });
+        }
+        check_in_domain(lm, t0, t1, "landmarks", &format!("landmarks of curve {i}"))?;
+    }
+    if let Some(t) = target {
+        if t.len() != k {
+            return Err(FdarError::InvalidDimension {
+                parameter: "target",
+                expected: format!("{k} (landmarks per curve)"),
+                actual: t.len().to_string(),
+            });
+        }
+        check_in_domain(t, t0, t1, "target", "target landmarks")?;
+    }
+    Ok(())
+}
+
+/// Register curves using known landmark positions, rejecting inconsistent input.
+///
+/// Fallible counterpart of [`landmark_register`]: on valid input it returns
+/// exactly the same [`LandmarkResult`] (bit for bit); on inconsistent input it
+/// returns an error instead of the curves unchanged with identity warps. This
+/// is the candidate to replace [`landmark_register`] at 1.0.
+///
+/// # Arguments
+/// * `data` — Functional data matrix (n × m)
+/// * `argvals` — Evaluation points (length m), finite and strictly increasing
+/// * `landmarks` — Per-curve landmark positions: n vectors with the same
+///   number K of finite, strictly increasing positions in
+///   `[argvals[0], argvals[m-1]]`. K = 0 gives identity warps.
+/// * `target` — Target landmark positions (K values with the same rules). If
+///   `None`, the mean of the per-curve positions is used.
+///
+/// # Errors
+/// * [`FdarError::InvalidDimension`] — `data` is empty (`n == 0` or `m == 0`),
+///   `argvals.len() != m`, `landmarks.len() != n`, the curves have different
+///   numbers of landmarks (`parameter = "landmarks"`), or `target` does not
+///   have K values (`parameter = "target"`).
+/// * [`FdarError::InvalidParameter`] — `argvals`, a curve's landmarks or the
+///   target contain a non-finite value, are not strictly increasing, or (for
+///   landmarks and target) lie outside the domain.
+///
+/// # Examples
+/// ```
+/// use fdars_core::landmark::try_landmark_register;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let m = 51;
+/// let t: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+/// // Two bumps peaking at 0.4 and 0.6.
+/// let centers = [0.4, 0.6];
+/// let mut data = FdMatrix::zeros(2, m);
+/// for (i, &c) in centers.iter().enumerate() {
+///     for j in 0..m {
+///         data[(i, j)] = (-((t[j] - c) / 0.1_f64).powi(2)).exp();
+///     }
+/// }
+/// let landmarks = vec![vec![0.4], vec![0.6]];
+/// let res = try_landmark_register(&data, &t, &landmarks, Some(&[0.5])).unwrap();
+/// assert_eq!(res.target_landmarks, vec![0.5]);
+///
+/// // A landmark outside the domain is rejected instead of silently ignored.
+/// let bad = vec![vec![0.4], vec![1.5]];
+/// assert!(try_landmark_register(&data, &t, &bad, None).is_err());
+/// ```
+#[must_use = "registration result should not be discarded"]
+pub fn try_landmark_register(
+    data: &FdMatrix,
+    argvals: &[f64],
+    landmarks: &[Vec<f64>],
+    target: Option<&[f64]>,
+) -> Result<LandmarkResult, FdarError> {
+    let (n, _m) = validate_data_argvals(data, argvals)?;
+    validate_landmarks_target(n, argvals, landmarks, target)?;
+    Ok(landmark_register(data, argvals, landmarks, target))
+}
+
+/// Detect landmarks and register curves in one step, rejecting inconsistent input.
+///
+/// Fallible counterpart of [`detect_and_register`]: on valid input it returns
+/// exactly the same [`LandmarkResult`] (bit for bit); inconsistent input is an
+/// error instead of the curves unchanged with identity warps. This is the
+/// candidate to replace [`detect_and_register`] at 1.0.
+///
+/// Curves where fewer than `expected_count` landmarks are detected are handled
+/// as in [`detect_and_register`]: only the smallest common number of
+/// landmarks is used for the target.
+///
+/// # Arguments
+/// * `data` — Functional data matrix (n × m)
+/// * `argvals` — Evaluation points (length m), finite and strictly increasing
+/// * `kind` — Type of landmark to detect
+/// * `min_prominence` — Minimum prominence for peak/valley detection (not NaN)
+/// * `expected_count` — Expected number of landmarks per curve (uses first N)
+///
+/// # Errors
+/// * [`FdarError::InvalidDimension`] — `data` is empty or `argvals.len() != m`.
+/// * [`FdarError::InvalidParameter`] — `argvals` contains a non-finite value
+///   or is not strictly increasing, or `min_prominence` is NaN.
+///
+/// # Examples
+/// ```
+/// use fdars_core::landmark::{try_detect_and_register, LandmarkKind};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let m = 101;
+/// let t: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+/// let mut data = FdMatrix::zeros(3, m);
+/// for (i, c) in [0.4, 0.5, 0.6].iter().enumerate() {
+///     for j in 0..m {
+///         data[(i, j)] = (-((t[j] - c) / 0.1_f64).powi(2)).exp();
+///     }
+/// }
+/// let res = try_detect_and_register(&data, &t, LandmarkKind::Peak, 0.1, 1).unwrap();
+/// assert_eq!(res.target_landmarks.len(), 1);
+///
+/// // argvals of the wrong length is an error.
+/// assert!(try_detect_and_register(&data, &t[..50], LandmarkKind::Peak, 0.1, 1).is_err());
+/// ```
+#[must_use = "registration result should not be discarded"]
+pub fn try_detect_and_register(
+    data: &FdMatrix,
+    argvals: &[f64],
+    kind: LandmarkKind,
+    min_prominence: f64,
+    expected_count: usize,
+) -> Result<LandmarkResult, FdarError> {
+    validate_data_argvals(data, argvals)?;
+    if min_prominence.is_nan() {
+        return Err(FdarError::InvalidParameter {
+            parameter: "min_prominence",
+            message: "must not be NaN".to_string(),
+        });
+    }
+    Ok(detect_and_register(
+        data,
+        argvals,
+        kind,
+        min_prominence,
+        expected_count,
+    ))
 }
 
 // ─── Tests ──────────────────────────────────────────────────────────────────
@@ -986,5 +1236,213 @@ mod tests {
                 warp[j - 1]
             );
         }
+    }
+
+    // ── try_landmark_register / try_detect_and_register (GH #90) ──
+
+    fn bumps(centers: &[f64], m: usize) -> (FdMatrix, Vec<f64>) {
+        let t = uniform_grid(m);
+        let mut data = FdMatrix::zeros(centers.len(), m);
+        for (i, &c) in centers.iter().enumerate() {
+            for j in 0..m {
+                data[(i, j)] = (-((t[j] - c) / 0.08).powi(2)).exp() + 0.3 * (2.0 * PI * t[j]).sin();
+            }
+        }
+        (data, t)
+    }
+
+    fn assert_bit_identical(a: &LandmarkResult, b: &LandmarkResult) {
+        let bits = |x: &[f64]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(a.registered.shape(), b.registered.shape());
+        assert_eq!(bits(a.registered.as_slice()), bits(b.registered.as_slice()));
+        assert_eq!(bits(a.gammas.as_slice()), bits(b.gammas.as_slice()));
+        assert_eq!(bits(&a.target_landmarks), bits(&b.target_landmarks));
+        assert_eq!(a.landmarks, b.landmarks);
+    }
+
+    fn err_param(e: FdarError) -> (&'static str, bool) {
+        match e {
+            FdarError::InvalidDimension { parameter, .. } => (parameter, true),
+            FdarError::InvalidParameter { parameter, .. } => (parameter, false),
+            other => panic!("unexpected error variant: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn test_try_landmark_register_bit_identical_on_valid_input() {
+        let (data, t) = bumps(&[0.35, 0.45, 0.55, 0.62], 81);
+        let cases: Vec<(Vec<Vec<f64>>, Option<Vec<f64>>)> = vec![
+            (vec![vec![0.35], vec![0.45], vec![0.55], vec![0.62]], None),
+            (
+                vec![vec![0.35], vec![0.45], vec![0.55], vec![0.62]],
+                Some(vec![0.5]),
+            ),
+            (
+                vec![
+                    vec![0.2, 0.35],
+                    vec![0.25, 0.45],
+                    vec![0.3, 0.55],
+                    vec![0.1, 0.62],
+                ],
+                None,
+            ),
+            (
+                vec![
+                    vec![0.2, 0.35],
+                    vec![0.25, 0.45],
+                    vec![0.3, 0.55],
+                    vec![0.1, 0.62],
+                ],
+                Some(vec![0.0, 1.0]), // endpoints are inside the closed domain
+            ),
+            (vec![vec![]; 4], None), // K = 0 -> identity warps
+        ];
+        for (lms, target) in &cases {
+            let legacy = landmark_register(&data, &t, lms, target.as_deref());
+            let fallible = try_landmark_register(&data, &t, lms, target.as_deref()).unwrap();
+            assert_bit_identical(&legacy, &fallible);
+        }
+        // Non-uniform grid as well.
+        let tn: Vec<f64> = t.iter().map(|&x| x * x).collect();
+        let lms = vec![vec![0.2], vec![0.3], vec![0.4], vec![0.5]];
+        let legacy = landmark_register(&data, &tn, &lms, None);
+        let fallible = try_landmark_register(&data, &tn, &lms, None).unwrap();
+        assert_bit_identical(&legacy, &fallible);
+    }
+
+    #[test]
+    fn test_try_landmark_register_valid_input_hits_target() {
+        // Independent check: gamma(target) == source landmark for each curve.
+        let m = 101;
+        let (data, t) = bumps(&[0.4, 0.6], m);
+        let res = try_landmark_register(&data, &t, &[vec![0.4], vec![0.6]], Some(&[0.5])).unwrap();
+        let j = 50; // t[50] = 0.5
+        assert!((res.gammas[(0, j)] - 0.4).abs() < 1e-12);
+        assert!((res.gammas[(1, j)] - 0.6).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_try_landmark_register_dimension_errors() {
+        let (data, t) = bumps(&[0.4, 0.6], 31);
+        let lms = vec![vec![0.4], vec![0.6]];
+
+        let empty = FdMatrix::zeros(0, 31);
+        let e = try_landmark_register(&empty, &t, &[], None).unwrap_err();
+        assert_eq!(err_param(e), ("data", true));
+        let empty_m = FdMatrix::zeros(2, 0);
+        let e = try_landmark_register(&empty_m, &[], &lms, None).unwrap_err();
+        assert_eq!(err_param(e), ("data", true));
+
+        let e = try_landmark_register(&data, &t[..30], &lms, None).unwrap_err();
+        assert_eq!(err_param(e), ("argvals", true));
+
+        let e = try_landmark_register(&data, &t, &lms[..1], None).unwrap_err();
+        assert_eq!(err_param(e), ("landmarks", true));
+
+        let ragged = vec![vec![0.4], vec![0.3, 0.6]];
+        let e = try_landmark_register(&data, &t, &ragged, None).unwrap_err();
+        assert_eq!(err_param(e), ("landmarks", true));
+        assert!(format!(
+            "{}",
+            try_landmark_register(&data, &t, &ragged, None).unwrap_err()
+        )
+        .contains("curve 1"));
+
+        let e = try_landmark_register(&data, &t, &lms, Some(&[0.3, 0.5])).unwrap_err();
+        assert_eq!(err_param(e), ("target", true));
+    }
+
+    #[test]
+    fn test_try_landmark_register_parameter_errors() {
+        let (data, t) = bumps(&[0.4, 0.6], 31);
+        let ok = vec![vec![0.4], vec![0.6]];
+
+        // argvals: non-finite, non-increasing
+        let mut t_nan = t.clone();
+        t_nan[5] = f64::NAN;
+        assert_eq!(
+            err_param(try_landmark_register(&data, &t_nan, &ok, None).unwrap_err()),
+            ("argvals", false)
+        );
+        let mut t_dup = t.clone();
+        t_dup[6] = t_dup[5];
+        assert_eq!(
+            err_param(try_landmark_register(&data, &t_dup, &ok, None).unwrap_err()),
+            ("argvals", false)
+        );
+
+        // landmarks: non-finite, out of domain (both sides), non-increasing
+        for bad in [
+            vec![vec![0.4], vec![f64::INFINITY]],
+            vec![vec![0.4], vec![f64::NAN]],
+            vec![vec![-0.1], vec![0.6]],
+            vec![vec![0.4], vec![1.0 + 1e-9]],
+        ] {
+            assert_eq!(
+                err_param(try_landmark_register(&data, &t, &bad, None).unwrap_err()),
+                ("landmarks", false),
+                "{bad:?}"
+            );
+        }
+        let unsorted = vec![vec![0.5, 0.3], vec![0.3, 0.6]];
+        assert_eq!(
+            err_param(try_landmark_register(&data, &t, &unsorted, None).unwrap_err()),
+            ("landmarks", false)
+        );
+        let tied = vec![vec![0.3, 0.6], vec![0.6, 0.6]];
+        assert_eq!(
+            err_param(try_landmark_register(&data, &t, &tied, None).unwrap_err()),
+            ("landmarks", false)
+        );
+
+        // target: non-finite, out of domain, non-increasing
+        let ok2 = vec![vec![0.3, 0.6], vec![0.35, 0.7]];
+        for bad in [[0.3, f64::NAN], [0.3, 1.5], [-0.5, 0.5], [0.6, 0.4]] {
+            assert_eq!(
+                err_param(try_landmark_register(&data, &t, &ok2, Some(&bad)).unwrap_err()),
+                ("target", false),
+                "{bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_try_detect_and_register_bit_identical_and_errors() {
+        let (data, t) = bumps(&[0.35, 0.45, 0.55], 101);
+        for kind in [
+            LandmarkKind::Peak,
+            LandmarkKind::Valley,
+            LandmarkKind::ZeroCrossing,
+        ] {
+            for count in [1, 2] {
+                let legacy = detect_and_register(&data, &t, kind, 0.1, count);
+                let fallible = try_detect_and_register(&data, &t, kind, 0.1, count).unwrap();
+                assert_bit_identical(&legacy, &fallible);
+            }
+        }
+        let empty = FdMatrix::zeros(0, 101);
+        assert_eq!(
+            err_param(try_detect_and_register(&empty, &t, LandmarkKind::Peak, 0.1, 1).unwrap_err()),
+            ("data", true)
+        );
+        assert_eq!(
+            err_param(
+                try_detect_and_register(&data, &t[1..], LandmarkKind::Peak, 0.1, 1).unwrap_err()
+            ),
+            ("argvals", true)
+        );
+        let rev: Vec<f64> = t.iter().rev().copied().collect();
+        assert_eq!(
+            err_param(
+                try_detect_and_register(&data, &rev, LandmarkKind::Peak, 0.1, 1).unwrap_err()
+            ),
+            ("argvals", false)
+        );
+        assert_eq!(
+            err_param(
+                try_detect_and_register(&data, &t, LandmarkKind::Peak, f64::NAN, 1).unwrap_err()
+            ),
+            ("min_prominence", false)
+        );
     }
 }
