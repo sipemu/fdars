@@ -33,6 +33,8 @@
 //! - [`control`]: Control limit estimation
 //! - [`contrib`]: Contribution diagnostics for fault identification
 //! - [`partial`]: Partial-domain monitoring (incomplete observations)
+//! - [`local_residual`]: Local sup / scan-window residual statistics for short
+//!   events that SPE and T² miss
 //!
 //! # Example
 //!
@@ -65,6 +67,7 @@ pub mod elastic_spm;
 pub mod ewma;
 pub mod frcc;
 pub mod iterative;
+pub mod local_residual;
 pub mod mewma;
 pub mod mfpca;
 pub mod ncomp;
@@ -96,6 +99,10 @@ pub use elastic_spm::{
 pub use ewma::{ewma_scores, spm_ewma_monitor, EwmaConfig, EwmaMonitorResult};
 pub use frcc::{frcc_monitor, frcc_phase1, FrccChart, FrccConfig, FrccMonitorResult};
 pub use iterative::{spm_phase1_iterative, IterativePhase1Config, IterativePhase1Result};
+pub use local_residual::{
+    spm_local_monitor, spm_local_phase1, LocalResidualChart, LocalResidualConfig,
+    LocalResidualMonitorResult, ScanDirection,
+};
 pub use mewma::{spm_mewma_monitor, MewmaConfig, MewmaMonitorResult};
 pub use mfpca::{mfpca, MfpcaConfig, MfpcaResult};
 pub use ncomp::{select_ncomp, NcompMethod};

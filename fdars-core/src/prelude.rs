@@ -94,8 +94,9 @@ pub use crate::{jfpca_fit, JfpcaModel, JfpcaTransform};
 pub use crate::spm::{
     AmewmaMonitorResult, ArlResult, ControlLimit, CusumMonitorResult, ElasticSpmChart,
     ElasticSpmMonitorResult, EwmaMonitorResult, FrccChart, FrccMonitorResult,
-    IterativePhase1Result, MewmaMonitorResult, MfSpmChart, MfpcaResult, PartialMonitorResult,
-    ProfileChart, ProfileMonitorResult, SpmChart, SpmMonitorResult,
+    IterativePhase1Result, LocalResidualChart, LocalResidualMonitorResult, MewmaMonitorResult,
+    MfSpmChart, MfpcaResult, PartialMonitorResult, ProfileChart, ProfileMonitorResult, SpmChart,
+    SpmMonitorResult,
 };
 
 // Tolerance bands

@@ -22,6 +22,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Adapters: `ToleranceBand::exceedance_regions` (conformal, FPCA, Degras, elastic,
   exponential-family bands) and `ConformalAnomalyResult::exceedance_regions` (regions
   from a band, flag from `elastic_conformal_anomaly`). Existing functions unchanged.
+- **SPM local residual statistics for short events (GH #101, additive).** New
+  `spm::local_residual` with `spm_local_phase1(data, argvals, &SpmConfig,
+  &LocalResidualConfig)` and `spm_local_monitor`. Per new curve: (a) sup statistic
+  `max_t |z(t)|` of the pointwise-standardised FPCA reconstruction residual and (b) a scan
+  statistic `max_w (S_w − a_w)/b_w` with `S_w` = most extreme standardised window mean of
+  width `w` (widths configurable, default 1, 2, 4, … ≤ m/4; `ScanDirection` two-sided / dips /
+  spikes). Standardisation and limits use the out-of-sample calibration curves with
+  leave-one-out moments; limits are conformal order statistics with stated false-alarm rate
+  `(n_cal+1−k)/(n_cal+1) ≤ α` and `ARL₀ = 1/rate`. Outputs statistic, limit, alarm, sup
+  argmax and the most extreme window (width/start/end). The embedded SPE / T² chart and
+  monitoring results are exactly `spm_phase1` / `spm_monitor` (bit-identical, tested).
+  Simulation (2σ dips over 5 of 100 points): scan power 0.52 vs SPE 0.20 at the same nominal
+  rate (0.26 at the scan's realised false-alarm rate); clean false-alarm rate 0.044 vs nominal
+  0.046.
 - **Partial conformal prediction with fragmented / sparse reference curves (GH #99,
   additive, opt-in).** `PartialConformalConfig::reference_missing =
   PartialReferenceMissing::ObservedSupport` accepts `NaN`-coded unobserved values in the
