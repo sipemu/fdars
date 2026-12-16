@@ -34,6 +34,10 @@ pub struct CurveShapeKarcherResult {
     pub gammas: FdMatrix,
     /// Per-curve starting-point shifts (0 for open curves).
     pub seeds: Vec<usize>,
+    /// Per-curve fractional start-point offsets added to `seeds`
+    /// ([`CurveShapeConfig::seed_refine`](super::CurveShapeConfig::seed_refine);
+    /// all 0 without it).
+    pub seed_offsets: Vec<f64>,
     /// Shooting vectors `vᵢ = log_μ(qᵢ*)` in the tangent space at the mean,
     /// `n × (d·m)`, column `k·m + j` = coordinate `k` at sample `j`.
     pub shooting_vectors: FdMatrix,
@@ -462,6 +466,7 @@ fn karcher_impl(
         rotations: fin.cands.iter().map(|c| c.rotation.clone()).collect(),
         gammas,
         seeds: fin.cands.iter().map(|c| c.seed).collect(),
+        seed_offsets: fin.cands.iter().map(|c| c.seed_offset).collect(),
         shooting_vectors,
         distances: fin.cands.iter().map(|c| c.distance).collect(),
         lengths,

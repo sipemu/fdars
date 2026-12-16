@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Closed-contour curve shapes: sub-sample start-point refinement (GH #92, additive,
+  opt-in).** `CurveShapeConfig::seed_refine` (default `false`, serde default): after the
+  integer seed search, a golden-section search of the fractional start offset
+  `δ ∈ (−1, 1)` samples around the best seed restarts the contour by periodic
+  cubic-spline interpolation and re-runs the rotation ↔ warp alternation per evaluation;
+  only strict improvements are accepted, so the distance is never larger than the integer
+  search. Applies to every closed-contour path sharing the seed search (pairwise
+  alignment / distance, distance matrix, Karcher mean / median, TSRVF / PCA, boxplot, CI).
+  New result fields `CurveShapeAlignment::seed_offset`,
+  `CurveShapeKarcherResult::seed_offsets`, `CurveShapeTsrvfResult::seed_offsets`.
+  Default results unchanged.
+
 - **Partial-curve conformal: residual-standardised simultaneous bands and explicit
   regime limits (GH #89, additive).** `PartialBandScale` gains `TrainingResidualSd` and
   `TuningResidualSd`: the sup-norm score `sup_t |r(t)|/σ(t)` of

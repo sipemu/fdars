@@ -82,6 +82,10 @@ pub struct CurveShapeTsrvfResult {
     pub gammas: FdMatrix,
     /// Per-curve starting-point shifts (0 for open curves).
     pub seeds: Vec<usize>,
+    /// Per-curve fractional start-point offsets added to `seeds`
+    /// ([`CurveShapeConfig::seed_refine`](super::CurveShapeConfig::seed_refine);
+    /// all 0 without it).
+    pub seed_offsets: Vec<f64>,
 }
 
 /// TSRVF of R^d curves: align each curve to the Karcher mean `μ` of `mean`
@@ -159,6 +163,7 @@ pub fn curve_shape_tsrvf(
         rotations: cands.iter().map(|c| c.rotation.clone()).collect(),
         gammas,
         seeds: cands.iter().map(|c| c.seed).collect(),
+        seed_offsets: cands.iter().map(|c| c.seed_offset).collect(),
     })
 }
 

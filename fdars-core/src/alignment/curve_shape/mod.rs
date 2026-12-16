@@ -86,6 +86,8 @@ mod pl_exact;
 #[cfg(test)]
 mod pl_exact_tests;
 #[cfg(test)]
+mod seed_refine_tests;
+#[cfg(test)]
 mod tests;
 
 pub use boxplot::{
@@ -370,6 +372,57 @@ pub struct CurveShapeConfig {
     /// ```
     #[cfg_attr(feature = "serde", serde(default))]
     pub warp_optim: WarpOptimConfig,
+    /// Sub-sample (fractional) starting-point refinement for closed contours
+    /// (with `closed = true` and `seed_search = true`; ignored otherwise).
+    ///
+    /// The seed search only tries integer sample shifts, and an offset of a
+    /// fraction of a sample cannot be absorbed by the endpoint-fixed warp, so
+    /// two samplings of the same contour that start between samples keep an
+    /// `O(h)` residual (GH #65, #92). With `seed_refine = true` the best integer
+    /// seed `s` is followed by a golden-section search of the offset
+    /// `δ ∈ (−1, 1)` samples: each evaluation restarts `β2` at `s + δ` by
+    /// periodic cubic-spline interpolation of its samples and re-runs the full
+    /// rotation ↔ warp alternation. A refined alignment is accepted only if it
+    /// strictly lowers the distance, so the result is never worse than the
+    /// integer search; the offset is reported in
+    /// [`CurveShapeAlignment::seed_offset`].
+    ///
+    /// Cost: ≈ 16 extra fixed-seed alignments per pair (the integer search
+    /// costs `(m − 1)/seed_step + 2(seed_step − 1)`), i.e. roughly +75 % at
+    /// m = 60 and +30 % at m = 200. On sub-sample-shifted contours it removes
+    /// the start-point part of the residual (rigid, 0.37-sample offset: from
+    /// 4.8e-2 / 3.3e-2 / 2.5e-2 to 1.8e-4 / 3.3e-5 / 1.0e-5 at m = 30 / 45 / 60), which makes it worth enabling whenever closed-contour
+    /// distances at small `m` matter; it stays opt-in so default results are
+    /// unchanged. Combine with [`WarpOptimMethod::Rbfgs`](super::WarpOptimMethod::Rbfgs)
+    /// to also remove the DP warp floor. Default `false`.
+    ///
+    /// ```
+    /// use fdars_core::alignment::{curve_shape_align_pair, CurveShapeConfig};
+    /// use fdars_core::matrix::FdMatrix;
+    /// let m = 40;
+    /// let contour = |shift: f64| {
+    ///     let mut b = FdMatrix::zeros(2, m);
+    ///     for j in 0..m {
+    ///         let a = 2.0 * std::f64::consts::PI * (j as f64 + shift) / (m - 1) as f64;
+    ///         let r = 1.0 + 0.3 * a.cos() + 0.12 * (2.0 * a).sin();
+    ///         b[(0, j)] = r * a.cos();
+    ///         b[(1, j)] = r * a.sin();
+    ///     }
+    ///     b
+    /// };
+    /// // same contour, started 5.37 samples later
+    /// let (b1, b2) = (contour(0.0), contour(5.37));
+    /// let mut cfg = CurveShapeConfig::default();
+    /// cfg.closed = true;
+    /// cfg.reparam = false; // rigid: rotation + scale + start point
+    /// let int = curve_shape_align_pair(&b1, &b2, &cfg).unwrap();
+    /// cfg.seed_refine = true;
+    /// let frac = curve_shape_align_pair(&b1, &b2, &cfg).unwrap();
+    /// assert!(frac.distance < 0.1 * int.distance);
+    /// assert!((frac.seed as f64 + frac.seed_offset - 5.37).abs() < 0.01);
+    /// ```
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub seed_refine: bool,
 }
 
 impl Default for CurveShapeConfig {
@@ -388,6 +441,7 @@ impl Default for CurveShapeConfig {
             metric: CurveShapeMetric::Srvf,
             branch_search: false,
             warp_optim: WarpOptimConfig::default(),
+            seed_refine: false,
         }
     }
 }
@@ -483,6 +537,10 @@ pub struct CurveShapeAlignment {
     /// Optimal starting-point shift (samples) applied to `β2` before warping
     /// (0 for open curves).
     pub seed: usize,
+    /// Fractional start-point offset (samples, in `(−1, 1)`) added to `seed`
+    /// by [`CurveShapeConfig::seed_refine`]; the total starting-point shift is
+    /// `seed + seed_offset`. Always 0 without the refinement.
+    pub seed_offset: f64,
     /// Length `∫‖β1'‖` of the input `β1`.
     pub length1: f64,
     /// Length `∫‖β2'‖` of the input `β2`.
@@ -977,6 +1035,7 @@ struct Candidate {
     pub rotation: FdMatrix,
     pub gamma: Vec<f64>,
     pub seed: usize,
+    pub seed_offset: f64,
     pub beta: FdMatrix,
     pub q: FdMatrix,
     pub distance: f64,
@@ -1007,6 +1066,7 @@ fn make_candidate(
         rotation,
         gamma,
         seed,
+        seed_offset: 0.0,
         beta,
         q,
         distance,
@@ -1121,6 +1181,66 @@ fn align_to_srvf(
             }
         }
     }
+    if cfg.closed && cfg.seed_search && cfg.seed_refine {
+        best = refine_seed(q1, beta2, best, cfg, grid);
+    }
+    best
+}
+
+/// Width (samples) of the final golden-section bracket of the start offset.
+const SEED_REFINE_TOL: f64 = 1e-3;
+
+/// Golden-section search of the fractional start offset `δ ∈ (−1, 1)` around
+/// the best integer seed of `best` ([`CurveShapeConfig::seed_refine`]). Every
+/// evaluation is a full fixed-seed alignment of `β2` restarted at
+/// `seed + δ`; the best evaluated candidate replaces `best` only if its
+/// distance is strictly smaller.
+fn refine_seed(
+    q1: &FdMatrix,
+    beta2: &FdMatrix,
+    mut best: Candidate,
+    cfg: &CurveShapeConfig,
+    grid: &Grid,
+) -> Candidate {
+    let seed = best.seed;
+    let eval = |delta: f64| {
+        let b = geometry::shift_closed_frac(beta2, seed as f64 + delta);
+        let mut c = align_fixed_seed(q1, &b, seed, cfg, grid);
+        c.seed_offset = delta;
+        c
+    };
+    let ratio = 0.5 * (5.0f64.sqrt() - 1.0);
+    let (mut lo, mut hi) = (-1.0f64, 1.0f64);
+    let mut x1 = hi - ratio * (hi - lo);
+    let mut x2 = lo + ratio * (hi - lo);
+    let (mut c1, mut c2) = (eval(x1), eval(x2));
+    let keep = |c: &Candidate, found: &mut Candidate| {
+        if c.distance < found.distance {
+            *found = c.clone();
+        }
+    };
+    let mut found = c1.clone();
+    keep(&c2, &mut found);
+    while hi - lo > SEED_REFINE_TOL {
+        if c1.distance <= c2.distance {
+            hi = x2;
+            x2 = x1;
+            c2 = c1;
+            x1 = hi - ratio * (hi - lo);
+            c1 = eval(x1);
+            keep(&c1, &mut found);
+        } else {
+            lo = x1;
+            x1 = x2;
+            c1 = c2;
+            x2 = lo + ratio * (hi - lo);
+            c2 = eval(x2);
+            keep(&c2, &mut found);
+        }
+    }
+    if found.distance < best.distance {
+        best = found;
+    }
     best
 }
 
@@ -1210,6 +1330,7 @@ pub fn curve_shape_align_pair(
         rotation: best.rotation,
         gamma: best.gamma,
         seed: best.seed,
+        seed_offset: best.seed_offset,
         length1: p1.length,
         length2: p2.length,
         distance,
