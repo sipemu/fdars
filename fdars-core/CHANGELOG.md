@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Partial-curve conformal: residual-standardised simultaneous bands and explicit
+  regime limits (GH #89, additive).** `PartialBandScale` gains `TrainingResidualSd` and
+  `TuningResidualSd`: the sup-norm score `sup_t |r(t)|/σ(t)` of
+  `PartialAmplitudeBand::Simultaneous` is standardised by the RMS of leave-one-out
+  Nadaraya–Watson residuals on the training fold or the held-out tuning split, under the
+  new curve's observation pattern, so the joint finite-sample coverage is kept.
+  `PartialConformalModel` gains `training_data` / `training_aligned`. Non-finite
+  (NaN-coded fragmented) training, calibration or template values are now rejected with
+  `FdarError::InvalidParameter` (previously NaN propagated); fragmented / sparse
+  observation remains supported for the new curve only, as documented in
+  `conformal::partial`. Defaults (pointwise band) are bit-identical.
+
 - **Phase/amplitude test companions: energy statistic, PERMDISP, stratified permutations
   (GH #88, additive).** `PhaseAmplitudeTestConfig` gains opt-in `energy`, `dispersion`
   and `strata` (defaults `false` / `false` / `None` keep results bit-identical to GH #62);

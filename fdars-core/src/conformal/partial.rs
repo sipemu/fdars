@@ -61,6 +61,15 @@
 //!   inequality on `S_i ≤ A_i + b_i S_{n+1}`). The reported band `ĉ ± R σ` contains the
 //!   conformal set, hence `P(Y_{n+1}(t) ∈ band ∀t) ≥ 1 − α` in finite samples. With
 //!   `b_i = 0` it is exactly the split-conformal sup-norm band.
+//! * **Standardised sup-norm scores** (GH #89): [`PartialBandScale::TrainingResidualSd`]
+//!   and [`PartialBandScale::TuningResidualSd`] set `σ(t)` to the root mean square of
+//!   the leave-one-out NW *residuals* `Y_i(t) − Ŷ_{−i}(t)` on the training fold or on
+//!   the held-out tuning split, under the new curve's observation pattern. The score
+//!   `sup_t |r(t)|/σ(t)` then weighs every grid point by its own prediction
+//!   uncertainty (narrow where the observed part predicts well, wide where it does
+//!   not) instead of letting the noisiest region dominate. `σ` depends only on curves
+//!   disjoint from the calibration set and on the observation pattern, so the joint
+//!   finite-sample guarantee above is unchanged.
 //! * **Bandwidth tuning** ([`PartialConformalConfig::tuning_fraction`],
 //!   [`partial_conformal_select_bandwidth`]). The paper adapts Liang, Zhu & Foygel Barber
 //!   (2024) and picks `h` minimising the average interval length on the *same augmented
@@ -91,6 +100,24 @@
 //!   observed part of `γ_{n+1}*`) is reported via
 //!   [`elastic_partial_match`]; it is
 //!   informative only and does not enter the conformal sets.
+//!
+//! # Observation regimes and limits
+//! * **New curve**: any prefix, any union of disjoint grid fragments
+//!   ([`PartialObservation::Fragments`]) or any set of `≥ 2` time points inside the
+//!   domain, on or off the grid ([`PartialObservation::Sparse`]). The grid `argvals`
+//!   may be non-uniform. Coverage needs the observation pattern to be independent of
+//!   the curve values (e.g. random dropout times), as in the paper.
+//! * **Bands are for the complete registered curve** `Y_{n+1} = f_{n+1} ∘ γ_{n+1}*` on
+//!   the whole grid, for every regime; pointwise bands cover each `t` with probability
+//!   `≥ 1 − α`, simultaneous bands cover all `t` jointly.
+//! * **Training and calibration curves must be completely observed on the common
+//!   grid.** Their responses (aligned complete curves and warps) and their predictors
+//!   under the new curve's pattern are only defined then. Non-finite (`NaN`-coded
+//!   missing) values in `data`, `calibration` or `template` are rejected with
+//!   [`FdarError::InvalidParameter`]; reference samples that are themselves fragmented
+//!   or sparse (the paper's fragmented-*training* setting with partially reconstructed
+//!   responses) are not supported. Pre-smooth / reconstruct them onto the grid first,
+//!   accepting that the guarantee then refers to the reconstructed curves.
 
 use crate::alignment::{
     elastic_align_pair, elastic_distance, elastic_partial_match, karcher_mean, srsf_transform,
@@ -152,6 +179,18 @@ pub enum PartialBandScale {
     TrainingSd,
     /// User-supplied positive modulation on `argvals` (length m).
     Custom(Vec<f64>),
+    /// Standardised score: `σ(t)` = root mean square of the leave-one-out
+    /// Nadaraya–Watson residuals `Y_i(t) − Ŷ_{−i}(t)` of the aligned *training* curves,
+    /// computed under the new curve's observation pattern with the configured predictor
+    /// distance and the median-rule bandwidth of the training fold, floored at
+    /// `0.05 · max_t σ(t)`. It is a function of the training fold and the observation
+    /// pattern only, so the finite-sample joint coverage is kept. Needs a model from
+    /// [`partial_conformal_fit`] with at least 3 training curves.
+    TrainingResidualSd,
+    /// As [`PartialBandScale::TrainingResidualSd`], but estimated on the held-out
+    /// tuning split (a separate split of the calibration curves, see
+    /// [`PartialConformalConfig::tuning_fraction`]); needs at least 3 tuning curves.
+    TuningResidualSd,
 }
 
 /// How a new curve is observed (for [`partial_conformal_predict_observed`]).
@@ -287,6 +326,11 @@ pub struct PartialConformalModel {
     /// Pointwise standard deviation of the aligned training curves (`Some` only for
     /// [`partial_conformal_fit`]); used by [`PartialBandScale::TrainingSd`].
     pub training_sd: Option<Vec<f64>>,
+    /// Raw training curves (`n_1 × m`; `0 × m` when the template was supplied); used by
+    /// [`PartialBandScale::TrainingResidualSd`].
+    pub training_data: FdMatrix,
+    /// Training curves aligned to the template by the Karcher-mean fit (`n_1 × m`).
+    pub training_aligned: FdMatrix,
 }
 
 /// Prediction sets for one partially observed curve.
@@ -456,6 +500,8 @@ pub fn partial_conformal_fit(
     model.training_indices = train_idx;
     model.calibration_indices = cal_idx;
     model.training_sd = Some(training_sd);
+    model.training_data = train;
+    model.training_aligned = km.aligned_data;
     if let Some(f) = config.tuning_fraction {
         split_tuning(&mut model, f, config.seed)?;
     }
@@ -550,6 +596,12 @@ pub fn partial_conformal_fit_with_template(
             actual: format!("{}", template.len()),
         });
     }
+    if template.iter().any(|v| !v.is_finite()) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "template",
+            message: "must be finite on the whole grid".to_string(),
+        });
+    }
     let n = calibration.nrows();
     let mut model = register_calibration(
         calibration.clone(),
@@ -597,6 +649,8 @@ fn register_calibration(
         tuning_data: FdMatrix::zeros(0, m),
         tuning_aligned: FdMatrix::zeros(0, m),
         training_sd: None,
+        training_data: FdMatrix::zeros(0, m),
+        training_aligned: FdMatrix::zeros(0, m),
     }
 }
 
@@ -734,7 +788,7 @@ pub fn partial_conformal_select_bandwidth(
 ) -> Result<PartialBandwidthSelection, FdarError> {
     validate_config(config)?;
     validate_pattern(observation, None, &tuning_model.argvals, config.distance)?;
-    let sigma = band_sigma(tuning_model, config)?;
+    let sigma = band_sigma(tuning_model, config, observation)?;
     select_bandwidth_on(
         &tuning_model.calibration_data,
         &tuning_model.calibration_aligned,
@@ -756,7 +810,7 @@ fn predict_impl(
     let n2 = model.calibration_data.nrows();
     validate_pattern(obs, Some(values), &model.argvals, config.distance)?;
     let k = rank_threshold(n2, config.alpha)?;
-    let sigma = band_sigma(model, config)?;
+    let sigma = band_sigma(model, config, obs)?;
 
     let preds = augmented_predictors(&model.calibration_data, &model.argvals, obs, Some(values));
     let dist = pattern_distances(obs, &model.argvals, &preds, config);
@@ -977,6 +1031,7 @@ fn validate_pattern(
 fn band_sigma(
     model: &PartialConformalModel,
     config: &PartialConformalConfig,
+    obs: &PartialObservation,
 ) -> Result<Vec<f64>, FdarError> {
     let m = model.argvals.len();
     if config.band == PartialAmplitudeBand::Pointwise {
@@ -992,30 +1047,87 @@ fn band_sigma(
                     parameter: "band_scale",
                     message: "TrainingSd needs a model from partial_conformal_fit".to_string(),
                 })?;
-            let max = sd.iter().copied().fold(0.0_f64, f64::max);
-            Ok(if max > 0.0 {
-                sd.iter().map(|&v| v.max(0.05 * max)).collect()
-            } else {
-                vec![1.0; m]
-            })
+            Ok(floored_scale(sd))
         }
-        PartialBandScale::Custom(v) => {
-            if v.len() != m {
-                return Err(FdarError::InvalidDimension {
-                    parameter: "band_scale",
-                    expected: format!("{m}"),
-                    actual: format!("{}", v.len()),
-                });
-            }
-            if v.iter().any(|x| !(x.is_finite() && *x > 0.0)) {
-                return Err(FdarError::InvalidParameter {
-                    parameter: "band_scale",
-                    message: "custom scale must be finite and > 0".to_string(),
-                });
-            }
-            Ok(v.clone())
+        PartialBandScale::Custom(v) => custom_scale(v, m),
+        PartialBandScale::TrainingResidualSd => residual_sd_scale(
+            &model.training_data,
+            &model.training_aligned,
+            &model.argvals,
+            obs,
+            config,
+            "TrainingResidualSd (training fold of partial_conformal_fit)",
+        ),
+        PartialBandScale::TuningResidualSd => residual_sd_scale(
+            &model.tuning_data,
+            &model.tuning_aligned,
+            &model.argvals,
+            obs,
+            config,
+            "TuningResidualSd (tuning split, set tuning_fraction)",
+        ),
+    }
+}
+
+/// `max(v, 0.05 · max v)` pointwise; all ones if `v ≡ 0`.
+fn floored_scale(sd: &[f64]) -> Vec<f64> {
+    let max = sd.iter().copied().fold(0.0_f64, f64::max);
+    if max > 0.0 {
+        sd.iter().map(|&v| v.max(0.05 * max)).collect()
+    } else {
+        vec![1.0; sd.len()]
+    }
+}
+
+fn custom_scale(v: &[f64], m: usize) -> Result<Vec<f64>, FdarError> {
+    if v.len() != m {
+        return Err(FdarError::InvalidDimension {
+            parameter: "band_scale",
+            expected: format!("{m}"),
+            actual: format!("{}", v.len()),
+        });
+    }
+    if v.iter().any(|x| !(x.is_finite() && *x > 0.0)) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "band_scale",
+            message: "custom scale must be finite and > 0".to_string(),
+        });
+    }
+    Ok(v.to_vec())
+}
+
+/// Root mean square of the leave-one-out Nadaraya–Watson residuals of `aligned`
+/// (predictors: `raw` under `obs`, median-rule bandwidth within this set), floored.
+fn residual_sd_scale(
+    raw: &FdMatrix,
+    aligned: &FdMatrix,
+    argvals: &[f64],
+    obs: &PartialObservation,
+    config: &PartialConformalConfig,
+    what: &str,
+) -> Result<Vec<f64>, FdarError> {
+    let (n, m) = aligned.shape();
+    if n < 3 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "band_scale",
+            message: format!("{what} needs at least 3 curves, have {n}"),
+        });
+    }
+    let preds = augmented_predictors(raw, argvals, obs, None);
+    let d = pattern_distances(obs, argvals, &preds, config);
+    let h = resolve_bandwidth(&d, n, None)?;
+    let mut ss = vec![0.0; m];
+    for i in 0..n {
+        let w = kernel_row(&d[i * n..(i + 1) * n], i, h);
+        let total: f64 = w.iter().sum();
+        for (j, acc) in ss.iter_mut().enumerate() {
+            let fit = (0..n).map(|l| w[l] * aligned[(l, j)]).sum::<f64>() / total;
+            let r = aligned[(i, j)] - fit;
+            *acc += r * r;
         }
     }
+    let rms: Vec<f64> = ss.iter().map(|v| (v / n as f64).sqrt()).collect();
+    Ok(floored_scale(&rms))
 }
 
 fn validate_grid(data: &FdMatrix, argvals: &[f64]) -> Result<(), FdarError> {
@@ -1033,7 +1145,27 @@ fn validate_grid(data: &FdMatrix, argvals: &[f64]) -> Result<(), FdarError> {
             message: "must be strictly increasing".to_string(),
         });
     }
+    if let Some((i, j)) = first_non_finite(data) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "data",
+            message: format!(
+                "non-finite value at curve {i}, grid point {j}: training / calibration curves \
+                 must be completely observed on the common grid (fragmented or sparse \
+                 reference curves are not supported; only the new curve may be partially \
+                 observed, see PartialObservation)"
+            ),
+        });
+    }
     Ok(())
+}
+
+/// `(row, col)` of the first non-finite entry, if any.
+fn first_non_finite(data: &FdMatrix) -> Option<(usize, usize)> {
+    let n = data.nrows();
+    data.as_slice()
+        .iter()
+        .position(|v| !v.is_finite())
+        .map(|p| (p % n, p / n))
 }
 
 /// `k = ⌈(1 − α)(n_2 + 1)⌉`, which must not exceed `n_2`.
@@ -1737,3 +1869,7 @@ fn register_observation(
 #[cfg(test)]
 #[path = "partial_tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "partial_sup_tests.rs"]
+mod sup_tests;
