@@ -7,11 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.49.0] - 2026-12-16
+
 ### Changed
 
 - **⚠ Behaviour change — the default elastic DP is now fdasrvf 2.6.0's (GH #102).
-  Numeric results of every default elastic alignment change; the next release must be a
-  MINOR bump (0.49.0).** `WarpOptimConfig::default()` now uses `nbhd_dim = 10` (63
+  Numeric results of every default elastic alignment change, hence this MINOR
+  release.** `WarpOptimConfig::default()` now uses `nbhd_dim = 10` (63
   coprime moves) with `dp_cost = DpEdgeCost::PiecewiseLinear`, which reproduces fdasrvf
   2.6.0 `optimum.reparam(method = "DP")` (DPQ2) exactly (max |Δγ| 2.2e-16 on the
   validation set). The previous default (35 moves, `nbhd_dim = 7`, piecewise-constant
