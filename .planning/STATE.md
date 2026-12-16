@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-16T09:47:16.081Z"
+last_updated: "2026-12-16T10:45:29.378Z"
 last_activity: 2026-12-16
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 107addcabcd4b626bfcc2c5c1f0c9c0b6aacddac
+state_head: ff7a8415b60e92baebf206fe03bb986b7fef643e
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-16 - Completed quick task 261216-eof: GH #93 legacy validation/R fdasrvf goldens regenerated with 2.6.0, tolerances tightened (distances 1e-10 via 2.6.0-equivalent DP config)
+Last activity: 2026-12-16 - Completed quick task 261216-fyt: GH #94 fallible try_elastic_align_pair_constrained / try_elastic_align_pair_with_landmarks (bit-identical on valid input)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -225,6 +225,7 @@ Decisions relevant to current work (v0.47.0):
 | 261216-bsx | ALN closed-contour sub-sample start-point seed refinement (#92) | 2026-12-16 | 361c49a3 | [261216-bsx-aln-closed-contour-sub-sample-start-poin](./quick/261216-bsx-aln-closed-contour-sub-sample-start-poin/) |
 | 261216-d3h | ALN PL exact rotation quotient + closed PL curves (#91) | 2026-12-16 | cc99b635 | [261216-d3h-aln-pl-exact-rotation-quotient-closed-pl](./quick/261216-d3h-aln-pl-exact-rotation-quotient-closed-pl/) |
 | 261216-eof | ALN regenerate legacy validation/R fdasrvf expected values with 2.6.0 and tighten tolerances (#93) | 2026-12-16 | 107addca | [261216-eof-aln-regenerate-legacy-validation-r-fdasr](./quick/261216-eof-aln-regenerate-legacy-validation-r-fdasr/) |
+| 261216-fyt | Fallible try_elastic_align_pair_constrained / try_elastic_align_pair_with_landmarks (GH #94) | 2026-12-16 | ff7a8415 | [261216-fyt-fallible-try-elastic-align-pair-constrai](./quick/261216-fyt-fallible-try-elastic-align-pair-constrai/) |
 
 ## Deferred Items
 
