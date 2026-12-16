@@ -15,6 +15,21 @@ Changed below).
 
 ### Added
 
+- **1-D closed (periodic) alignment: sub-sample circular-shift refinement (GH #95,
+  additive, opt-in).** New `ClosedAlignConfig { warp_optim, seed_refine }` and
+  `elastic_align_pair_closed_with_options`, `elastic_distance_closed_with_options`,
+  `karcher_mean_closed_with_options`. With `seed_refine = true` the best integer shift
+  `k` is followed by a search of the offset `δ ∈ (−1, 1)` samples (grid pre-scan at
+  ±0.125…±0.875, then golden section on ±0.25 around the best grid point); each
+  evaluation restarts the source curve at `k + δ` by periodic cubic-spline interpolation
+  and re-runs the full pair alignment, accepting only strict improvements (never worse).
+  New result fields `ClosedAlignmentResult::rotation_offset` and
+  `ClosedKarcherMeanResult::rotation_offsets` (always `0.0` on the existing paths).
+  Defaults and the existing `elastic_align_pair_closed[_with_config]` /
+  `karcher_mean_closed[_with_config]` results are unchanged (pinned hashes). The
+  periodic spline and golden-section search are now shared with the #92 curve-shape
+  refinement (`alignment::periodic_refine`, bit-identical refactor).
+
 - **Exact piecewise-linear `(a, b)` elastic distance: rotation quotient and closed
   polygons (GH #91, additive, opt-in).** `ab_elastic_match_pl_with` /
   `ab_elastic_distance_pl_with` with `AbPlConfig { rotation, closed, rotation_grid,

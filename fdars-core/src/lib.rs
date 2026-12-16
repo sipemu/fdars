@@ -344,6 +344,10 @@ pub use alignment::{
     try_elastic_align_pair_with_landmarks, WarpLambdaScale,
 };
 pub use alignment::{
+    elastic_align_pair_closed_with_options, elastic_distance_closed_with_options,
+    karcher_mean_closed_with_options, ClosedAlignConfig,
+};
+pub use alignment::{
     elastic_local_difference_test, elastic_phase_amplitude_test, AmplitudeMetric,
     LocalDifferenceConfig, LocalDifferenceResult, LocalDifferenceTest, LocalTestMethod,
     PhaseAmplitudeTestConfig, PhaseAmplitudeTestResult, PhaseRepresentation,

@@ -115,6 +115,7 @@ pub use pl_quotient::{ab_elastic_distance_pl_with, ab_elastic_match_pl_with, AbP
 use geometry::Grid;
 
 use super::optim::WarpOptimConfig;
+use super::periodic_refine::golden_offset_search;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::matrix::{FdCurveSet, FdMatrix};
@@ -1192,9 +1193,6 @@ fn align_to_srvf(
     best
 }
 
-/// Width (samples) of the final golden-section bracket of the start offset.
-const SEED_REFINE_TOL: f64 = 1e-3;
-
 /// Golden-section search of the fractional start offset `δ ∈ (−1, 1)` around
 /// the best integer seed of `best` ([`CurveShapeConfig::seed_refine`]). Every
 /// evaluation is a full fixed-seed alignment of `β2` restarted at
@@ -1214,35 +1212,7 @@ fn refine_seed(
         c.seed_offset = delta;
         c
     };
-    let ratio = 0.5 * (5.0f64.sqrt() - 1.0);
-    let (mut lo, mut hi) = (-1.0f64, 1.0f64);
-    let mut x1 = hi - ratio * (hi - lo);
-    let mut x2 = lo + ratio * (hi - lo);
-    let (mut c1, mut c2) = (eval(x1), eval(x2));
-    let keep = |c: &Candidate, found: &mut Candidate| {
-        if c.distance < found.distance {
-            *found = c.clone();
-        }
-    };
-    let mut found = c1.clone();
-    keep(&c2, &mut found);
-    while hi - lo > SEED_REFINE_TOL {
-        if c1.distance <= c2.distance {
-            hi = x2;
-            x2 = x1;
-            c2 = c1;
-            x1 = hi - ratio * (hi - lo);
-            c1 = eval(x1);
-            keep(&c1, &mut found);
-        } else {
-            lo = x1;
-            x1 = x2;
-            c1 = c2;
-            x2 = lo + ratio * (hi - lo);
-            c2 = eval(x2);
-            keep(&c2, &mut found);
-        }
-    }
+    let found = golden_offset_search(eval, |c: &Candidate| c.distance);
     if found.distance < best.distance {
         best = found;
     }

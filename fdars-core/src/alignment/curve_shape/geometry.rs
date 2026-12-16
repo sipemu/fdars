@@ -5,6 +5,7 @@
 //! L² inner products use trapezoidal weights on that grid.
 
 use crate::alignment::optim::refined_euclid;
+use crate::alignment::periodic_refine::periodic_spline_shift;
 use crate::alignment::rbfgs::{rbfgs_warp_multi, RbfgsParams};
 use crate::alignment::{
     coprime_nbhd, dp_edge_weight_core, dp_edge_weight_linear_core, dp_grid_solve,
@@ -639,44 +640,6 @@ pub(super) fn shift_closed(beta: &FdMatrix, tau: usize) -> FdMatrix {
     out
 }
 
-/// Solve the cyclic tridiagonal system `M_{i−1} + 4 M_i + M_{i+1} = r_i`
-/// (indices mod `n`, `n ≥ 3`) by the Sherman–Morrison correction of the
-/// Thomas algorithm (Numerical Recipes `cyclic`).
-fn solve_cyclic_141(r: &[f64]) -> Vec<f64> {
-    let n = r.len();
-    // A = T + u vᵀ with γ = −4: T has diagonal 4 except T₀₀ = 8, T_{n−1,n−1} = 4 + 1/4;
-    // u = (γ, 0, …, 0, 1), v = (1, 0, …, 0, 1/γ).
-    let gamma = -4.0;
-    let mut diag = vec![4.0; n];
-    diag[0] = 4.0 - gamma;
-    diag[n - 1] = 4.0 - 1.0 / gamma;
-    let thomas = |rhs: &[f64]| -> Vec<f64> {
-        let mut c = vec![0.0; n];
-        let mut x = vec![0.0; n];
-        c[0] = 1.0 / diag[0];
-        x[0] = rhs[0] / diag[0];
-        for i in 1..n {
-            let den = diag[i] - c[i - 1];
-            c[i] = 1.0 / den;
-            x[i] = (rhs[i] - x[i - 1]) / den;
-        }
-        for i in (0..n - 1).rev() {
-            x[i] -= c[i] * x[i + 1];
-        }
-        x
-    };
-    let mut x = thomas(r);
-    let mut u = vec![0.0; n];
-    u[0] = gamma;
-    u[n - 1] = 1.0;
-    let z = thomas(&u);
-    let fact = (x[0] + x[n - 1] / gamma) / (1.0 + z[0] + z[n - 1] / gamma);
-    for (xi, zi) in x.iter_mut().zip(&z) {
-        *xi -= fact * zi;
-    }
-    x
-}
-
 /// Change the starting point of a closed curve by a real number of samples
 /// `tau` (same convention as [`shift_closed`]: new sample `j` is the old curve
 /// at sample position `j − tau`), interpolating the `m − 1` distinct samples by
@@ -685,27 +648,12 @@ fn solve_cyclic_141(r: &[f64]) -> Vec<f64> {
 pub(super) fn shift_closed_frac(beta: &FdMatrix, tau: f64) -> FdMatrix {
     let (d, m) = beta.shape();
     let p = m - 1;
-    let pf = p as f64;
     let mut out = FdMatrix::zeros(d, m);
     for k in 0..d {
         let y: Vec<f64> = (0..p).map(|j| beta[(k, j)]).collect();
-        let second = if p >= 3 {
-            let r: Vec<f64> = (0..p)
-                .map(|i| 6.0 * (y[(i + 1) % p] - 2.0 * y[i] + y[(i + p - 1) % p]))
-                .collect();
-            solve_cyclic_141(&r)
-        } else {
-            vec![0.0; p]
-        };
-        for j in 0..p {
-            let x = (j as f64 - tau).rem_euclid(pf);
-            let i0 = (x.floor() as usize).min(p - 1);
-            let u = x - i0 as f64;
-            let i1 = (i0 + 1) % p;
-            let w = 1.0 - u;
-            out[(k, j)] = w * y[i0]
-                + u * y[i1]
-                + ((w * w * w - w) * second[i0] + (u * u * u - u) * second[i1]) / 6.0;
+        let shifted = periodic_spline_shift(&y, tau);
+        for (j, v) in shifted.into_iter().enumerate() {
+            out[(k, j)] = v;
         }
         out[(k, p)] = out[(k, 0)];
     }

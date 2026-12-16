@@ -71,6 +71,7 @@ mod optim;
 mod outlier;
 mod pairwise;
 mod partial_match;
+mod periodic_refine;
 mod persistence;
 mod phase_amplitude_test;
 mod phase_boxplot;
@@ -90,6 +91,8 @@ mod tsrvf;
 mod warp_stats;
 mod wfda;
 
+#[cfg(test)]
+mod closed_refine_tests;
 #[cfg(test)]
 mod hygiene_tests;
 #[cfg(test)]
@@ -113,8 +116,10 @@ pub use bayesian_group::{
     BayesianSampler,
 };
 pub use closed::{
-    elastic_align_pair_closed, elastic_align_pair_closed_with_config, elastic_distance_closed,
-    elastic_distance_closed_with_config, karcher_mean_closed, karcher_mean_closed_with_config,
+    elastic_align_pair_closed, elastic_align_pair_closed_with_config,
+    elastic_align_pair_closed_with_options, elastic_distance_closed,
+    elastic_distance_closed_with_config, elastic_distance_closed_with_options, karcher_mean_closed,
+    karcher_mean_closed_with_config, karcher_mean_closed_with_options, ClosedAlignConfig,
     ClosedAlignmentResult, ClosedKarcherMeanResult,
 };
 pub use clustering::{

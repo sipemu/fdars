@@ -7,6 +7,7 @@
 use super::dp_alignment_core;
 use super::optim::{check_grid, optimal_warp, WarpOptimConfig};
 use super::pairwise::{elastic_align_pair, elastic_align_pair_with_config};
+use super::periodic_refine::{grid_golden_offset_search, periodic_spline_shift};
 use super::srsf::{reparameterize_curve, srsf_single};
 use crate::error::FdarError;
 use crate::helpers::{l2_distance, simpsons_weights};
@@ -29,6 +30,12 @@ pub struct ClosedAlignmentResult {
     pub distance: f64,
     /// Optimal circular shift index for the source curve.
     pub optimal_rotation: usize,
+    /// Fractional circular-shift offset (samples, in `(−1, 1)`) added to
+    /// `optimal_rotation` by [`ClosedAlignConfig::seed_refine`]: the source
+    /// curve was restarted at `optimal_rotation + rotation_offset` samples
+    /// (periodic cubic-spline interpolation). Always `0.0` without the
+    /// refinement.
+    pub rotation_offset: f64,
 }
 
 /// Result of computing the Karcher mean for closed curves.
@@ -45,10 +52,70 @@ pub struct ClosedKarcherMeanResult {
     pub aligned_data: FdMatrix,
     /// Per-curve optimal rotations.
     pub rotations: Vec<usize>,
+    /// Per-curve fractional rotation offsets (samples, in `(−1, 1)`) from
+    /// [`ClosedAlignConfig::seed_refine`]; the total circular shift of curve
+    /// `i` is `rotations[i] + rotation_offsets[i]`. All `0.0` without the
+    /// refinement.
+    pub rotation_offsets: Vec<f64>,
     /// Number of iterations used.
     pub n_iter: usize,
     /// Whether the algorithm converged.
     pub converged: bool,
+}
+
+/// Options of the 1-D closed-curve alignment
+/// ([`elastic_align_pair_closed_with_options`],
+/// [`elastic_distance_closed_with_options`],
+/// [`karcher_mean_closed_with_options`]).
+///
+/// [`ClosedAlignConfig::default`] reproduces
+/// [`elastic_align_pair_closed_with_config`] with
+/// [`WarpOptimConfig::default`] exactly. Construct it with `default()` and
+/// assign fields (the struct is `#[non_exhaustive]`).
+#[derive(Debug, Clone, PartialEq, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "serde", serde(default))]
+pub struct ClosedAlignConfig {
+    /// Warp optimiser and penalty used by the circular-shift search, the
+    /// final alignment and every refinement evaluation.
+    pub warp_optim: WarpOptimConfig,
+    /// Sub-sample (fractional) circular-shift refinement (GH #95).
+    ///
+    /// The shift search only tries integer sample shifts, and a fraction of a
+    /// sample cannot be absorbed by the endpoint-fixed warp, so two samplings
+    /// of the same periodic curve that start between samples keep an `O(h)`
+    /// residual. With `seed_refine = true` the best integer shift `k` is
+    /// followed by a search of the offset `δ ∈ (−1, 1)` samples: a grid
+    /// pre-scan at `δ = ±0.125, ±0.375, ±0.625, ±0.875` (the 1-D objective
+    /// has secondary minima within one sample, so a bare golden section can
+    /// pick the wrong basin) and a golden section (bracket 1e-3) on
+    /// `±0.25` around the best grid offset, ≈ 23 evaluations in total. Each
+    /// evaluation restarts the source curve at `k + δ` by periodic
+    /// cubic-spline interpolation of its `m` samples (period `m`, the
+    /// convention of the integer shift) and re-runs the full pair alignment.
+    /// The refined result is accepted only if it strictly lowers the
+    /// distance, so it is never worse than the integer search; the offset is
+    /// reported in [`ClosedAlignmentResult::rotation_offset`]. Same idea as
+    /// [`CurveShapeConfig::seed_refine`](super::CurveShapeConfig::seed_refine)
+    /// for R^d contours.
+    ///
+    /// Cost: ≈ 23 extra full pair alignments per pair (the integer search
+    /// costs ≈ 20–40 shift-search alignments + 1). On sub-sample-shifted
+    /// curves it removes the start-point part of the residual (7.37-sample
+    /// shift, DP: from 0.38 / 0.31 / 0.20 to 3.6e-4 / 7.0e-5 / 2.2e-5 at
+    /// m = 30 / 45 / 60). Default `false` (results unchanged).
+    pub seed_refine: bool,
+}
+
+impl ClosedAlignConfig {
+    /// Validate the configuration (delegates to [`WarpOptimConfig::validate`]).
+    ///
+    /// # Errors
+    /// [`FdarError::InvalidParameter`] for an invalid `warp_optim`.
+    pub fn validate(&self) -> Result<(), FdarError> {
+        self.warp_optim.validate()
+    }
 }
 
 // ─── Helpers ────────────────────────────────────────────────────────────────
@@ -144,6 +211,48 @@ where
     (best_k, best_dist)
 }
 
+/// Grid + golden-section refinement of the fractional circular shift around
+/// the integer rotation of `integer` ([`ClosedAlignConfig::seed_refine`]). Each
+/// evaluation restarts `f2` at `k + δ` samples and runs the full pair
+/// alignment under `config`; the best evaluation replaces `integer` only if
+/// its distance is strictly smaller.
+fn refine_rotation(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    config: &WarpOptimConfig,
+    integer: ClosedAlignmentResult,
+) -> ClosedAlignmentResult {
+    let k = integer.optimal_rotation;
+    let eval = |delta: f64| -> Option<ClosedAlignmentResult> {
+        // `circular_shift(f2, k)[j] = f2[j + k]`, i.e. a spline shift by −k.
+        let f2_frac = periodic_spline_shift(f2, -(k as f64 + delta));
+        let r = elastic_align_pair_with_config(f1, &f2_frac, argvals, config).ok()?;
+        Some(ClosedAlignmentResult {
+            gamma: r.gamma,
+            f_aligned: r.f_aligned,
+            distance: r.distance,
+            optimal_rotation: k,
+            rotation_offset: delta,
+        })
+    };
+    let dist = |c: &Option<ClosedAlignmentResult>| c.as_ref().map_or(f64::INFINITY, |c| c.distance);
+    match grid_golden_offset_search(eval, dist, integer.distance).flatten() {
+        Some(found) if found.distance < integer.distance => found,
+        _ => integer,
+    }
+}
+
+/// Restart `f` at the (possibly fractional) circular shift `k + offset`:
+/// the exact [`circular_shift`] when `offset == 0`, else periodic spline.
+fn rotate_frac(f: &[f64], k: usize, offset: f64) -> Vec<f64> {
+    if offset == 0.0 {
+        circular_shift(f, k)
+    } else {
+        periodic_spline_shift(f, -(k as f64 + offset))
+    }
+}
+
 // ─── Karcher Mean Helpers ────────────────────────────────────────────────────
 
 /// Align all curves to `mu` using closed alignment and accumulate the new SRSF mean.
@@ -188,6 +297,7 @@ where
 fn store_align_results(
     gammas: &mut FdMatrix,
     rotations: &mut [usize],
+    offsets: &mut [f64],
     align_results: &[(ClosedAlignmentResult, Vec<f64>)],
     m: usize,
 ) {
@@ -196,6 +306,7 @@ fn store_align_results(
             gammas[(i, j)] = res.gamma[j];
         }
         rotations[i] = res.optimal_rotation;
+        offsets[i] = res.rotation_offset;
     }
 }
 
@@ -249,6 +360,7 @@ pub fn elastic_align_pair_closed(
         f_aligned: result.f_aligned,
         distance: result.distance,
         optimal_rotation: best_k,
+        rotation_offset: 0.0,
     })
 }
 
@@ -327,6 +439,7 @@ pub fn elastic_align_pair_closed_with_config(
         f_aligned: result.f_aligned,
         distance: result.distance,
         optimal_rotation: best_k,
+        rotation_offset: 0.0,
     })
 }
 
@@ -343,6 +456,63 @@ pub fn elastic_distance_closed_with_config(
     config: &WarpOptimConfig,
 ) -> Result<f64, FdarError> {
     Ok(elastic_align_pair_closed_with_config(f1, f2, argvals, config)?.distance)
+}
+
+/// [`elastic_align_pair_closed_with_config`] with [`ClosedAlignConfig`]
+/// options, in particular the opt-in sub-sample circular-shift refinement
+/// [`ClosedAlignConfig::seed_refine`]. With `seed_refine = false` this is
+/// exactly [`elastic_align_pair_closed_with_config`]`(f1, f2, argvals,
+/// &options.warp_optim)`; with it, the distance is never larger and the
+/// total shift is `optimal_rotation + rotation_offset`.
+///
+/// # Errors
+/// As [`elastic_align_pair_closed_with_config`].
+///
+/// # Example
+/// ```
+/// use fdars_core::alignment::{elastic_align_pair_closed_with_options, ClosedAlignConfig};
+/// let m = 40;
+/// let t: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+/// let tau = 2.0 * std::f64::consts::PI;
+/// // periodic in the sample index (period m), started 5.37 samples apart
+/// let g = |x: f64| (tau * x).sin() + 0.6 * (2.0 * tau * x).cos();
+/// let f1: Vec<f64> = (0..m).map(|j| g(j as f64 / m as f64)).collect();
+/// let f2: Vec<f64> = (0..m).map(|j| g((j as f64 - 5.37) / m as f64)).collect();
+/// let mut opts = ClosedAlignConfig::default();
+/// let int = elastic_align_pair_closed_with_options(&f1, &f2, &t, &opts).unwrap();
+/// opts.seed_refine = true;
+/// let frac = elastic_align_pair_closed_with_options(&f1, &f2, &t, &opts).unwrap();
+/// assert!(frac.distance <= int.distance);
+/// assert!((frac.optimal_rotation as f64 + frac.rotation_offset - 5.37).abs() < 0.05);
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn elastic_align_pair_closed_with_options(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    options: &ClosedAlignConfig,
+) -> Result<ClosedAlignmentResult, FdarError> {
+    let res = elastic_align_pair_closed_with_config(f1, f2, argvals, &options.warp_optim)?;
+    if options.seed_refine {
+        Ok(refine_rotation(f1, f2, argvals, &options.warp_optim, res))
+    } else {
+        Ok(res)
+    }
+}
+
+/// Elastic distance between two closed curves with [`ClosedAlignConfig`]
+/// options (see [`elastic_align_pair_closed_with_options`]).
+///
+/// # Errors
+/// As [`elastic_align_pair_closed_with_config`].
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn elastic_distance_closed_with_options(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    options: &ClosedAlignConfig,
+) -> Result<f64, FdarError> {
+    Ok(elastic_align_pair_closed_with_options(f1, f2, argvals, options)?.distance)
 }
 
 /// Compute the Karcher (Frechet) mean for closed curves.
@@ -423,6 +593,57 @@ pub fn karcher_mean_closed_with_config(
     ))
 }
 
+/// [`karcher_mean_closed_with_config`] with [`ClosedAlignConfig`] options:
+/// every curve-to-mean alignment is
+/// [`elastic_align_pair_closed_with_options`], so with
+/// [`ClosedAlignConfig::seed_refine`] each curve gets a fractional shift
+/// (reported in [`ClosedKarcherMeanResult::rotation_offsets`] and applied to
+/// `aligned_data`). With `seed_refine = false` this is exactly
+/// [`karcher_mean_closed_with_config`]`(…, &options.warp_optim)`.
+///
+/// # Errors
+/// As [`karcher_mean_closed_with_config`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{karcher_mean_closed_with_options, ClosedAlignConfig};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let m = 40;
+/// let t: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+/// let tau = 2.0 * std::f64::consts::PI;
+/// let mut data = FdMatrix::zeros(3, m);
+/// for i in 0..3 {
+///     for j in 0..m {
+///         let x = (j as f64 - 2.37 * i as f64) / m as f64;
+///         data[(i, j)] = (tau * x).sin() + 0.6 * (2.0 * tau * x).cos();
+///     }
+/// }
+/// let mut opts = ClosedAlignConfig::default();
+/// opts.seed_refine = true;
+/// let km = karcher_mean_closed_with_options(&data, &t, 3, 1e-3, &opts).unwrap();
+/// assert_eq!(km.rotation_offsets.len(), 3);
+/// assert!(km.rotation_offsets.iter().all(|d| d.abs() < 1.0));
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn karcher_mean_closed_with_options(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_iter: usize,
+    tol: f64,
+    options: &ClosedAlignConfig,
+) -> Result<ClosedKarcherMeanResult, FdarError> {
+    check_closed_data(data, argvals)?;
+    check_grid(argvals, data.ncols(), "data")?;
+    options.validate()?;
+    let align =
+        |mu: &[f64], fi: &[f64]| elastic_align_pair_closed_with_options(mu, fi, argvals, options);
+    Ok(karcher_mean_closed_impl(
+        data, argvals, max_iter, tol, &align,
+    ))
+}
+
 /// Shape checks of [`karcher_mean_closed`].
 fn check_closed_data(data: &FdMatrix, argvals: &[f64]) -> Result<(), FdarError> {
     let (n, m) = data.shape();
@@ -469,6 +690,7 @@ where
 
     let mut gammas = FdMatrix::zeros(n, m);
     let mut rotations = vec![0usize; n];
+    let mut offsets = vec![0.0f64; n];
     let mut converged = false;
     let mut n_iter = 0;
 
@@ -477,7 +699,7 @@ where
 
         // Align all curves to current mean and accumulate new SRSF mean
         let (mu_q_new, align_results) = karcher_iter_step(data, &mu, argvals, align, n, m);
-        store_align_results(&mut gammas, &mut rotations, &align_results, m);
+        store_align_results(&mut gammas, &mut rotations, &mut offsets, &align_results, m);
 
         // Check convergence
         let diff_norm: f64 = mu_q
@@ -504,7 +726,7 @@ where
     let mut aligned_data = FdMatrix::zeros(n, m);
     for i in 0..n {
         let fi = data.row(i);
-        let f_rotated = circular_shift(&fi, rotations[i]);
+        let f_rotated = rotate_frac(&fi, rotations[i], offsets[i]);
         let gamma_i: Vec<f64> = (0..m).map(|j| gammas[(i, j)]).collect();
         let f_aligned = reparameterize_curve(&f_rotated, argvals, &gamma_i);
         for j in 0..m {
@@ -521,6 +743,7 @@ where
         gammas,
         aligned_data,
         rotations,
+        rotation_offsets: offsets,
         n_iter,
         converged,
     }
