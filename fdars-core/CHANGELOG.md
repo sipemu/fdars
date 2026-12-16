@@ -9,6 +9,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Band exceedance regions per curve (GH #100, additive).** New
+  `tolerance::band_exceedance_regions(data, argvals, lower, upper, &ExceedanceConfig)`
+  returns, for every curve, the maximal intervals where it lies strictly outside a
+  pointwise `[lower, upper]` pair: start / end (linearly interpolated crossing points),
+  duration, side (`ExceedanceSide::Above` / `Below`), maximal deviation (absolute and in
+  band half-widths `(upper − lower)/2`), area outside, plus a per-curve summary
+  (`any_exceedance`, `total_time_outside`, `total_area`) and a minimal-duration filter
+  (`ExceedanceConfig::min_duration`). `CurveExceedance::flagged` (outside at any grid
+  point, unaffected by the filter) is the band's calibrated decision — for a sup-norm
+  `conformal_prediction_band` exactly the conformal flag; the regions are descriptive.
+  Adapters: `ToleranceBand::exceedance_regions` (conformal, FPCA, Degras, elastic,
+  exponential-family bands) and `ConformalAnomalyResult::exceedance_regions` (regions
+  from a band, flag from `elastic_conformal_anomaly`). Existing functions unchanged.
 - **Partial conformal prediction with fragmented / sparse reference curves (GH #99,
   additive, opt-in).** `PartialConformalConfig::reference_missing =
   PartialReferenceMissing::ObservedSupport` accepts `NaN`-coded unobserved values in the

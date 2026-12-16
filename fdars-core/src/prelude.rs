@@ -100,10 +100,11 @@ pub use crate::spm::{
 
 // Tolerance bands
 pub use crate::tolerance::{
-    ConformalAnomalyConfig, ConformalAnomalyResult, ElasticPcaToleranceConfig,
-    ElasticPcaToleranceRegion, ElasticToleranceBandResult, ElasticToleranceConfig, MvTolMethod,
-    PhaseToleranceBand, ToleranceBand,
+    BandExceedanceResult, ConformalAnomalyConfig, ConformalAnomalyResult,
+    ElasticPcaToleranceConfig, ElasticPcaToleranceRegion, ElasticToleranceBandResult,
+    ElasticToleranceConfig, MvTolMethod, PhaseToleranceBand, ToleranceBand,
 };
+pub use crate::tolerance::{CurveExceedance, ExceedanceConfig, ExceedanceRegion, ExceedanceSide};
 
 // Cross-validation
 pub use crate::cv::{CvMetrics, CvType};

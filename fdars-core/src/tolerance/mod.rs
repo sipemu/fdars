@@ -15,6 +15,7 @@
 //! - [`conformal_prediction_band`] — Distribution-free conformal prediction band
 //! - [`scb_mean_degras`] — Simultaneous confidence band for the mean (Degras method)
 //! - [`exponential_family_tolerance_band`] — Tolerance band for exponential family data
+//! - [`band_exceedance_regions`] — Per-curve intervals outside a band (start, end, side, depth, area)
 
 mod conformal;
 mod conformal_anomaly;
@@ -22,6 +23,7 @@ mod degras;
 mod elastic;
 mod elastic_pca_region;
 mod equivalence;
+mod exceedance;
 mod exponential;
 pub(crate) mod fpca;
 pub(crate) mod helpers;
@@ -32,6 +34,8 @@ mod types;
 mod elastic_golden;
 #[cfg(test)]
 mod elastic_pca_region_tests;
+#[cfg(test)]
+mod exceedance_tests;
 #[cfg(test)]
 mod tests;
 
@@ -51,6 +55,10 @@ pub use elastic_pca_region::{
     ElasticPcaToleranceConfig, ElasticPcaToleranceRegion,
 };
 pub use equivalence::{equivalence_test, equivalence_test_one_sample};
+pub use exceedance::{
+    band_exceedance_regions, BandExceedanceResult, CurveExceedance, ExceedanceConfig,
+    ExceedanceRegion, ExceedanceSide,
+};
 pub use exponential::exponential_family_tolerance_band;
 pub use fpca::fpca_tolerance_band;
 pub use mvtol::{mvnorm_tolerance_factor, MvTolMethod};

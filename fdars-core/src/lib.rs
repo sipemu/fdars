@@ -402,8 +402,8 @@ pub use irreg_fdata::{face_covariance, face_trajectory, mface_covariance, MfaceC
 
 // Re-export tolerance band types
 pub use tolerance::{
-    conformal_prediction_band, elastic_conformal_anomaly, elastic_nonconformity,
-    elastic_pca_tolerance_region, elastic_pca_tolerance_region_from_karcher,
+    band_exceedance_regions, conformal_prediction_band, elastic_conformal_anomaly,
+    elastic_nonconformity, elastic_pca_tolerance_region, elastic_pca_tolerance_region_from_karcher,
     elastic_tolerance_band, elastic_tolerance_band_with_config, equivalence_test,
     equivalence_test_one_sample, exponential_family_tolerance_band, fpca_tolerance_band,
     mvnorm_tolerance_factor, phase_tolerance_band, scb_mean_degras, BandType,
@@ -411,6 +411,9 @@ pub use tolerance::{
     ElasticPcaToleranceRegion, ElasticToleranceBandResult, ElasticToleranceConfig,
     EquivalenceBootstrap, EquivalenceTestResult, ExponentialFamily, MultiplierDistribution,
     MvTolMethod, NonConformityScore, PhaseToleranceBand, ToleranceBand,
+};
+pub use tolerance::{
+    BandExceedanceResult, CurveExceedance, ExceedanceConfig, ExceedanceRegion, ExceedanceSide,
 };
 
 // Re-export functional inference types and two-sample tests
