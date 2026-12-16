@@ -604,6 +604,43 @@ pub fn joint_fpca_from_alignment(
         });
     }
 
+    joint_fpca_from_alignment_core(
+        aligned_data,
+        aligned_srsfs,
+        gammas,
+        argvals,
+        ncomp,
+        balance_c,
+        m / 2,
+    )
+    .map(|core| core.result)
+}
+
+/// Joint FPCA plus the training-time state needed to project new curves.
+pub(crate) struct JointFpcaCore {
+    /// The joint FPCA result (scores, eigenvalues, components, balance C).
+    pub(crate) result: JointFpcaResult,
+    /// Mean of the augmented SRSFs (length m+1).
+    pub(crate) mean_q: Vec<f64>,
+    /// Karcher mean of the warps on the Hilbert sphere (length m).
+    pub(crate) mean_psi: Vec<f64>,
+}
+
+/// Body of [`joint_fpca_from_alignment`] with an explicit augmentation index
+/// `aug_index` (0-based grid index of the `sign(f(t₀))·√|f(t₀)|` coordinate).
+/// The public function uses `m / 2`; fdasrvf `jointFPCA` uses the 1-based
+/// `round(m / 2)`. Inputs must already be validated (`n ≥ 2`, `m ≥ 2`,
+/// `ncomp ≥ 1`, `argvals.len() == m`, `aug_index < m`).
+pub(crate) fn joint_fpca_from_alignment_core(
+    aligned_data: &FdMatrix,
+    aligned_srsfs: Option<&FdMatrix>,
+    gammas: &FdMatrix,
+    argvals: &[f64],
+    ncomp: usize,
+    balance_c: Option<f64>,
+    aug_index: usize,
+) -> Result<JointFpcaCore, crate::FdarError> {
+    let (n, m) = aligned_data.shape();
     let horiz = horiz_fpca_from_alignment(gammas, argvals, ncomp)?;
 
     let m_aug = m + 1;
@@ -613,7 +650,7 @@ pub fn joint_fpca_from_alignment(
         Some(srsfs) => srsfs.clone(),
         None => srsf_transform(aligned_data, argvals),
     };
-    let q_aug = build_augmented_srsfs(&qn, aligned_data, n, m);
+    let q_aug = build_augmented_srsfs_at(&qn, aligned_data, n, m, aug_index);
     let (q_centered, mean_q) = center_matrix(&q_aug, n, m_aug);
 
     let shooting = &horiz.shooting_vectors;
@@ -653,13 +690,17 @@ pub fn joint_fpca_from_alignment(
 
     let (vert_component, horiz_component) = split_joint_eigenvectors(v_t, ncomp, m_aug, m);
 
-    Ok(JointFpcaResult {
-        scores,
-        eigenvalues,
-        cumulative_variance,
-        balance_c: c,
-        vert_component,
-        horiz_component,
+    Ok(JointFpcaCore {
+        result: JointFpcaResult {
+            scores,
+            eigenvalues,
+            cumulative_variance,
+            balance_c: c,
+            vert_component,
+            horiz_component,
+        },
+        mean_q,
+        mean_psi: horiz.mean_psi,
     })
 }
 
@@ -770,7 +811,17 @@ pub(crate) fn build_augmented_srsfs(
     n: usize,
     m: usize,
 ) -> FdMatrix {
-    let id = m / 2;
+    build_augmented_srsfs_at(qn, aligned_data, n, m, m / 2)
+}
+
+/// [`build_augmented_srsfs`] with an explicit 0-based augmentation index `id`.
+pub(crate) fn build_augmented_srsfs_at(
+    qn: &FdMatrix,
+    aligned_data: &FdMatrix,
+    n: usize,
+    m: usize,
+    id: usize,
+) -> FdMatrix {
     let m_aug = m + 1;
     // Collect per-row owned Vecs in parallel, then assign sequentially into the
     // column-major FdMatrix buffer (PERF-04-B, collect-then-assign pattern).

@@ -100,8 +100,9 @@ pub use crate::spm::{
 
 // Tolerance bands
 pub use crate::tolerance::{
-    ConformalAnomalyConfig, ConformalAnomalyResult, ElasticToleranceBandResult,
-    ElasticToleranceConfig, PhaseToleranceBand, ToleranceBand,
+    ConformalAnomalyConfig, ConformalAnomalyResult, ElasticPcaToleranceConfig,
+    ElasticPcaToleranceRegion, ElasticToleranceBandResult, ElasticToleranceConfig, MvTolMethod,
+    PhaseToleranceBand, ToleranceBand,
 };
 
 // Cross-validation

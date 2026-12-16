@@ -87,8 +87,8 @@ fn validate_elastic_inputs(
 /// numbers are not interchangeable with `pcaTB`'s factor. For a
 /// joint amplitude-plus-phase analysis use
 /// [`elastic_tolerance_band_with_config`] (separate amplitude and phase bands)
-/// or [`joint_fpca`](crate::elastic_fpca::joint_fpca) scores with a
-/// multivariate tolerance region of your choice.
+/// or [`elastic_pca_tolerance_region`](super::elastic_pca_tolerance_region),
+/// the `pcaTB` port (GH #98: joint FPCA scores + `mvtol.region` factor).
 ///
 /// # Arguments
 /// * `data` — Functional data matrix (n x m)

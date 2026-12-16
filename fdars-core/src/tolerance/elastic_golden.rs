@@ -21,12 +21,13 @@
 //! `elastic_tolerance_band` = `karcher_mean` → amplitude FPCA → bootstrap
 //! band over t. Only the alignment stage (and hence the band centre, the
 //! cross-sectional mean of the aligned curves) has a counterpart; the
-//! region/band outputs are different estimands and are not compared.
+//! region/band outputs are different estimands and are not compared (the
+//! pcaTB region itself is ported and validated in `elastic_pca_region_tests.rs`, GH #98).
 use super::fpca::fpca_tolerance_band;
 use super::{elastic_tolerance_band, BandType};
 use crate::matrix::FdMatrix;
 
-const R_DATA: [f64; 492] = [
+pub(super) const R_DATA: [f64; 492] = [
     0.004241, -0.083441, -0.168660, -0.248869, -0.321152, -0.381988, -0.427044, -0.451251,
     -0.449480, -0.418027, -0.356701, -0.270699, -0.171057, -0.072716, 0.009627, 0.066357, 0.096183,
     0.106131, 0.108293, 0.115054, 0.135037, 0.171303, 0.221893, 0.281771, 0.344931, 0.405883,

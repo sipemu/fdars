@@ -9,6 +9,23 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **fdasrvf `pcaTB`-compatible elastic tolerance region (GH #98, additive).** New
+  `tolerance::elastic_pca_tolerance_region(data, argvals, &ElasticPcaToleranceConfig)` and
+  `elastic_pca_tolerance_region_from_karcher` port fdasrvf 2.6.0 `pcaTB`: Karcher alignment
+  (default DP = fdasrvf 2.6.0's, `nbhd_dim = 10` + piecewise-linear cost) → joint FPCA with
+  fdasrvf's augmentation index `round(m/2)` → hyper-ellipsoid `(x − x̄)ᵀS⁻¹(x − x̄) ≤ k` on the
+  joint scores. `ElasticPcaToleranceRegion` carries `k`, the joint FPCA, score mean/covariance
+  and the state to score new curves (`project`, `project_aligned`, `contains_curves`,
+  `contains_scores`, `mahalanobis_sq`). New `tolerance::mvnorm_tolerance_factor` +
+  `MvTolMethod` port R `tolerance` 3.0.0 `mvtol.region` (Krishnamoorthy–Mondal Monte Carlo,
+  thread-count-independent seeding; closed forms AM, GM, HM, MHM, V11, HM.V11). Validated
+  against R: KM statistic on R's own draws and closed forms to ≤ 1e-9, joint FPCA scores /
+  eigenvalues / Mahalanobis distances on an fdasrvf-computed alignment to 1e-6 / 1e-7, the KM
+  factor in distribution across seeds, and a coverage simulation. Unlike
+  `elastic_tolerance_band` (amplitude-only pointwise/simultaneous band over t) this is one
+  ellipsoid over amplitude + phase scores. Existing functions are unchanged
+  (`joint_fpca_from_alignment` now delegates to a shared core, bit-identical).
+
 - **Exact PL (a,b) distance: Theorem-6(3) pruning (GH #97, non-breaking).** The
   searchlight sweep of `ab_elastic_match_pl` / `ab_elastic_match_pl_with` now only
   enumerates P-segments whose initial slope lies in the Lahiri–Robinson–Klassen (2015)
