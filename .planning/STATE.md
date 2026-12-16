@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-16T12:35:16.970Z"
+last_updated: "2026-12-16T14:04:37.217Z"
 last_activity: 2026-12-16
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 722f187a8bf36c8e57ef1157662dc36c0bc57985
+state_head: 61b1df25bc64dd0bfcd16d488026ad0296a801b6
 progress:
   total_phases: 6
   completed_phases: 6
@@ -231,6 +231,8 @@ Decisions relevant to current work (v0.47.0):
 | 261216-h4b | ALN exact PL Theorem-6(3) pruning (#97) | 2026-12-16 | 3022669a | [261216-h4b-aln-exact-pl-theorem-6-3-pruning-97](./quick/261216-h4b-aln-exact-pl-theorem-6-3-pruning-97/) |
 | 261216-hkz | ALN pcaTB-compatible elastic PCA tolerance region (#98) | 2026-12-16 | 1c55b9f2 | [261216-hkz-aln-pcatb-compatible-elastic-pca-toleran](./quick/261216-hkz-aln-pcatb-compatible-elastic-pca-toleran/) |
 | 261216-iji | partial conformal fragmented/sparse reference curves (#99) | 2026-12-16 | 722f187a | [261216-iji-partial-conformal-fragmented-sparse-refe](./quick/261216-iji-partial-conformal-fragmented-sparse-refe/) |
+| 261216-x100 | GH #100 per-curve band exceedance regions | 2026-12-16 | 61b1df25 | [261216-x100-spm-exceedance-regions-100](./quick/261216-x100-spm-exceedance-regions-100/) |
+| 261216-x101 | GH #101 SPM local residual sup/scan statistics | 2026-12-16 | 61b1df25 | [261216-x101-spm-local-residual-scan-statistic-101](./quick/261216-x101-spm-local-residual-scan-statistic-101/) |
 
 ## Deferred Items
 
