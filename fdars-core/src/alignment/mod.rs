@@ -44,6 +44,7 @@
 //!   of penalised monotone pairwise warps to random partner subsets (R fdapace `WFDA`)
 
 mod affine;
+mod amp_phase_decomposition;
 mod bayesian;
 mod bayesian_group;
 mod closed;
@@ -105,6 +106,7 @@ pub(crate) use affine::{
     align_curve_to_template, center_warps, max_warp_change, mean_template, validate_linear_inputs,
     Warp,
 };
+pub use amp_phase_decomposition::{amplitude_phase_decomposition, AmplitudePhaseDecomposition};
 pub use bayesian::{bayesian_align_pair, BayesianAlignConfig, BayesianAlignmentResult};
 pub use bayesian_group::{
     bayesian_align_group, BayesianGroupChain, BayesianGroupConfig, BayesianGroupResult,

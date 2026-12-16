@@ -23,9 +23,12 @@ pub struct AlignmentQuality {
     pub total_variance: f64,
     /// Amplitude variance: (1/n) Σ ∫(f_i^aligned - mean_aligned)² dt.
     pub amplitude_variance: f64,
-    /// Phase variance: total - amplitude (clamped ≥ 0).
+    /// Phase variance: total - amplitude (clamped ≥ 0). Equals the Kneip–Ramsay
+    /// `MSE_phase` only when `C_R = 1`; see [`alignment_quality`] and
+    /// [`amplitude_phase_decomposition`](super::amplitude_phase_decomposition).
     pub phase_variance: f64,
-    /// Phase-to-total variance ratio.
+    /// Phase-to-total variance ratio. Not scikit-fda's `R²` unless `C_R = 1`;
+    /// see [`alignment_quality`].
     pub phase_amplitude_ratio: f64,
     /// Pointwise ratio: aligned_var / orig_var per time point.
     pub pointwise_variance_ratio: Vec<f64>,
@@ -56,6 +59,34 @@ pub fn warp_smoothness(gamma: &[f64], argvals: &[f64]) -> f64 {
 }
 
 /// Compute comprehensive alignment quality metrics.
+///
+/// # Variance split vs. scikit-fda / Kneip–Ramsay (GH #87)
+///
+/// The variance fields are a plain *difference-of-variances* split, not the
+/// Kneip–Ramsay decomposition that scikit-fda's `AmplitudePhaseDecomposition`
+/// reports (verified against scikit-fda 0.10.1):
+///
+/// * `total_variance` = `(1/n) Σᵢ ∫ (fᵢ − f̄)² dt` — identical to scikit-fda's
+///   `MSE_total`;
+/// * `amplitude_variance` = `(1/n) Σᵢ ∫ (yᵢ − ȳ)² dt` on the aligned curves —
+///   equals scikit-fda's `MSE_amp / C_R`, i.e. **without** the factor
+///   `C_R = Σ‖fᵢ‖² / Σ‖yᵢ‖²` that corrects for warps changing the curves' L2
+///   energy;
+/// * `phase_variance` = `max(total − amplitude, 0)` and
+///   `phase_amplitude_ratio` = `phase / total` — equal to scikit-fda's
+///   `MSE_phase` and `R²` **only when `C_R = 1`**. On elastically registered
+///   data `C_R ≠ 1` in general and the two ratios can differ by several
+///   percentage points.
+///
+/// For the scikit-fda / Kneip–Ramsay compatible `R²`, `MSE_amp`, `MSE_phase`
+/// and `C_R` call [`amplitude_phase_decomposition`](super::amplitude_phase_decomposition)
+/// with `data` and `karcher.aligned_data`. (fdasrvf's `time_warping`
+/// `amplitude_variance`/`phase_variance` are yet another definition:
+/// trapezoidal integrals of pointwise sample variances (`n − 1`) of the aligned
+/// curves and of the warped mean `f̄∘γᵢ`.)
+///
+/// Integrals use Simpson weights ([`simpsons_weights`]); the pointwise ratio and
+/// variances use the `1/n` divisor.
 ///
 /// # Arguments
 /// * `data` — Original functional data (n × m)
