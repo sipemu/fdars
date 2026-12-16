@@ -335,6 +335,14 @@ impl SegmentRbfgs<'_> {
 ///
 /// # Returns
 /// [`ConstrainedAlignmentResult`] with warp, aligned curve, and enforced landmarks.
+///
+/// This function does not validate its input: landmark pairs that are out of
+/// order, outside the domain or snap onto an already used grid point are
+/// silently dropped, and mismatched lengths are not reported. Prefer
+/// [`try_elastic_align_pair_constrained`], which returns a contextual
+/// [`FdarError`] instead and gives the same result on valid input.
+/// `try_elastic_align_pair_constrained` is the candidate to replace this
+/// function at 1.0.
 pub fn elastic_align_pair_constrained(
     f1: &[f64],
     f2: &[f64],
@@ -570,6 +578,14 @@ fn check_constrained_cfg(
 /// * `min_prominence` — Minimum prominence for landmark detection
 /// * `expected_count` — Expected number of landmarks (0 = all detected)
 /// * `lambda` — Penalty weight
+///
+/// This function does not validate its input: if detection finds fewer than
+/// `expected_count` landmarks (or none, e.g. for `m < 3` or
+/// [`LandmarkKind::Custom`](crate::landmark::LandmarkKind::Custom)) it
+/// silently aligns with fewer or no constraints. Prefer
+/// [`try_elastic_align_pair_with_landmarks`], which reports such input as an
+/// [`FdarError`] and gives the same result on valid input. It is the candidate
+/// to replace this function at 1.0.
 pub fn elastic_align_pair_with_landmarks(
     f1: &[f64],
     f2: &[f64],
@@ -581,17 +597,336 @@ pub fn elastic_align_pair_with_landmarks(
 ) -> ConstrainedAlignmentResult {
     let lm1 = crate::landmark::detect_landmarks(f1, argvals, kind, min_prominence);
     let lm2 = crate::landmark::detect_landmarks(f2, argvals, kind, min_prominence);
+    let pairs = matched_landmark_pairs(&lm1, &lm2, expected_count);
+    elastic_align_pair_constrained(f1, f2, argvals, &pairs, lambda)
+}
 
-    // Match landmarks by order (take min count)
+/// Match detected landmarks by order: the first `expected_count` (all if 0),
+/// limited by the smaller of the two detected counts.
+fn matched_landmark_pairs(
+    lm1: &[crate::landmark::Landmark],
+    lm2: &[crate::landmark::Landmark],
+    expected_count: usize,
+) -> Vec<(f64, f64)> {
     let n_match = if expected_count > 0 {
         expected_count.min(lm1.len()).min(lm2.len())
     } else {
         lm1.len().min(lm2.len())
     };
-
-    let pairs: Vec<(f64, f64)> = (0..n_match)
+    (0..n_match)
         .map(|i| (lm1[i].position, lm2[i].position))
-        .collect();
-
-    elastic_align_pair_constrained(f1, f2, argvals, &pairs, lambda)
+        .collect()
 }
+
+// ─── Fallible variants ──────────────────────────────────────────────────────
+
+/// Check that `values` contains only finite numbers.
+fn check_all_finite(values: &[f64], parameter: &'static str) -> Result<(), FdarError> {
+    match values.iter().position(|v| !v.is_finite()) {
+        Some(j) => Err(FdarError::InvalidParameter {
+            parameter,
+            message: format!("value at index {j} is not finite ({})", values[j]),
+        }),
+        None => Ok(()),
+    }
+}
+
+/// Shared checks of the fallible pairwise functions: `f1`, `f2` and `argvals`
+/// have the same length `m >= 2`, `argvals` is finite and strictly
+/// increasing, the curves are finite and `lambda` is finite and `>= 0`.
+fn validate_pair_inputs(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    lambda: f64,
+) -> Result<(), FdarError> {
+    check_grid(argvals, f1.len(), "f1")?;
+    check_grid(argvals, f2.len(), "f2")?;
+    check_all_finite(argvals, "argvals")?;
+    check_all_finite(f1, "f1")?;
+    check_all_finite(f2, "f2")?;
+    if !lambda.is_finite() || lambda < 0.0 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "lambda",
+            message: format!("must be finite and >= 0, got {lambda}"),
+        });
+    }
+    Ok(())
+}
+
+/// Error for landmark pair `i` with the given explanation.
+fn pair_error(i: usize, (tt, st): (f64, f64), why: &str) -> FdarError {
+    FdarError::InvalidParameter {
+        parameter: "landmark_pairs",
+        message: format!("pair {i} ({tt}, {st}) {why}"),
+    }
+}
+
+/// Check that the landmark pairs are finite, lie in the domain
+/// `[argvals[0], argvals[m-1]]` and are strictly increasing in both
+/// coordinates.
+fn check_pair_values(landmark_pairs: &[(f64, f64)], argvals: &[f64]) -> Result<(), FdarError> {
+    let domain = (argvals[0], argvals[argvals.len() - 1]);
+    for (i, &p) in landmark_pairs.iter().enumerate() {
+        check_pair_value(i, p, domain)?;
+        if i > 0 {
+            check_pair_order(i, p, landmark_pairs[i - 1])?;
+        }
+    }
+    Ok(())
+}
+
+/// Pair `i` is finite and lies in the domain `[t0, t1]`.
+fn check_pair_value(i: usize, p: (f64, f64), (t0, t1): (f64, f64)) -> Result<(), FdarError> {
+    if !p.0.is_finite() || !p.1.is_finite() {
+        return Err(pair_error(i, p, "is not finite"));
+    }
+    let outside = |v: f64| v < t0 || v > t1;
+    if outside(p.0) || outside(p.1) {
+        let why = format!("lies outside the domain [{t0}, {t1}]");
+        return Err(pair_error(i, p, &why));
+    }
+    Ok(())
+}
+
+/// Pair `i` is strictly after the previous pair `q` in both coordinates.
+fn check_pair_order(i: usize, p: (f64, f64), q: (f64, f64)) -> Result<(), FdarError> {
+    if p.0 > q.0 && p.1 > q.1 {
+        return Ok(());
+    }
+    let why = format!(
+        "is not strictly after pair {} ({}, {}) in both coordinates",
+        i - 1,
+        q.0,
+        q.1
+    );
+    Err(pair_error(i, p, &why))
+}
+
+/// Check that grid snapping drops no landmark pair: every pair must snap to
+/// an interior grid point strictly after the previous one in both
+/// coordinates. Pairs that snap to the start `(0, 0)` or the end
+/// `(m-1, m-1)` are allowed (every warp satisfies them).
+fn check_pair_snapping(landmark_pairs: &[(f64, f64)], argvals: &[f64]) -> Result<(), FdarError> {
+    let last = argvals.len() - 1;
+    let mut prev = (0usize, 0usize);
+    for (i, &p) in landmark_pairs.iter().enumerate() {
+        let snapped = (snap_to_grid(p.0, argvals), snap_to_grid(p.1, argvals));
+        if snapped != (0, 0) && snapped != (last, last) {
+            check_snapped_pair(i, p, snapped, prev, argvals)?;
+            prev = snapped;
+        }
+    }
+    Ok(())
+}
+
+/// Pair `i`, snapped to the non-endpoint grid indices `(tc, tr)`, is interior
+/// in both coordinates and strictly after the previous snapped pair `prev`.
+fn check_snapped_pair(
+    i: usize,
+    p: (f64, f64),
+    (tc, tr): (usize, usize),
+    prev: (usize, usize),
+    argvals: &[f64],
+) -> Result<(), FdarError> {
+    let last = argvals.len() - 1;
+    let at = (argvals[tc], argvals[tr]);
+    if tc == 0 || tr == 0 || tc == last || tr == last {
+        let why = format!(
+            "snaps to the grid point {at:?}, which is on the domain boundary in only one \
+             coordinate (a warp maps each endpoint to itself)"
+        );
+        return Err(pair_error(i, p, &why));
+    }
+    if tc <= prev.0 || tr <= prev.1 {
+        let why = format!(
+            "snaps to the grid point {at:?}, which is not strictly after the previous \
+             landmark's grid point ({}, {}); the grid is too coarse to separate them",
+            argvals[prev.0], argvals[prev.1]
+        );
+        return Err(pair_error(i, p, &why));
+    }
+    Ok(())
+}
+
+/// Align f2 to f1 with landmark constraints, rejecting inconsistent input.
+///
+/// Fallible counterpart of [`elastic_align_pair_constrained`]: on valid input
+/// it returns exactly the same [`ConstrainedAlignmentResult`] (bit for bit);
+/// on inconsistent input it returns an error instead of silently dropping
+/// landmark pairs or misaligning. This is the candidate to replace
+/// [`elastic_align_pair_constrained`] at 1.0.
+///
+/// Landmarks are snapped to the nearest grid point. A pair that snaps to the
+/// start `(argvals[0], argvals[0])` or the end `(argvals[m-1], argvals[m-1])`
+/// is always satisfied and does not appear in `enforced_landmarks`; every
+/// other pair is enforced.
+///
+/// # Arguments
+/// * `f1` — Target curve (length m), finite
+/// * `f2` — Curve to align (length m), finite
+/// * `argvals` — Evaluation points (length m ≥ 2), finite and strictly increasing
+/// * `landmark_pairs` — `(target_t, source_t)` pairs, finite, in
+///   `[argvals[0], argvals[m-1]]` and strictly increasing in both coordinates.
+///   Empty gives the unconstrained [`elastic_align_pair`].
+/// * `lambda` — Penalty weight, finite and `>= 0`
+///
+/// # Errors
+/// * [`FdarError::InvalidDimension`] — `f1` or `f2` does not have
+///   `argvals.len()` values, or `m < 2`.
+/// * [`FdarError::InvalidParameter`] — `argvals` is not finite or not strictly
+///   increasing (`parameter = "argvals"`), `f1` / `f2` contains a non-finite
+///   value, `lambda` is negative or not finite, or a landmark pair
+///   (`parameter = "landmark_pairs"`, message names the pair) is not finite,
+///   lies outside the domain, is not strictly after the previous pair in both
+///   coordinates, snaps to a grid point on the domain boundary in only one
+///   coordinate, or snaps to the same grid row or column as the previous pair.
+///
+/// # Examples
+/// ```
+/// use fdars_core::alignment::try_elastic_align_pair_constrained;
+///
+/// let t: Vec<f64> = (0..81).map(|i| i as f64 / 80.0).collect();
+/// let f1: Vec<f64> = t.iter().map(|&s| (-(s - 0.3).powi(2) / 0.005).exp()).collect();
+/// let f2: Vec<f64> = t.iter().map(|&s| (-(s - 0.4).powi(2) / 0.005).exp()).collect();
+/// let res = try_elastic_align_pair_constrained(&f1, &f2, &t, &[(0.3, 0.4)], 0.0).unwrap();
+/// assert_eq!(res.enforced_landmarks, vec![(t[24], t[32])]);
+///
+/// // Out-of-order pairs are rejected instead of silently dropped.
+/// let bad = [(0.5, 0.6), (0.3, 0.4)];
+/// assert!(try_elastic_align_pair_constrained(&f1, &f2, &t, &bad, 0.0).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_align_pair_constrained(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    landmark_pairs: &[(f64, f64)],
+    lambda: f64,
+) -> Result<ConstrainedAlignmentResult, FdarError> {
+    validate_pair_inputs(f1, f2, argvals, lambda)?;
+    check_pair_values(landmark_pairs, argvals)?;
+    check_pair_snapping(landmark_pairs, argvals)?;
+    Ok(elastic_align_pair_constrained(
+        f1,
+        f2,
+        argvals,
+        landmark_pairs,
+        lambda,
+    ))
+}
+
+/// Check that detection found at least `expected_count` landmarks in `curve`.
+fn check_detected_count(found: usize, curve: &str, expected_count: usize) -> Result<(), FdarError> {
+    if expected_count > 0 && found < expected_count {
+        return Err(FdarError::InvalidParameter {
+            parameter: "expected_count",
+            message: format!(
+                "{expected_count} landmarks requested, but only {found} detected in {curve}"
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Align f2 to f1 with automatic landmark detection, rejecting inconsistent input.
+///
+/// Fallible counterpart of [`elastic_align_pair_with_landmarks`]: on valid
+/// input it returns exactly the same [`ConstrainedAlignmentResult`] (bit for
+/// bit); inconsistent input is an error instead of a silent alignment with
+/// fewer or no constraints. This is the candidate to replace
+/// [`elastic_align_pair_with_landmarks`] at 1.0.
+///
+/// Landmarks are detected in both curves with
+/// [`detect_landmarks`](crate::landmark::detect_landmarks) and matched by
+/// order. As in [`elastic_align_pair_with_landmarks`], a matched pair that
+/// cannot be enforced on the grid (it snaps to the grid point of the previous
+/// one, or to a domain endpoint) is skipped; `enforced_landmarks` lists the
+/// pairs that were enforced.
+///
+/// # Arguments
+/// * `f1` — Target curve (length m), finite
+/// * `f2` — Curve to align (length m), finite
+/// * `argvals` — Evaluation points (length m ≥ 3), finite and strictly increasing
+/// * `kind` — Type of landmarks to detect (not
+///   [`LandmarkKind::Custom`](crate::landmark::LandmarkKind::Custom), which
+///   detects nothing)
+/// * `min_prominence` — Minimum prominence for landmark detection (not NaN)
+/// * `expected_count` — Number of landmarks to match (0 = all detected in both
+///   curves); with `expected_count > 0` both curves must have at least that
+///   many detected landmarks
+/// * `lambda` — Penalty weight, finite and `>= 0`
+///
+/// # Errors
+/// * [`FdarError::InvalidDimension`] — `f1` or `f2` does not have
+///   `argvals.len()` values, or `m < 3` (`parameter = "argvals"`).
+/// * [`FdarError::InvalidParameter`] — `argvals` is not finite or not strictly
+///   increasing, `f1` / `f2` contains a non-finite value, `lambda` is negative
+///   or not finite, `kind` is `Custom`, `min_prominence` is NaN, or fewer than
+///   `expected_count` landmarks are detected in a curve
+///   (`parameter = "expected_count"`, message names the curve).
+///
+/// # Examples
+/// ```
+/// use fdars_core::alignment::try_elastic_align_pair_with_landmarks;
+/// use fdars_core::landmark::LandmarkKind;
+///
+/// let t: Vec<f64> = (0..101).map(|i| i as f64 / 100.0).collect();
+/// let f1: Vec<f64> = t.iter().map(|&s| (-(s - 0.4).powi(2) / 0.01).exp()).collect();
+/// let f2: Vec<f64> = t.iter().map(|&s| (-(s - 0.6).powi(2) / 0.01).exp()).collect();
+/// let res =
+///     try_elastic_align_pair_with_landmarks(&f1, &f2, &t, LandmarkKind::Peak, 0.1, 1, 0.0)
+///         .unwrap();
+/// assert_eq!(res.enforced_landmarks, vec![(0.4, 0.6)]);
+///
+/// // Asking for two peaks when each curve has one is an error.
+/// assert!(
+///     try_elastic_align_pair_with_landmarks(&f1, &f2, &t, LandmarkKind::Peak, 0.1, 2, 0.0)
+///         .is_err()
+/// );
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_align_pair_with_landmarks(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    kind: crate::landmark::LandmarkKind,
+    min_prominence: f64,
+    expected_count: usize,
+    lambda: f64,
+) -> Result<ConstrainedAlignmentResult, FdarError> {
+    validate_pair_inputs(f1, f2, argvals, lambda)?;
+    if argvals.len() < 3 {
+        return Err(FdarError::InvalidDimension {
+            parameter: "argvals",
+            expected: "at least 3 points for landmark detection".to_string(),
+            actual: argvals.len().to_string(),
+        });
+    }
+    if kind == crate::landmark::LandmarkKind::Custom {
+        return Err(FdarError::InvalidParameter {
+            parameter: "kind",
+            message: "Custom landmarks cannot be detected; use \
+                      try_elastic_align_pair_constrained with explicit pairs"
+                .to_string(),
+        });
+    }
+    if min_prominence.is_nan() {
+        return Err(FdarError::InvalidParameter {
+            parameter: "min_prominence",
+            message: "must not be NaN".to_string(),
+        });
+    }
+    let lm1 = crate::landmark::detect_landmarks(f1, argvals, kind, min_prominence);
+    let lm2 = crate::landmark::detect_landmarks(f2, argvals, kind, min_prominence);
+    check_detected_count(lm1.len(), "f1", expected_count)?;
+    check_detected_count(lm2.len(), "f2", expected_count)?;
+    let pairs = matched_landmark_pairs(&lm1, &lm2, expected_count);
+    Ok(elastic_align_pair_constrained(
+        f1, f2, argvals, &pairs, lambda,
+    ))
+}
+
+#[cfg(test)]
+#[path = "constrained_try_tests.rs"]
+mod try_tests;

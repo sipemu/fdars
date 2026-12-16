@@ -123,7 +123,8 @@ pub use clustering::{
 };
 pub use constrained::{
     elastic_align_pair_constrained, elastic_align_pair_constrained_with_config,
-    elastic_align_pair_with_landmarks, ConstrainedAlignmentResult,
+    elastic_align_pair_with_landmarks, try_elastic_align_pair_constrained,
+    try_elastic_align_pair_with_landmarks, ConstrainedAlignmentResult,
 };
 pub use continuous::{
     continuous_registration, ContinuousRegistrationConfig, ContinuousRegistrationCriterion,

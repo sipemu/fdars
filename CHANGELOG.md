@@ -88,6 +88,22 @@ Changed below).
   (`Fixed`, bit-identical results); the docs of both functions describe the two failure
   modes.
 
+- **Fallible landmark-constrained elastic alignment (GH #94, additive).**
+  `try_elastic_align_pair_constrained` and `try_elastic_align_pair_with_landmarks` (in
+  `alignment`, re-exported at the crate root) return
+  `Result<ConstrainedAlignmentResult, FdarError>` and reject inconsistent input that the
+  infallible `elastic_align_pair_constrained` / `elastic_align_pair_with_landmarks`
+  silently accept: `f1` / `f2` / `argvals` of different lengths or `m < 2` (`m < 3` for
+  detection), non-finite or non-increasing `argvals`, non-finite curves, negative or
+  non-finite `lambda`; landmark pairs that are non-finite, outside the domain, not
+  strictly increasing in both coordinates, or that grid snapping would silently drop
+  (same grid point as the previous pair, or on the domain boundary in only one
+  coordinate); `LandmarkKind::Custom` (detects nothing), NaN `min_prominence`, and fewer
+  detected landmarks than `expected_count`. Errors name the parameter and the offending
+  pair or curve. On valid input the result is bit-identical to the infallible function.
+  The infallible functions are unchanged; their docs point to the new ones, which are the
+  candidates to replace them at 1.0.
+
 - **Fallible landmark registration (GH #90, additive).** `try_landmark_register` and
   `try_detect_and_register` (in `landmark`, re-exported at the crate root) return
   `Result<LandmarkResult, FdarError>` and reject inconsistent input that the infallible
