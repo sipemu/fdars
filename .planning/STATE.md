@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-16T05:26:34.821Z"
+last_updated: "2026-12-16T07:28:46.777Z"
 last_activity: 2026-12-16
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 4b17f41a9c8ad490272caa708337ef3f348c5122
+state_head: 90d8f846a7fbb35752978fccb6fdd4f761091b9e
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-16 - Completed quick task 261216-7c1: GH #88 energy-distance, PERMDISP and stratified permutations for the elastic phase/amplitude test
+Last activity: 2026-12-16 - Completed quick task 261216-8zt: GH #89 residual-standardised sup-norm partial conformal bands + fragmented-regime limits
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -221,6 +221,7 @@ Decisions relevant to current work (v0.47.0):
 | 261216-2ca | Fallible try_landmark_register / try_detect_and_register (GH #90) | 2026-12-16 | 278750a5 | [261216-2ca-fallible-try-landmark-register-gh-90](./quick/261216-2ca-fallible-try-landmark-register-gh-90/) |
 | 261216-2hw | GH #87: verify alignment_quality vs scikit-fda (amplitude_phase_decomposition) and elastic_tolerance_band vs fdasrvf pcaTB | 2026-12-16 | ce6b2f33 | [261216-2hw-verify-alignment-quality-vs-scikit-fda-a](./quick/261216-2hw-verify-alignment-quality-vs-scikit-fda-a/) |
 | 261216-7c1 | ALN-PHTEST follow-up: energy statistic, PERMDISP, stratified permutations (#88) | 2026-12-16 | 4b17f41a | [261216-7c1-aln-phtest-follow-up-energy-statistic-pe](./quick/261216-7c1-aln-phtest-follow-up-energy-statistic-pe/) |
+| 261216-8zt | ALN partial conformal sup-norm residual-standardised bands + fragmented regime limits (#89) | 2026-12-16 | 90d8f846 | [261216-8zt-aln-partial-conformal-sup-norm-residual-](./quick/261216-8zt-aln-partial-conformal-sup-norm-residual-/) |
 
 ## Deferred Items
 
