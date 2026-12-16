@@ -9,6 +9,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Kneip–Ramsay amplitude/phase decomposition (GH #87, additive).** New
+  `alignment::amplitude_phase_decomposition(data, registered, argvals)` returns
+  `AmplitudePhaseDecomposition { r_squared, mse_amplitude, mse_phase, mse_total, c_r }`,
+  the estimand of scikit-fda's `AmplitudePhaseDecomposition` (golden-tested against
+  scikit-fda 0.10.1 to 1e-12). `alignment_quality` is unchanged: its variance split omits
+  the `C_R` factor, so its `phase_amplitude_ratio` equals scikit-fda's `R²` only when
+  `C_R = 1`; its docs now state the exact relation.
+
 - **Data-driven ITP `nbasis` (GH #86, additive).** The fixed default `nbasis = 15` of
   `itp_two_pop_regions` / `elastic_local_difference_test` (ITP path) can smear a strong,
   sharp effect into many alternating regions or miss a moderate effect in the closure.
@@ -34,6 +42,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   curve). On valid input the result is bit-identical to the infallible function. The
   infallible functions are unchanged; their docs point to the new ones, which are the
   candidates to replace them at 1.0.
+
+### Documentation
+
+- **Parity notes (GH #87).** `alignment_quality` documents how its variance fields relate to
+  scikit-fda's `MSE_amp`/`MSE_phase`/`R²`/`C_R`; `elastic_tolerance_band` documents that it is
+  not fdasrvf `pcaTB` (which returns a joint-FPCA hyper-ellipsoid tolerance factor, not a
+  band) and that only the alignment step is comparable (golden-tested against fdasrvf 2.6.0
+  `time_warping`).
 
 ## [0.48.1] - 2026-11-27
 

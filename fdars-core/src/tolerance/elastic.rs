@@ -61,6 +61,35 @@ fn validate_elastic_inputs(
 /// variability from phase variability, giving bands that reflect shape
 /// variation without contamination from timing differences.
 ///
+/// # Relation to fdasrvf `pcaTB` (GH #87)
+///
+/// This is **not** a port of fdasrvf's `pcaTB(f, time, m, B, a, p)`; the two
+/// share only the alignment step and estimate different objects
+/// (verified against fdasrvf 2.6.0 / tolerance 3.0.0):
+///
+/// | step | fdasrvf `pcaTB` | `elastic_tolerance_band` |
+/// |---|---|---|
+/// | alignment | `time_warping(f, time)` (DP, λ = 0, centred warps) | [`karcher_mean`](crate::alignment::karcher_mean)`(data, argvals, max_iter, 1e-4, 0.0)` — a port of `time_warping` |
+/// | FPCA | `jointFPCA(…, m)`: joint SRSF + phase-shooting-vector PCA | plain FPCA of the aligned curves `fᵢ∘γᵢ` (amplitude only) |
+/// | output | `mvtol.region(coef, alpha = a, P = p, B)`: a scalar factor `k` defining the hyper-ellipsoid `(c − c̄)ᵀ S⁻¹ (c − c̄) ≤ k` in the joint PC-score space, with content `p` at confidence `1 − a` (Krishnamoorthy–Mondal Monte Carlo) | a band `lower(t) ≤ f(t) ≤ upper(t)` over the domain, from a Gaussian parametric bootstrap of the amplitude PC scores |
+///
+/// Consequently only the alignment stage is numerically comparable. Golden
+/// tests pin it: when fdasrvf's aligned curves are fed in, the band `center`
+/// equals their cross-sectional mean exactly; running the full fdars pipeline
+/// on the same seeded data, the band centre agrees with `time_warping`'s
+/// aligned mean to about 2 % (relative L2; the unaligned mean is 34 % off).
+/// The residual is the DP discretisation: the classic fdars engine uses a
+/// 7-neighbourhood piecewise-constant edge cost, fdasrvf 2.6.0 a
+/// 10-neighbourhood exact piecewise-linear one, so individual warps differ
+/// at grid level.
+/// The band's `coverage` is a heuristic per-point (or sup-norm) coverage of the
+/// bootstrap model, not a `(p, 1 − a)` tolerance-region guarantee; the
+/// numbers are not interchangeable with `pcaTB`'s factor. For a
+/// joint amplitude-plus-phase analysis use
+/// [`elastic_tolerance_band_with_config`] (separate amplitude and phase bands)
+/// or [`joint_fpca`](crate::elastic_fpca::joint_fpca) scores with a
+/// multivariate tolerance region of your choice.
+///
 /// # Arguments
 /// * `data` — Functional data matrix (n x m)
 /// * `argvals` — Evaluation points (length m)

@@ -25,6 +25,8 @@ pub(crate) mod helpers;
 mod types;
 
 #[cfg(test)]
+mod elastic_golden;
+#[cfg(test)]
 mod tests;
 
 // Re-export all public items so lib.rs doesn't change
