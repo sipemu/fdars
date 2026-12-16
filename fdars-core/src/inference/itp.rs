@@ -14,7 +14,7 @@
 //!   *Biometrics*, 73(3), 835–845. <https://doi.org/10.1111/biom.12679>
 //! * CRAN `fdatest` 2.1.1 — <https://cran.r-project.org/package=fdatest>
 
-use crate::basis::projection::{fdata_to_basis, ProjectionBasisType};
+use crate::basis::projection::{basis_to_fdata, fdata_to_basis, ProjectionBasisType};
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
@@ -927,16 +927,74 @@ pub fn itp_pointwise_pvalues(
         .collect())
 }
 
+/// How [`itp_two_pop_regions`] chooses the number of B-spline basis functions.
+///
+/// No single `nbasis` is safe for every effect (GH #86):
+///
+/// * **Too coarse for the effect width → smearing.** A strong, sharp effect is
+///   not representable with few basis functions; the least-squares projection
+///   rings, the ringing coefficients are estimated precisely enough to be
+///   significant, and the result is many short regions of alternating
+///   direction covering most of the domain.
+/// * **Power dip of the closure → a moderate effect is lost.** The adjusted
+///   p-value of a component is the maximum over *all* intervals containing
+///   it, including long, mostly-null ones, so power is not monotone in
+///   `nbasis`; a given value can sit in a dip although smaller and larger
+///   values detect the effect.
+///
+/// [`ItpNbasisSelection::Auto`] picks `nbasis` from
+/// [`ItpRegionConfig::nbasis_candidates`] without looking at the group labels:
+/// the finest candidate with at least two grid points per basis function, but
+/// never coarser than the generalised-cross-validation choice for the pooled
+/// mean curve (see [`itp_select_nbasis`] for the rule and its rationale). Use
+/// [`itp_two_pop_regions_ladder`] to see how the regions change across the
+/// candidates.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum ItpNbasisSelection {
+    /// Use [`ItpRegionConfig::nbasis`] as given (default; fdatest behaviour).
+    #[default]
+    Fixed,
+    /// Choose `nbasis` from [`ItpRegionConfig::nbasis_candidates`] with
+    /// [`itp_select_nbasis`]: the finest candidate whose non-vanishing basis
+    /// functions number at most half the grid points, floored at the GCV
+    /// choice for the pooled mean. The rule never sees the group labels, so
+    /// the selected basis is invariant under the permutation relabelling and
+    /// the ITP keeps its interval-wise error control.
+    Auto,
+}
+
+/// Default `nbasis` ladder for [`ItpNbasisSelection::Auto`] and
+/// [`itp_two_pop_regions_ladder`].
+pub const ITP_DEFAULT_NBASIS_CANDIDATES: [usize; 9] = [8, 10, 12, 15, 20, 25, 30, 40, 50];
+
 /// Configuration for [`itp_two_pop_regions`].
 ///
 /// Construct with `ItpRegionConfig::default()` and assign fields.
+///
+/// **Choosing `nbasis`.** The default fixed `nbasis = 15` can both smear a
+/// strong, sharp effect into many spurious alternating regions and miss a
+/// moderate effect that a smaller or larger basis detects (see
+/// [`ItpNbasisSelection`] for the two mechanisms). Set
+/// `nbasis_selection = ItpNbasisSelection::Auto` for a data-driven
+/// choice, or inspect [`itp_two_pop_regions_ladder`] before trusting a fixed
+/// value.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct ItpRegionConfig {
     /// Requested number of B-spline basis functions (default 15; ≥ 6 after
-    /// clamping, see [`ItpResult::n_basis`]).
+    /// clamping, see [`ItpResult::n_basis`]). Ignored unless
+    /// `nbasis_selection` is [`ItpNbasisSelection::Fixed`].
     pub nbasis: usize,
+    /// How `nbasis` is chosen (default [`ItpNbasisSelection::Fixed`]).
+    pub nbasis_selection: ItpNbasisSelection,
+    /// Candidate `nbasis` values for [`ItpNbasisSelection::Auto`] and
+    /// [`itp_two_pop_regions_ladder`] (default
+    /// [`ITP_DEFAULT_NBASIS_CANDIDATES`]; values the grid cannot support are
+    /// skipped).
+    pub nbasis_candidates: Vec<usize>,
     /// Number of permutations (default 999).
     pub n_perm: usize,
     /// RNG seed (default 42).
@@ -951,6 +1009,8 @@ impl Default for ItpRegionConfig {
     fn default() -> Self {
         Self {
             nbasis: 15,
+            nbasis_selection: ItpNbasisSelection::Fixed,
+            nbasis_candidates: ITP_DEFAULT_NBASIS_CANDIDATES.to_vec(),
             n_perm: 999,
             seed: 42,
             alpha: 0.05,
@@ -975,6 +1035,9 @@ pub struct ItpRegionsResult {
     /// `mean_difference` changes (`Positive` ⇔ A above B);
     /// `min_adjusted_pvalue` is the smallest `p(t)` in the region.
     pub regions: Vec<DifferenceRegion>,
+    /// How `nbasis` was chosen (`Some` only for
+    /// [`ItpNbasisSelection::Auto`]).
+    pub nbasis_selection: Option<ItpNbasisChoice>,
 }
 
 /// Two-population B-spline ITP localised on the grid: where do the two mean
@@ -985,6 +1048,30 @@ pub struct ItpRegionsResult {
 /// the contiguous regions where the adjusted p-value is below `alpha`, each
 /// with the direction of the mean difference. The interval-wise error rate is
 /// controlled at `alpha` (Pini & Vantini 2016).
+///
+/// # Choosing `nbasis` (GH #86)
+///
+/// The regions depend on the B-spline resolution, and **no single `nbasis` is
+/// safe**. The default fixed `nbasis = 15` can fail in both directions:
+///
+/// * a strong effect narrower than the basis can represent is *smeared*: the
+///   projection rings and the result is many short regions of alternating
+///   direction covering most of the domain (e.g. 2 true regions on 50 % of the
+///   grid reported as ~18 regions on ~85 % of it, while 25 or 40 basis
+///   functions return the 2 true regions);
+/// * a moderate effect can be *lost in the closure*: the adjusted p-value of
+///   a component is the maximum over every interval containing it, including
+///   long mostly-null intervals, so power is not monotone in `nbasis` and 15
+///   can miss a bump that 8 and 40 detect.
+///
+/// Set `config.nbasis_selection` to [`ItpNbasisSelection::Auto`] to
+/// choose `nbasis` from `config.nbasis_candidates` with [`itp_select_nbasis`]
+/// (label-free, so error control is kept; the choice is reported in
+/// [`ItpRegionsResult::nbasis_selection`]), and/or
+/// inspect [`itp_two_pop_regions_ladder`] for the sensitivity of the regions.
+/// With the default [`ItpNbasisSelection::Fixed`] the result is identical to
+/// earlier releases (and to `fdatest::ITP2bspline` up to the p-value
+/// convention).
 ///
 /// # Errors
 ///
@@ -1023,18 +1110,44 @@ pub fn itp_two_pop_regions(
     argvals: &[f64],
     config: &ItpRegionConfig,
 ) -> Result<ItpRegionsResult, FdarError> {
-    if !(config.alpha > 0.0 && config.alpha < 1.0) {
+    validate_alpha(config.alpha)?;
+    match config.nbasis_selection {
+        ItpNbasisSelection::Fixed => {
+            regions_for_nbasis(data_a, data_b, argvals, config, config.nbasis, None)
+        }
+        ItpNbasisSelection::Auto => {
+            let selection = itp_select_nbasis(data_a, data_b, argvals, &config.nbasis_candidates)?;
+            let nbasis = selection.selected;
+            regions_for_nbasis(data_a, data_b, argvals, config, nbasis, Some(selection))
+        }
+    }
+}
+
+fn validate_alpha(alpha: f64) -> Result<(), FdarError> {
+    if !(alpha > 0.0 && alpha < 1.0) {
         return Err(FdarError::InvalidParameter {
             parameter: "alpha",
-            message: format!("must be in (0, 1), got {}", config.alpha),
+            message: format!("must be in (0, 1), got {alpha}"),
         });
     }
+    Ok(())
+}
+
+/// B-spline ITP + grid mapping + regions for one fixed `nbasis`.
+fn regions_for_nbasis(
+    data_a: &FdMatrix,
+    data_b: &FdMatrix,
+    argvals: &[f64],
+    config: &ItpRegionConfig,
+    nbasis: usize,
+    nbasis_selection: Option<ItpNbasisChoice>,
+) -> Result<ItpRegionsResult, FdarError> {
     let itp = itp_two_pop(
         data_a,
         data_b,
         argvals,
         ProjectionBasisType::Bspline,
-        config.nbasis,
+        nbasis,
         config.n_perm,
         config.seed,
     )?;
@@ -1047,7 +1160,266 @@ pub fn itp_two_pop_regions(
         pointwise_adjusted_pvalues: pointwise,
         mean_difference,
         regions,
+        nbasis_selection,
     })
+}
+
+/// Label-free choice of the ITP B-spline `nbasis` ([`itp_select_nbasis`]).
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct ItpNbasisChoice {
+    /// Requested `nbasis` values that were evaluated (ascending, deduplicated;
+    /// unsupported values dropped).
+    pub candidates: Vec<usize>,
+    /// Number of basis functions actually built per candidate
+    /// ([`ItpResult::n_basis`]).
+    pub n_basis: Vec<usize>,
+    /// Effective degrees of freedom per candidate: the number of basis
+    /// functions that do not vanish on the grid.
+    pub effective_df: Vec<usize>,
+    /// GCV score of the pooled-mean fit per candidate, `m·RSS / (m − df)²`.
+    pub gcv: Vec<f64>,
+    /// The candidate with the smallest GCV score (ties → smaller `nbasis`):
+    /// the coarsest resolution that represents the mean structure.
+    pub gcv_selected: usize,
+    /// The finest candidate with `2·df ≤ m` (at least two grid points per
+    /// non-vanishing basis function); `None` if no candidate satisfies it.
+    pub finest_supported: Option<usize>,
+    /// The chosen `nbasis`: `max(gcv_selected, finest_supported)`.
+    pub selected: usize,
+}
+
+/// `(requested, actual n_basis, effective df)` for each candidate the grid
+/// supports: at least 6 basis functions (needed by [`itp_pointwise_pvalues`])
+/// and fewer non-vanishing functions than grid points. Ascending, deduplicated.
+fn supported_candidates(argvals: &[f64], candidates: &[usize]) -> Vec<(usize, usize, usize)> {
+    let m = argvals.len();
+    let mut sorted: Vec<usize> = candidates.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted
+        .into_iter()
+        .filter(|&c| c >= 6)
+        .filter_map(|c| {
+            // Same basis as `fdata_to_basis(.., Bspline)`.
+            let basis =
+                crate::basis::bspline::bspline_basis(argvals, c.saturating_sub(4).max(2), 4);
+            let p = basis.len() / m;
+            let df = (0..p)
+                .filter(|&k| basis[k * m..(k + 1) * m].iter().any(|&v| v != 0.0))
+                .count();
+            (p >= 6 && df < m).then_some((c, p, df))
+        })
+        .collect()
+}
+
+/// GCV score `m·RSS/(m − df)²` of the least-squares B-spline fit of `curve`
+/// for every supported candidate.
+fn pooled_mean_gcv(
+    curve: &[f64],
+    argvals: &[f64],
+    supported: &[(usize, usize, usize)],
+) -> Result<Vec<f64>, FdarError> {
+    let m = argvals.len();
+    let row = FdMatrix::from_column_major(curve.to_vec(), 1, m)?;
+    supported
+        .iter()
+        .map(|&(c, _, df)| {
+            let proj = fdata_to_basis(&row, argvals, c, ProjectionBasisType::Bspline).ok_or_else(
+                || FdarError::ComputationFailed {
+                    operation: "itp_select_nbasis",
+                    detail: format!("basis projection failed (nbasis={c}, m={m})"),
+                },
+            )?;
+            let fit = basis_to_fdata(&proj.coefficients, argvals, c, ProjectionBasisType::Bspline);
+            let rss: f64 = (0..m).map(|j| (curve[j] - fit[(0, j)]).powi(2)).sum();
+            let resid_df = (m - df) as f64;
+            Ok(m as f64 * rss / (resid_df * resid_df))
+        })
+        .collect()
+}
+
+/// Label-free choice of the B-spline `nbasis` for the two-population ITP
+/// (GH #86; used by [`ItpNbasisSelection::Auto`]).
+///
+/// Among the candidates the grid supports (≥ 6 basis functions and fewer
+/// non-vanishing basis functions than grid points; others are skipped):
+///
+/// 1. **Resolution floor (GCV).** The pooled mean
+///    `μ̂(t) = (Σ_A xᵢ(t) + Σ_B xᵢ(t)) / (n_A + n_B)` is projected on the
+///    basis [`itp_two_pop`] uses and scored by
+///    `GCV(c) = m · RSS(c) / (m − df(c))²`, `df(c)` = number of basis
+///    functions not vanishing on the grid (the rank of the projection). The
+///    minimiser `gcv_selected` is the coarsest basis that represents the mean
+///    structure; coarser bases cannot represent sharp features, and their
+///    least-squares projection rings — the *smearing* failure, in which the
+///    ITP flags many short regions of alternating direction.
+/// 2. **Finest supported basis.** `finest_supported` is the largest candidate
+///    with `2·df ≤ m` (at least two grid points per basis function).
+///
+/// The choice is `selected = max(gcv_selected, finest_supported)`. Rationale:
+/// once the basis resolves the effect, a real effect spans more components
+/// in a finer basis, each with a permutation p-value at or near its floor,
+/// so the long intervals of the interval-wise closure (whose maximum is the
+/// adjusted p-value) stay significant; in a coarse-but-adequate basis an
+/// effect covers only a few of the components of those intervals, which is
+/// the *power dip* in which a fixed `nbasis` can lose a moderate effect. The
+/// cap at half the grid keeps each coefficient supported by several grid
+/// points. In a seeded study (15–20 replicates per setting; Gaussian bumps of
+/// width 0.05–0.25, the two GH #86 scenarios, m = 50 and 101, 30 curves per
+/// group) this rule detected the effect at least as often as the fixed
+/// `nbasis = 15`, the GCV choice alone, or a Bonferroni union over the
+/// ladder, without spurious regions, except for very narrow bumps (width ≲
+/// two grid spacings per basis function), which no non-smearing basis on
+/// the default ladder detects reliably.
+///
+/// Because the pooled mean (and the grid) are invariant under any relabelling
+/// of the curves, the choice does not depend on the group labels: the
+/// permutation null of the subsequent ITP is unchanged and its interval-wise
+/// error control is preserved.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] as [`itp_two_pop`] (shapes, `n < 2` per
+///   group).
+/// * [`FdarError::InvalidParameter`] if no candidate is supported by the grid
+///   or the data are not finite.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::inference::itp_select_nbasis;
+/// use fdars_core::FdMatrix;
+///
+/// let m = 101;
+/// let t: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+/// let n = 10;
+/// let (mut a, mut b) = (FdMatrix::zeros(n, m), FdMatrix::zeros(n, m));
+/// for i in 0..n {
+///     for j in 0..m {
+///         let noise = |s: usize| 0.02 * (((i * 31 + j * 17 + s) % 13) as f64 / 6.0 - 1.0);
+///         // A sharp feature needs a fine basis.
+///         let spike = (-((t[j] - 0.5) / 0.03).powi(2)).exp();
+///         a[(i, j)] = spike + noise(0);
+///         b[(i, j)] = spike + noise(5);
+///     }
+/// }
+/// let choice = itp_select_nbasis(&a, &b, &t, &[8, 15, 25, 40, 60]).unwrap();
+/// assert_eq!(choice.candidates, vec![8, 15, 25, 40, 60]);
+/// assert!(choice.gcv_selected >= 25);
+/// assert_eq!(choice.finest_supported, Some(40)); // 2·df ≤ 101
+/// assert_eq!(choice.selected, choice.gcv_selected.max(40));
+/// ```
+#[must_use = "the choice carries the selected nbasis"]
+pub fn itp_select_nbasis(
+    data_a: &FdMatrix,
+    data_b: &FdMatrix,
+    argvals: &[f64],
+    candidates: &[usize],
+) -> Result<ItpNbasisChoice, FdarError> {
+    let (n_a, n_b, m) = validate_two_samples_itp(data_a, data_b, argvals)?;
+    let n = (n_a + n_b) as f64;
+    let pooled_mean: Vec<f64> = (0..m)
+        .map(|j| (data_a.column(j).iter().sum::<f64>() + data_b.column(j).iter().sum::<f64>()) / n)
+        .collect();
+    if pooled_mean.iter().any(|v| !v.is_finite()) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "data",
+            message: "must contain only finite values".to_string(),
+        });
+    }
+    let supported = supported_candidates(argvals, candidates);
+    if supported.is_empty() {
+        return Err(FdarError::InvalidParameter {
+            parameter: "nbasis_candidates",
+            message: format!(
+                "no candidate is supported by a grid of {m} points (need >= 6 basis functions \
+                 and fewer non-vanishing basis functions than grid points), got {candidates:?}"
+            ),
+        });
+    }
+    let gcv = pooled_mean_gcv(&pooled_mean, argvals, &supported)?;
+    let best = (0..gcv.len()).fold(0, |b, k| if gcv[k] < gcv[b] { k } else { b });
+    let gcv_selected = supported[best].0;
+    let finest_supported = supported.iter().rev().find(|s| 2 * s.2 <= m).map(|s| s.0);
+    Ok(ItpNbasisChoice {
+        candidates: supported.iter().map(|s| s.0).collect(),
+        n_basis: supported.iter().map(|s| s.1).collect(),
+        effective_df: supported.iter().map(|s| s.2).collect(),
+        gcv,
+        gcv_selected,
+        finest_supported,
+        selected: finest_supported.map_or(gcv_selected, |f| f.max(gcv_selected)),
+    })
+}
+
+/// Sensitivity of [`itp_two_pop_regions`] to `nbasis`: the regions for every
+/// supported value of `config.nbasis_candidates` (GH #86).
+///
+/// Runs the fixed-`nbasis` path of [`itp_two_pop_regions`] (same `n_perm`,
+/// `seed`, `alpha`, `mapping`) once per candidate the grid supports (see
+/// [`itp_select_nbasis`] for the support rule), in ascending `nbasis`
+/// order; `config.nbasis` and `config.nbasis_selection` are ignored. Use it
+/// to check whether the regions are stable before trusting one `nbasis`. Two
+/// warning signs: a candidate that returns many short regions of alternating
+/// direction covering most of the domain (the basis is too coarse for the
+/// effect — smearing), and a candidate that loses a region its neighbours on
+/// both sides detect (a power dip of the closure). Each result is a valid
+/// level-`alpha` ITP on its own; taking the union over the ladder is not
+/// (apply e.g. a Bonferroni `alpha / K` if you do).
+///
+/// # Errors
+///
+/// As [`itp_two_pop_regions`] and [`itp_select_nbasis`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::inference::{itp_two_pop_regions_ladder, ItpRegionConfig};
+/// use fdars_core::FdMatrix;
+///
+/// let m = 50;
+/// let t: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+/// let n = 12;
+/// let (mut a, mut b) = (FdMatrix::zeros(n, m), FdMatrix::zeros(n, m));
+/// for i in 0..n {
+///     for j in 0..m {
+///         let noise = |s: usize| 0.3 * (((i * 31 + j * 17 + s) % 13) as f64 / 6.0 - 1.0);
+///         a[(i, j)] = noise(0);
+///         b[(i, j)] = (-((t[j] - 0.7) / 0.1).powi(2)).exp() + noise(5);
+///     }
+/// }
+/// let mut cfg = ItpRegionConfig::default();
+/// cfg.n_perm = 199;
+/// cfg.nbasis_candidates = vec![8, 15, 25];
+/// let ladder = itp_two_pop_regions_ladder(&a, &b, &t, &cfg).unwrap();
+/// assert_eq!(ladder.len(), 3);
+/// assert!(ladder.iter().all(|r| r.nbasis_selection.is_none()));
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn itp_two_pop_regions_ladder(
+    data_a: &FdMatrix,
+    data_b: &FdMatrix,
+    argvals: &[f64],
+    config: &ItpRegionConfig,
+) -> Result<Vec<ItpRegionsResult>, FdarError> {
+    validate_alpha(config.alpha)?;
+    let (_, _, m) = validate_two_samples_itp(data_a, data_b, argvals)?;
+    let supported = supported_candidates(argvals, &config.nbasis_candidates);
+    if supported.is_empty() {
+        return Err(FdarError::InvalidParameter {
+            parameter: "nbasis_candidates",
+            message: format!(
+                "no candidate is supported by a grid of {m} points, got {:?}",
+                config.nbasis_candidates
+            ),
+        });
+    }
+    supported
+        .iter()
+        .map(|&(c, _, _)| regions_for_nbasis(data_a, data_b, argvals, config, c, None))
+        .collect()
 }
 
 /// `colMeans(a) − colMeans(b)` (same column count assumed, validated upstream).
@@ -2195,5 +2567,272 @@ mod tests {
         for k in 1..p - 1 {
             assert!(r.adjusted_pvalues[k] >= r.raw_pvalues[k] - 1e-12);
         }
+    }
+
+    // ─── GH #86: data-driven nbasis ─────────────────────────────────────────
+
+    fn normal_noise(rng: &mut StdRng, sd: f64) -> f64 {
+        use rand_distr::{Distribution, Normal};
+        Normal::new(0.0, sd).unwrap().sample(rng)
+    }
+
+    /// GH #86 scenario 1: two groups of `n` around sin(2πt), noise sd 0.15,
+    /// m = 101; A is higher on (0.25, 0.5) and lower on (0.65, 0.9).
+    fn issue86_two_regions(seed: u64) -> (FdMatrix, FdMatrix, Vec<f64>) {
+        let (n, m) = (30, 101);
+        let t = uniform_grid(m);
+        let bump = |x: f64, a: f64, b: f64| {
+            if x > a && x < b {
+                (std::f64::consts::PI * (x - a) / (b - a)).sin()
+            } else {
+                0.0
+            }
+        };
+        let mut rng = StdRng::seed_from_u64(seed);
+        let (mut a, mut b) = (FdMatrix::zeros(n, m), FdMatrix::zeros(n, m));
+        for i in 0..n {
+            for j in 0..m {
+                let base = (2.0 * std::f64::consts::PI * t[j]).sin();
+                let effect = 0.5 * bump(t[j], 0.25, 0.5) - 0.4 * bump(t[j], 0.65, 0.9);
+                a[(i, j)] = base + effect + normal_noise(&mut rng, 0.15);
+            }
+        }
+        for i in 0..n {
+            for j in 0..m {
+                let base = (2.0 * std::f64::consts::PI * t[j]).sin();
+                b[(i, j)] = base + normal_noise(&mut rng, 0.15);
+            }
+        }
+        (a, b, t)
+    }
+
+    /// GH #86 scenario 2: bump 0.5·exp(−((t − 0.7)/0.1)²) in A, m = 50,
+    /// noise sd 0.1, 30 curves per group.
+    fn issue86_moderate_bump(seed: u64) -> (FdMatrix, FdMatrix, Vec<f64>) {
+        let (n, m) = (30, 50);
+        let t = uniform_grid(m);
+        let mut rng = StdRng::seed_from_u64(seed);
+        let (mut a, mut b) = (FdMatrix::zeros(n, m), FdMatrix::zeros(n, m));
+        for i in 0..n {
+            for j in 0..m {
+                a[(i, j)] =
+                    normal_noise(&mut rng, 0.1) + 0.5 * (-((t[j] - 0.7) / 0.1).powi(2)).exp();
+            }
+        }
+        for i in 0..n {
+            for j in 0..m {
+                b[(i, j)] = normal_noise(&mut rng, 0.1);
+            }
+        }
+        (a, b, t)
+    }
+
+    /// Scenario 1 of GH #86: the fixed default `nbasis = 15` smears the two
+    /// effects into many alternating regions; `Auto` (label-free choice,
+    /// here 50 on m = 101) recovers exactly the two true regions with their
+    /// directions.
+    #[test]
+    fn issue86_auto_recovers_two_regions() {
+        let (a, b, t) = issue86_two_regions(3);
+        let fixed = itp_two_pop_regions(&a, &b, &t, &ItpRegionConfig::default()).unwrap();
+        assert!(fixed.regions.len() > 10, "{:?}", fixed.regions.len());
+        assert!(fixed.nbasis_selection.is_none());
+
+        let cfg = ItpRegionConfig {
+            nbasis_selection: ItpNbasisSelection::Auto,
+            ..ItpRegionConfig::default()
+        };
+        let res = itp_two_pop_regions(&a, &b, &t, &cfg).unwrap();
+        let choice = res.nbasis_selection.as_ref().unwrap();
+        assert_eq!(choice.finest_supported, Some(50));
+        assert!(choice.gcv_selected >= 20, "{choice:?}");
+        assert_eq!(choice.selected, 50);
+        assert_eq!(res.itp.n_basis, 50);
+        assert_eq!(res.regions.len(), 2, "{:?}", res.regions);
+        let (up, down) = (&res.regions[0], &res.regions[1]);
+        assert_eq!(
+            up.direction,
+            crate::regions::SignificanceDirection::Positive
+        );
+        assert_eq!(
+            down.direction,
+            crate::regions::SignificanceDirection::Negative
+        );
+        // True supports (0.25, 0.5) and (0.65, 0.9).
+        assert!(up.t_start >= 0.25 && up.t_end <= 0.5, "{up:?}");
+        assert!(down.t_start >= 0.65 && down.t_end <= 0.9, "{down:?}");
+        assert!(up.t_start <= 0.375 && up.t_end >= 0.375, "{up:?}");
+        assert!(down.t_start <= 0.775 && down.t_end >= 0.775, "{down:?}");
+    }
+
+    /// Scenario 2 of GH #86: a moderate bump at t = 0.7 on m = 50 is lost in
+    /// the closure at the fixed `nbasis = 15` (smallest adjusted p > 0.05) and
+    /// detected at the 5 % level, in the right place and direction, by `Auto`.
+    #[test]
+    fn issue86_auto_detects_moderate_bump() {
+        let (a, b, t) = issue86_moderate_bump(1);
+        let fixed = itp_two_pop_regions(&a, &b, &t, &ItpRegionConfig::default()).unwrap();
+        let fixed_min = fixed
+            .itp
+            .adjusted_pvalues
+            .iter()
+            .copied()
+            .fold(1.0, f64::min);
+        assert!(
+            fixed_min > 0.05,
+            "fixed nbasis=15 min adjusted p {fixed_min}"
+        );
+        assert!(fixed.regions.is_empty());
+
+        let cfg = ItpRegionConfig {
+            nbasis_selection: ItpNbasisSelection::Auto,
+            ..ItpRegionConfig::default()
+        };
+        let res = itp_two_pop_regions(&a, &b, &t, &cfg).unwrap();
+        let choice = res.nbasis_selection.as_ref().unwrap();
+        // 2·df ≤ 50 ⇒ 25 (df 23); 30 has df 28.
+        assert_eq!(choice.finest_supported, Some(25));
+        assert_eq!(choice.selected, 25);
+        assert!(!res.regions.is_empty());
+        assert!(res
+            .regions
+            .iter()
+            .any(|r| r.t_start <= 0.7 && r.t_end >= 0.7));
+        for r in &res.regions {
+            assert_eq!(r.direction, crate::regions::SignificanceDirection::Positive);
+            assert!(r.t_start >= 0.5 && r.t_end <= 0.9, "{r:?}");
+            assert!(r.min_adjusted_pvalue.unwrap() < 0.05);
+        }
+    }
+
+    /// The choice depends only on the pooled data: moving curves between the
+    /// groups (any relabelling) leaves it unchanged.
+    #[test]
+    fn issue86_selection_is_label_free() {
+        let (a, b, t) = issue86_moderate_bump(5);
+        let c1 = itp_select_nbasis(&a, &b, &t, &ITP_DEFAULT_NBASIS_CANDIDATES).unwrap();
+        // Swap rows 0..10 of A with rows 0..10 of B.
+        let (mut a2, mut b2) = (a.clone(), b.clone());
+        for i in 0..10 {
+            for j in 0..t.len() {
+                a2[(i, j)] = b[(i, j)];
+                b2[(i, j)] = a[(i, j)];
+            }
+        }
+        let c2 = itp_select_nbasis(&a2, &b2, &t, &ITP_DEFAULT_NBASIS_CANDIDATES).unwrap();
+        assert_eq!(c1.selected, c2.selected);
+        assert_eq!(c1.gcv_selected, c2.gcv_selected);
+        for (x, y) in c1.gcv.iter().zip(&c2.gcv) {
+            assert!((x - y).abs() <= 1e-12 * x.abs().max(1e-300), "{x} vs {y}");
+        }
+    }
+
+    /// GCV against an independent least-squares fit (nalgebra SVD on the
+    /// non-vanishing basis columns), and the exact-fit limit: a cubic lies in
+    /// every cubic B-spline space, so its GCV is ~0 for every candidate.
+    #[test]
+    fn issue86_gcv_matches_independent_least_squares() {
+        let m = 41;
+        let t = uniform_grid(m);
+        let curve: Vec<f64> = t
+            .iter()
+            .enumerate()
+            .map(|(j, &x)| (6.0 * x).sin() + 0.1 * ((j * 7919 % 13) as f64 / 13.0 - 0.5))
+            .collect();
+        let mk = |f: &dyn Fn(usize) -> f64| {
+            let mut d = FdMatrix::zeros(2, m);
+            for j in 0..m {
+                d[(0, j)] = f(j) + 0.3;
+                d[(1, j)] = f(j) - 0.3;
+            }
+            d
+        };
+        let a = mk(&|j| curve[j]);
+        let b = mk(&|j| curve[j]);
+        let cands = [8, 12, 15];
+        let choice = itp_select_nbasis(&a, &b, &t, &cands).unwrap();
+        assert_eq!(choice.candidates, vec![8, 12, 15]);
+        for (k, &c) in cands.iter().enumerate() {
+            let basis = crate::basis::bspline::bspline_basis(&t, c - 4, 4);
+            let p = basis.len() / m;
+            let cols: Vec<usize> = (0..p)
+                .filter(|&q| basis[q * m..(q + 1) * m].iter().any(|&v| v != 0.0))
+                .collect();
+            assert_eq!(cols.len(), choice.effective_df[k]);
+            let x = nalgebra::DMatrix::from_fn(m, cols.len(), |j, q| basis[j + cols[q] * m]);
+            let y = nalgebra::DVector::from_column_slice(&curve);
+            let coef = x.clone().svd(true, true).solve(&y, 1e-12).unwrap();
+            let rss = (&y - &x * coef).norm_squared();
+            let df = cols.len() as f64;
+            let expected = m as f64 * rss / ((m as f64 - df) * (m as f64 - df));
+            let got = choice.gcv[k];
+            assert!(
+                (got - expected).abs() <= 1e-8 * expected,
+                "c={c}: {got} vs {expected}"
+            );
+        }
+        // Exact fit: a cubic polynomial.
+        let cubic = |j: usize| {
+            let x = t[j];
+            1.0 - 2.0 * x + 3.0 * x * x - x * x * x
+        };
+        let (ac, bc) = (mk(&cubic), mk(&cubic));
+        let exact = itp_select_nbasis(&ac, &bc, &t, &cands).unwrap();
+        assert!(exact.gcv.iter().all(|&g| g < 1e-12), "{:?}", exact.gcv);
+        // No supported candidate → error.
+        assert!(itp_select_nbasis(&a, &b, &t, &[2, 3, 5]).is_err());
+        assert!(itp_select_nbasis(&a, &b, &t, &[]).is_err());
+    }
+
+    /// The default (`Fixed`) path is the pre-#86 pipeline, bit for bit, and
+    /// each ladder entry equals the fixed-`nbasis` call.
+    #[test]
+    fn issue86_fixed_default_bit_identical_and_ladder_consistent() {
+        let (a, b, t) = issue86_moderate_bump(2);
+        let mut cfg = ItpRegionConfig {
+            n_perm: 199,
+            ..ItpRegionConfig::default()
+        };
+        assert_eq!(cfg.nbasis_selection, ItpNbasisSelection::Fixed);
+        let res = itp_two_pop_regions(&a, &b, &t, &cfg).unwrap();
+        let itp = itp_two_pop(&a, &b, &t, ProjectionBasisType::Bspline, 15, 199, 42).unwrap();
+        let pw = itp_pointwise_pvalues(&itp, &t, ItpDomainMapping::Dominant).unwrap();
+        let md = column_mean_difference(&a, &b);
+        let sig: Vec<bool> = pw.iter().map(|&p| p < 0.05).collect();
+        let regions = difference_regions(&t, &md, &sig, Some(&pw)).unwrap();
+        assert_eq!(res.itp, itp);
+        assert_eq!(res.pointwise_adjusted_pvalues, pw);
+        assert_eq!(res.mean_difference, md);
+        assert_eq!(res.regions, regions);
+        assert!(res.nbasis_selection.is_none());
+
+        cfg.nbasis_candidates = vec![25, 8, 15, 8, 4];
+        let ladder = itp_two_pop_regions_ladder(&a, &b, &t, &cfg).unwrap();
+        let ns: Vec<usize> = ladder.iter().map(|r| r.itp.n_basis).collect();
+        assert_eq!(ns, vec![8, 15, 25]);
+        for (r, c) in ladder.iter().zip([8, 15, 25]) {
+            let mut fixed = cfg.clone();
+            fixed.nbasis = c;
+            assert_eq!(r, &itp_two_pop_regions(&a, &b, &t, &fixed).unwrap());
+        }
+        let mut bad = cfg.clone();
+        bad.nbasis_candidates = vec![3];
+        assert!(itp_two_pop_regions_ladder(&a, &b, &t, &bad).is_err());
+        bad.nbasis_selection = ItpNbasisSelection::Auto;
+        assert!(itp_two_pop_regions(&a, &b, &t, &bad).is_err());
+    }
+
+    /// Null data: `Auto` flags nothing.
+    #[test]
+    fn issue86_auto_null_no_regions() {
+        let (_, b, t) = issue86_moderate_bump(9);
+        let (_, b2, _) = issue86_moderate_bump(10);
+        let cfg = ItpRegionConfig {
+            nbasis_selection: ItpNbasisSelection::Auto,
+            n_perm: 499,
+            ..ItpRegionConfig::default()
+        };
+        let res = itp_two_pop_regions(&b, &b2, &t, &cfg).unwrap();
+        assert!(res.regions.is_empty(), "{:?}", res.regions);
     }
 }

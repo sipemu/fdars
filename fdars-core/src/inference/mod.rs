@@ -39,8 +39,10 @@ pub use anova::oneway_anova_vstat;
 pub use flm::{flm_f_test, flm_gof_test};
 pub use hotelling::two_sample_mean_test;
 pub use itp::{
-    itp_flm, itp_one_pop, itp_pointwise_pvalues, itp_two_pop, itp_two_pop_regions,
-    ItpDomainMapping, ItpRegionConfig, ItpRegionsResult, ItpResult,
+    itp_flm, itp_one_pop, itp_pointwise_pvalues, itp_select_nbasis, itp_two_pop,
+    itp_two_pop_regions, itp_two_pop_regions_ladder, ItpDomainMapping, ItpNbasisChoice,
+    ItpNbasisSelection, ItpRegionConfig, ItpRegionsResult, ItpResult,
+    ITP_DEFAULT_NBASIS_CANDIDATES,
 };
 pub use permanova::{permanova, PermanovaResult};
 pub use permutation::{f_perm_test, t_perm_test, DEFAULT_N_PERM};

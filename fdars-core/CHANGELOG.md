@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Data-driven ITP `nbasis` (GH #86, additive).** The fixed default `nbasis = 15` of
+  `itp_two_pop_regions` / `elastic_local_difference_test` (ITP path) can smear a strong,
+  sharp effect into many alternating regions or miss a moderate effect in the closure.
+  New opt-in `ItpNbasisSelection::Auto` (fields `nbasis_selection` + `nbasis_candidates`
+  on `ItpRegionConfig` and `LocalDifferenceConfig`) picks, without looking at the labels,
+  the finest candidate with at least two grid points per basis function, floored at the GCV
+  choice for the pooled mean (`itp_select_nbasis`, `ItpNbasisChoice`; reported in
+  `ItpRegionsResult::nbasis_selection` / `LocalDifferenceTest::nbasis_selection`). Being
+  label-free, the choice keeps the ITP's interval-wise error control.
+  `itp_two_pop_regions_ladder` returns the regions for every candidate (sensitivity
+  diagnostic); `ITP_DEFAULT_NBASIS_CANDIDATES` is the default ladder. Defaults unchanged
+  (`Fixed`, bit-identical results); the docs of both functions describe the two failure
+  modes.
+
 ## [0.48.1] - 2026-11-27
 
 **Bug-fix release.** Fixes GH #77–#85 and the `itp_two_pop` permutation scheme, and adds

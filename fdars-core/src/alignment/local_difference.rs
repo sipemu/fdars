@@ -46,7 +46,8 @@ use super::karcher::karcher_mean_with_config;
 use super::{KarcherMeanResult, WarpOptimConfig};
 use crate::error::FdarError;
 use crate::inference::{
-    itp_two_pop_regions, scb_two_sample_band, ItpDomainMapping, ItpRegionConfig, ItpResult,
+    itp_two_pop_regions, scb_two_sample_band, ItpDomainMapping, ItpNbasisChoice,
+    ItpNbasisSelection, ItpRegionConfig, ItpResult,
 };
 use crate::matrix::FdMatrix;
 use crate::regions::{difference_regions, DifferenceRegion, SignificanceDirection};
@@ -97,6 +98,15 @@ pub enum Timing {
 /// Configuration for [`elastic_local_difference_test`].
 ///
 /// Construct with `LocalDifferenceConfig::default()` and assign fields.
+///
+/// **ITP `nbasis`.** No single fixed `nbasis` is safe: the default 15 can
+/// smear a strong, sharp effect into many short regions of alternating
+/// direction, or lose a moderate effect in the interval-wise closure that a
+/// smaller or larger basis detects (GH #86; see
+/// [`crate::inference::ItpNbasisSelection`]). Set
+/// `nbasis_selection = ItpNbasisSelection::Auto` for a label-free,
+/// data-driven choice per test (amplitude and phase separately), or use
+/// [`LocalTestMethod::Scb`], which has no basis parameter.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct LocalDifferenceConfig {
@@ -104,8 +114,17 @@ pub struct LocalDifferenceConfig {
     pub method: LocalTestMethod,
     /// Significance level (default 0.05).
     pub alpha: f64,
-    /// ITP: requested number of B-spline basis functions (default 15).
+    /// ITP: requested number of B-spline basis functions (default 15; used
+    /// only with [`ItpNbasisSelection::Fixed`]).
     pub nbasis: usize,
+    /// ITP: how `nbasis` is chosen (default [`ItpNbasisSelection::Fixed`]).
+    /// [`ItpNbasisSelection::Auto`] selects it label-free, separately for the
+    /// amplitude and the phase test ([`crate::inference::itp_select_nbasis`]).
+    pub nbasis_selection: ItpNbasisSelection,
+    /// ITP: candidate `nbasis` values for
+    /// [`ItpNbasisSelection::Auto`] (default
+    /// [`crate::inference::ITP_DEFAULT_NBASIS_CANDIDATES`]).
+    pub nbasis_candidates: Vec<usize>,
     /// ITP: number of permutations (default 999).
     pub n_perm: usize,
     /// ITP: RNG seed (default 42). The phase test uses `seed + 1`.
@@ -135,6 +154,8 @@ impl Default for LocalDifferenceConfig {
             method: LocalTestMethod::Itp,
             alpha: 0.05,
             nbasis: 15,
+            nbasis_selection: ItpNbasisSelection::Fixed,
+            nbasis_candidates: crate::inference::ITP_DEFAULT_NBASIS_CANDIDATES.to_vec(),
             n_perm: 999,
             seed: 42,
             mapping: ItpDomainMapping::Dominant,
@@ -164,6 +185,9 @@ pub struct LocalDifferenceTest {
     pub pointwise_adjusted_pvalues: Option<Vec<f64>>,
     /// ITP: the per-component result.
     pub itp: Option<ItpResult>,
+    /// ITP with [`ItpNbasisSelection::Auto`]: the GCV selection of
+    /// `nbasis` for this test.
+    pub nbasis_selection: Option<ItpNbasisChoice>,
     /// SCB: lower band limit for the mean difference.
     pub lower: Option<Vec<f64>>,
     /// SCB: upper band limit for the mean difference.
@@ -220,6 +244,17 @@ pub struct LocalDifferenceResult {
 /// confidence band for the mean difference
 /// ([`crate::inference::scb_two_sample_band`]). Either way the result is a list
 /// of grid regions `[t_start, t_end]` with the direction of the difference.
+///
+/// **ITP resolution (GH #86).** The ITP result depends on the B-spline
+/// `nbasis`, and the default fixed value 15 can fail in both directions: too
+/// coarse for a sharp effect, it smears it into many short regions of
+/// alternating direction; and because the closure's power is not monotone in
+/// `nbasis`, it can miss a moderate effect that 8 or 40 basis functions
+/// detect. Set [`LocalDifferenceConfig::nbasis_selection`] to
+/// [`ItpNbasisSelection::Auto`] for a label-free data-driven choice
+/// (reported in [`LocalDifferenceTest::nbasis_selection`]), check
+/// [`crate::inference::itp_two_pop_regions_ladder`] on the aligned curves /
+/// [`LocalDifferenceResult::phase_data`], or use [`LocalTestMethod::Scb`].
 ///
 /// # Direction conventions
 ///
@@ -467,6 +502,8 @@ fn local_test(
         LocalTestMethod::Itp => {
             let cfg = ItpRegionConfig {
                 nbasis: config.nbasis,
+                nbasis_selection: config.nbasis_selection,
+                nbasis_candidates: config.nbasis_candidates.clone(),
                 n_perm: config.n_perm,
                 seed: config.seed.wrapping_add(seed_offset),
                 alpha: config.alpha,
@@ -478,6 +515,7 @@ fn local_test(
                 effect: res.mean_difference,
                 pointwise_adjusted_pvalues: Some(res.pointwise_adjusted_pvalues),
                 itp: Some(res.itp),
+                nbasis_selection: res.nbasis_selection,
                 lower: None,
                 upper: None,
             })
@@ -508,6 +546,7 @@ fn local_test(
                 effect: band.estimate,
                 pointwise_adjusted_pvalues: None,
                 itp: None,
+                nbasis_selection: None,
                 lower: Some(band.lower),
                 upper: Some(band.upper),
             })

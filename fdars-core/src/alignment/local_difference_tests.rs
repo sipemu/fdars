@@ -252,3 +252,45 @@ fn null_study_long() {
         );
     }
 }
+
+/// GH #86: the GCV nbasis option is passed through to both ITP tests, each
+/// reports its own label-free selection, and the amplitude bump is still
+/// localised; the default (Fixed) path reports no selection.
+#[test]
+fn gcv_nbasis_selection_passes_through() {
+    let m = 60;
+    let (data, labels) = simulate(761, 20, m, 0.6, 0.0);
+    let t = grid(m);
+    let cfg = LocalDifferenceConfig {
+        nbasis_selection: ItpNbasisSelection::Auto,
+        ..quick_cfg()
+    };
+    let res = elastic_local_difference_test(&data, &t, &labels, &cfg).unwrap();
+    for test in [&res.amplitude, &res.phase] {
+        let sel = test.nbasis_selection.as_ref().expect("selection reported");
+        assert!(sel.candidates.contains(&sel.selected));
+        assert!(sel.gcv.iter().all(|g| g.is_finite() && *g >= 0.0));
+    }
+    // The selection depends only on the pooled data, never on the labels.
+    let amp_sel = res.amplitude.nbasis_selection.as_ref().unwrap();
+    let direct = crate::inference::itp_select_nbasis(
+        &select_rows(&res.alignment.aligned_data, &(0..20).collect::<Vec<_>>()),
+        &select_rows(&res.alignment.aligned_data, &(20..40).collect::<Vec<_>>()),
+        &t,
+        &cfg.nbasis_candidates,
+    )
+    .unwrap();
+    assert_eq!(&direct, amp_sel);
+    assert!(
+        covers(&res.amplitude.regions, 0.68),
+        "{:?}",
+        res.amplitude.regions
+    );
+    assert!(res
+        .amplitude
+        .regions
+        .iter()
+        .all(|r| r.direction == SignificanceDirection::Negative));
+    let fixed = elastic_local_difference_test(&data, &t, &labels, &quick_cfg()).unwrap();
+    assert!(fixed.amplitude.nbasis_selection.is_none());
+}
