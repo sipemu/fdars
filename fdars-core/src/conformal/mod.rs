@@ -16,7 +16,8 @@
 //! - [`partial_conformal_fit`] / [`partial_conformal_predict`] — Wang, Kurtek & Zhang (2026)
 //!   (pointwise or simultaneous bands, held-out bandwidth tuning via
 //!   [`partial_conformal_select_bandwidth`], fragmented / sparse observation via
-//!   [`partial_conformal_predict_observed`])
+//!   [`partial_conformal_predict_observed`], opt-in fragmented / sparse reference curves via
+//!   [`PartialReferenceMissing::ObservedSupport`])
 //!
 //! **Classification** (prediction sets):
 //! - [`conformal_classif`] — LDA / QDA / kNN classifiers
@@ -435,5 +436,6 @@ pub use partial::{
     partial_conformal_predict_observed, partial_conformal_select_bandwidth, PartialAmplitudeBand,
     PartialBandScale, PartialBandwidthSelection, PartialConformalConfig, PartialConformalModel,
     PartialConformalPrediction, PartialObservation, PartialPredictorDistance,
+    PartialReferenceMissing,
 };
 pub use regression::{conformal_fregre_lm, conformal_fregre_np};

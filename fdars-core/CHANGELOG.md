@@ -9,6 +9,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Partial conformal prediction with fragmented / sparse reference curves (GH #99,
+  additive, opt-in).** `PartialConformalConfig::reference_missing =
+  PartialReferenceMissing::ObservedSupport` accepts `NaN`-coded unobserved values in the
+  training / calibration curves of `partial_conformal_fit*` (default `Reject` keeps the
+  #89 error; complete data give bit-identical results). Template and registrations use
+  linearly completed curves; amplitude responses are kept only on each calibration curve's
+  observed response support; only calibration curves observed on the new curve's pattern
+  are used (`PartialConformalPrediction::n_calibration_used`); pointwise intervals use the
+  curves with a response at `t`, simultaneous bands a bound valid for any response support
+  of the new curve. Finite-sample coverage under missing-completely-at-random masks.
+  `min_reference_observed` (default 0.5) gives a clear error for curves with too little
+  observed support.
 - **fdasrvf `pcaTB`-compatible elastic tolerance region (GH #98, additive).** New
   `tolerance::elastic_pca_tolerance_region(data, argvals, &ElasticPcaToleranceConfig)` and
   `elastic_pca_tolerance_region_from_karcher` port fdasrvf 2.6.0 `pcaTB`: Karcher alignment

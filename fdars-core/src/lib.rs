@@ -537,7 +537,7 @@ pub use conformal::{
     ConformalClassificationResult, ConformalConfig, ConformalMethod, ConformalRegressionResult,
     PartialAmplitudeBand, PartialBandScale, PartialBandwidthSelection, PartialConformalConfig,
     PartialConformalModel, PartialConformalPrediction, PartialObservation,
-    PartialPredictorDistance,
+    PartialPredictorDistance, PartialReferenceMissing,
 };
 
 // Re-export GMM clustering types

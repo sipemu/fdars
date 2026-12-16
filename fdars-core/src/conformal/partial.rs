@@ -110,14 +110,54 @@
 //! * **Bands are for the complete registered curve** `Y_{n+1} = f_{n+1} ∘ γ_{n+1}*` on
 //!   the whole grid, for every regime; pointwise bands cover each `t` with probability
 //!   `≥ 1 − α`, simultaneous bands cover all `t` jointly.
-//! * **Training and calibration curves must be completely observed on the common
-//!   grid.** Their responses (aligned complete curves and warps) and their predictors
-//!   under the new curve's pattern are only defined then. Non-finite (`NaN`-coded
-//!   missing) values in `data`, `calibration` or `template` are rejected with
-//!   [`FdarError::InvalidParameter`]; reference samples that are themselves fragmented
-//!   or sparse (the paper's fragmented-*training* setting with partially reconstructed
-//!   responses) are not supported. Pre-smooth / reconstruct them onto the grid first,
-//!   accepting that the guarantee then refers to the reconstructed curves.
+//! * **Training and calibration curves** must by default be completely observed on the
+//!   common grid; non-finite values in `data`, `calibration` or `template` are rejected
+//!   with [`FdarError::InvalidParameter`]. Fragmented or sparse reference curves are
+//!   supported opt-in, see below.
+//!
+//! # Fragmented / sparse reference curves (GH #99)
+//! With [`PartialConformalConfig::reference_missing`] =
+//! [`PartialReferenceMissing::ObservedSupport`], `NaN` in `data` / `calibration` marks
+//! an unobserved grid value (the template must still be complete). Each reference curve
+//! must observe at least `max(3, ⌈min_reference_observed · m⌉)` grid points.
+//! * **Template and registration on the observed support.** Every reference curve with
+//!   missing values is completed by linear interpolation between its observed values
+//!   (constant beyond its first / last observation). The template is the Karcher mean of
+//!   the completed training curves, and each calibration curve is registered through its
+//!   completed version, giving `γ_i*` (the phase response, complete).
+//! * **Amplitude responses on the observed support.** The aligned value
+//!   `(f_i ∘ γ_i*)(t)` is kept only where its interpolation uses observed values (the
+//!   *response support* `D_i`); elsewhere `calibration_aligned` is `NaN`.
+//! * **Predictors.** Only calibration curves observed on the new curve's whole
+//!   observation pattern `O` enter a prediction (`n_calibration_used`), so their
+//!   predictors are the exact restrictions `f_i|_O` (as for the new curve).
+//! * **Scores on the observed support.** Every Nadaraya–Watson fit at `t` uses only the
+//!   points with a response at `t`. Pointwise: the full-conformal interval at `t` uses
+//!   the `n_t` compatible calibration curves with `t ∈ D_i` and
+//!   `k_t = ⌈(1 − α)(n_t + 1)⌉` (infinite if `k_t > n_t`, centre `NaN` if `n_t = 0`).
+//!   Simultaneous: `S_i = sup_{t ∈ D_i} |Y_i(t) − Ŷ_{−i}(t)| / σ(t)`; whether the new
+//!   point has a response at `t` is unknown, so the band radius is the `k`-th smallest
+//!   `R_i = max(A_i^out, A_i^in / (1 − max_t b_i(t)))`, which bounds every calibration
+//!   score whether or not the new point enters the fit at `t`; the band `ĉ ± R σ` then
+//!   contains the full-conformal set.
+//! * **Validity (assumption: missing completely at random).** The missingness masks of
+//!   the reference curves and of the new curve are independent of the curve values and
+//!   of each other, i.i.d. across curves, and the new curve's observation pattern `O` is
+//!   independent of everything. Conditioning on the mask-only event "`f_i` is observed on
+//!   `O`" keeps the compatible calibration curves i.i.d. with the new curve. The
+//!   guaranteed target is the new curve's response computed exactly like a reference
+//!   curve's, from a mask `M_{n+1}` of the same mechanism (conditioned on covering `O`):
+//!   `P(Y_{n+1}(t) ∈ I_t | t ∈ D_{n+1}) ≥ 1 − α` (pointwise),
+//!   `P(Y_{n+1}(t) ∈ band ∀ t ∈ D_{n+1}) ≥ 1 − α` (simultaneous) and
+//!   `P(γ_{n+1} ∈ I_γ) ≥ 1 − α` (phase), in finite samples. With complete reference
+//!   curves this is the complete-data target; with fragmented ones the registration of a
+//!   completed fragment only approximates that of the complete curve, and the bands
+//!   refer to the former. Informative missingness (e.g. dropout after a large value)
+//!   voids the guarantee.
+//! * Bandwidth tuning, the training-based scales and the residual scales use the
+//!   completed training / tuning curves (functions of folds disjoint from the
+//!   calibration set, so validity is unaffected).
+//! * Complete data give results bit-identical to the default.
 
 use crate::alignment::{
     elastic_align_pair, elastic_distance, elastic_partial_match, karcher_mean, srsf_transform,
@@ -191,6 +231,61 @@ pub enum PartialBandScale {
     /// tuning split (a separate split of the calibration curves, see
     /// [`PartialConformalConfig::tuning_fraction`]); needs at least 3 tuning curves.
     TuningResidualSd,
+}
+
+/// Handling of missing (`NaN`-coded) values in the training / calibration curves.
+///
+/// See the module docs ("Fragmented / sparse reference curves") for the validity
+/// argument of [`PartialReferenceMissing::ObservedSupport`].
+///
+/// # Example
+/// ```
+/// use fdars_core::conformal::{
+///     partial_conformal_fit, partial_conformal_predict, PartialConformalConfig,
+///     PartialReferenceMissing,
+/// };
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let m = 21;
+/// let t: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+/// let n = 30;
+/// let mut data = FdMatrix::zeros(n, m);
+/// for i in 0..n {
+///     let a = 0.8 + 0.4 * (i as f64 / n as f64);
+///     for j in 0..m {
+///         data[(i, j)] = a * (-(t[j] - 0.5).powi(2) / 0.02).exp();
+///     }
+///     // Every third reference curve is unobserved on a block of the domain.
+///     if i % 3 == 0 {
+///         for j in 13..17 {
+///             data[(i, j)] = f64::NAN;
+///         }
+///     }
+/// }
+/// let mut cfg = PartialConformalConfig::default();
+/// cfg.alpha = 0.25;
+/// assert!(partial_conformal_fit(&data, &t, &cfg).is_err()); // default: rejected
+/// cfg.reference_missing = PartialReferenceMissing::ObservedSupport;
+/// let model = partial_conformal_fit(&data, &t, &cfg).unwrap();
+/// let observed: Vec<f64> = (0..8).map(|j| (-(t[j] - 0.5f64).powi(2) / 0.02).exp()).collect();
+/// let pred = partial_conformal_predict(&model, &observed, &cfg).unwrap();
+/// assert_eq!(pred.n_calibration_used, model.calibration_data.nrows());
+/// assert_eq!(pred.amplitude_lower.len(), m);
+/// ```
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum PartialReferenceMissing {
+    /// Every training / calibration value must be finite (the GH #89 behaviour);
+    /// `NaN` gives [`FdarError::InvalidParameter`].
+    #[default]
+    Reject,
+    /// `NaN` marks an unobserved grid value (fragmented or sparse reference curves).
+    /// Templates and registrations use the linearly completed curves; amplitude scores
+    /// only use each calibration curve's observed response support, and only the
+    /// calibration curves observed on the new curve's pattern enter a prediction.
+    /// Infinite values are still rejected. Complete data give results identical to
+    /// [`PartialReferenceMissing::Reject`].
+    ObservedSupport,
 }
 
 /// How a new curve is observed (for [`partial_conformal_predict_observed`]).
@@ -275,6 +370,13 @@ pub struct PartialConformalConfig {
     /// Candidate bandwidths for tuning (default empty = the 5, 10, 20, 30, 50, 70 and
     /// 100 % quantiles of the pairwise predictor distances among the tuning curves).
     pub bandwidth_candidates: Vec<f64>,
+    /// Missing values in the training / calibration curves (default
+    /// [`PartialReferenceMissing::Reject`]).
+    pub reference_missing: PartialReferenceMissing,
+    /// With [`PartialReferenceMissing::ObservedSupport`]: minimum fraction of grid
+    /// points that every training / calibration curve must observe (default 0.5; at
+    /// least 3 points are always required). Must lie in `(0, 1]`.
+    pub min_reference_observed: f64,
 }
 
 impl Default for PartialConformalConfig {
@@ -293,6 +395,8 @@ impl Default for PartialConformalConfig {
             band_scale: PartialBandScale::Constant,
             tuning_fraction: None,
             bandwidth_candidates: Vec::new(),
+            reference_missing: PartialReferenceMissing::Reject,
+            min_reference_observed: 0.5,
         }
     }
 }
@@ -310,24 +414,29 @@ pub struct PartialConformalModel {
     pub training_indices: Vec<usize>,
     /// Row indices (into the input data) of the calibration curves.
     pub calibration_indices: Vec<usize>,
-    /// Raw calibration curves (n_2 × m).
+    /// Raw calibration curves (n_2 × m; `NaN` = unobserved with
+    /// [`PartialReferenceMissing::ObservedSupport`]).
     pub calibration_data: FdMatrix,
     /// Warps `γ_i*` registering each calibration curve to the template (n_2 × m).
     pub calibration_gammas: FdMatrix,
-    /// Aligned calibration curves `f_i ∘ γ_i*` (n_2 × m).
+    /// Aligned calibration curves `f_i ∘ γ_i*` (n_2 × m). For fragmented calibration
+    /// curves the entries outside the response support (grid points whose aligned
+    /// value would need an unobserved value) are `NaN`.
     pub calibration_aligned: FdMatrix,
     /// Row indices (into the input data) of the held-out bandwidth-tuning curves
     /// (empty unless `tuning_fraction` was set).
     pub tuning_indices: Vec<usize>,
-    /// Raw tuning curves (`n_T × m`, `0 × m` without tuning).
+    /// Raw tuning curves (`n_T × m`, `0 × m` without tuning); linearly completed when
+    /// the reference curves had missing values.
     pub tuning_data: FdMatrix,
-    /// Tuning curves aligned to the template (`n_T × m`).
+    /// Tuning curves aligned to the template (`n_T × m`, complete).
     pub tuning_aligned: FdMatrix,
     /// Pointwise standard deviation of the aligned training curves (`Some` only for
     /// [`partial_conformal_fit`]); used by [`PartialBandScale::TrainingSd`].
     pub training_sd: Option<Vec<f64>>,
     /// Raw training curves (`n_1 × m`; `0 × m` when the template was supplied); used by
-    /// [`PartialBandScale::TrainingResidualSd`].
+    /// [`PartialBandScale::TrainingResidualSd`]. Linearly completed when the reference
+    /// curves had missing values.
     pub training_data: FdMatrix,
     /// Training curves aligned to the template by the Karcher-mean fit (`n_1 × m`).
     pub training_aligned: FdMatrix,
@@ -345,8 +454,12 @@ pub struct PartialConformalPrediction {
     pub alpha: f64,
     /// Bandwidth used by the neighbourhood smoother.
     pub bandwidth: f64,
-    /// Normalised NW weights of the new curve over the calibration curves (length n_2).
+    /// Normalised NW weights of the new curve over the calibration curves (length n_2;
+    /// zero for calibration curves not observed on the new curve's pattern).
     pub weights: Vec<f64>,
+    /// Number of calibration curves used (`n_2`, or the number observed on the new
+    /// curve's pattern for fragmented calibration curves).
+    pub n_calibration_used: usize,
     /// Elastic partial match of the observed prefix within the template.
     pub registration: PartialMatchResult,
     /// Full registration to the template; `Some` only when the curve is fully observed
@@ -471,7 +584,7 @@ pub fn partial_conformal_fit(
     config: &PartialConformalConfig,
 ) -> Result<PartialConformalModel, FdarError> {
     validate_config(config)?;
-    validate_grid(data, argvals)?;
+    validate_grid(data, argvals, config)?;
     if data.nrows() < 4 {
         return Err(FdarError::InvalidDimension {
             parameter: "data",
@@ -484,6 +597,9 @@ pub fn partial_conformal_fit(
             parameter: "cal_fraction",
             message: format!("must be in (0, 1), got {}", config.cal_fraction),
         });
+    }
+    if first_non_finite(data).is_some() {
+        return fragmented::fit_fragmented(data, argvals, config);
     }
     let (train_idx, cal_idx) = conformal_split(data.nrows(), config.cal_fraction, config.seed);
     let train = select_rows(data, &train_idx);
@@ -581,7 +697,7 @@ pub fn partial_conformal_fit_with_template(
     config: &PartialConformalConfig,
 ) -> Result<PartialConformalModel, FdarError> {
     validate_config(config)?;
-    validate_grid(calibration, argvals)?;
+    validate_grid(calibration, argvals, config)?;
     if calibration.nrows() < 2 {
         return Err(FdarError::InvalidDimension {
             parameter: "calibration",
@@ -601,6 +717,9 @@ pub fn partial_conformal_fit_with_template(
             parameter: "template",
             message: "must be finite on the whole grid".to_string(),
         });
+    }
+    if first_non_finite(calibration).is_some() {
+        return fragmented::fit_with_template_fragmented(calibration, argvals, template, config);
     }
     let n = calibration.nrows();
     let mut model = register_calibration(
@@ -806,9 +925,11 @@ fn predict_impl(
     config: &PartialConformalConfig,
 ) -> Result<PartialConformalPrediction, FdarError> {
     validate_config(config)?;
-    let m = model.argvals.len();
     let n2 = model.calibration_data.nrows();
     validate_pattern(obs, Some(values), &model.argvals, config.distance)?;
+    if first_non_finite(&model.calibration_data).is_some() {
+        return fragmented::predict_fragmented(model, obs, values, config);
+    }
     let k = rank_threshold(n2, config.alpha)?;
     let sigma = band_sigma(model, config, obs)?;
 
@@ -819,6 +940,44 @@ fn predict_impl(
 
     let amp = amplitude_sets(&model.calibration_aligned, &nw, k, config.band, &sigma);
     let state = phase_state(model, &nw, k);
+    let core = PredictionCore {
+        bandwidth: h,
+        bandwidth_selection,
+        weights: nw.test.clone(),
+        n_used: n2,
+        amp,
+        state,
+    };
+    finish_prediction(model, obs, values, config, core)
+}
+
+/// Everything a prediction needs beyond the registration of the observed values.
+struct PredictionCore {
+    bandwidth: f64,
+    bandwidth_selection: Option<PartialBandwidthSelection>,
+    weights: Vec<f64>,
+    n_used: usize,
+    amp: AmpSets,
+    state: PhaseState,
+}
+
+/// Phase trial family, registration of the observed values and result assembly.
+fn finish_prediction(
+    model: &PartialConformalModel,
+    obs: &PartialObservation,
+    values: &[f64],
+    config: &PartialConformalConfig,
+    core: PredictionCore,
+) -> Result<PartialConformalPrediction, FdarError> {
+    let m = model.argvals.len();
+    let PredictionCore {
+        bandwidth: h,
+        bandwidth_selection,
+        weights,
+        n_used,
+        amp,
+        state,
+    } = core;
     let (accepted, radius) = phase_trials(&state, config.n_phase_radii);
     let (registration, full_registration, fragment_registrations) =
         register_observation(model, obs, values, config.lambda)?;
@@ -836,7 +995,8 @@ fn predict_impl(
         observed_end: observation_end(obs, &model.argvals),
         alpha: config.alpha,
         bandwidth: h,
-        weights: nw.test.clone(),
+        weights,
+        n_calibration_used: n_used,
         registration,
         full_registration,
         fragment_registrations,
@@ -910,6 +1070,13 @@ fn validate_config(config: &PartialConformalConfig) -> Result<(), FdarError> {
         return Err(FdarError::InvalidParameter {
             parameter: "lambda",
             message: format!("must be finite and >= 0, got {}", config.lambda),
+        });
+    }
+    let f = config.min_reference_observed;
+    if !(f > 0.0 && f <= 1.0) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "min_reference_observed",
+            message: format!("must be in (0, 1], got {f}"),
         });
     }
     validate_tuning(config)
@@ -1130,7 +1297,11 @@ fn residual_sd_scale(
     Ok(floored_scale(&rms))
 }
 
-fn validate_grid(data: &FdMatrix, argvals: &[f64]) -> Result<(), FdarError> {
+fn validate_grid(
+    data: &FdMatrix,
+    argvals: &[f64],
+    config: &PartialConformalConfig,
+) -> Result<(), FdarError> {
     let m = argvals.len();
     if m < 3 || data.ncols() != m {
         return Err(FdarError::InvalidDimension {
@@ -1145,14 +1316,18 @@ fn validate_grid(data: &FdMatrix, argvals: &[f64]) -> Result<(), FdarError> {
             message: "must be strictly increasing".to_string(),
         });
     }
+    if config.reference_missing == PartialReferenceMissing::ObservedSupport {
+        return fragmented::validate_reference_support(data, config);
+    }
     if let Some((i, j)) = first_non_finite(data) {
         return Err(FdarError::InvalidParameter {
             parameter: "data",
             message: format!(
                 "non-finite value at curve {i}, grid point {j}: training / calibration curves \
                  must be completely observed on the common grid (fragmented or sparse \
-                 reference curves are not supported; only the new curve may be partially \
-                 observed, see PartialObservation)"
+                 reference curves are not supported by default; only the new curve may be \
+                 partially observed, see PartialObservation; set reference_missing = \
+                 PartialReferenceMissing::ObservedSupport for NaN-coded missing values)"
             ),
         });
     }
@@ -1866,6 +2041,9 @@ fn register_observation(
     }
 }
 
+#[path = "partial_fragmented.rs"]
+mod fragmented;
+
 #[cfg(test)]
 #[path = "partial_tests.rs"]
 mod tests;
@@ -1873,3 +2051,7 @@ mod tests;
 #[cfg(test)]
 #[path = "partial_sup_tests.rs"]
 mod sup_tests;
+
+#[cfg(test)]
+#[path = "partial_frag_tests.rs"]
+mod frag_tests;
