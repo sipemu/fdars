@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-17T00:23:02.982Z"
-last_activity: 2026-12-16
+last_updated: "2026-12-17T01:35:45.706Z"
+last_activity: 2026-12-17
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 8124a536fae6c3b50e8b03eb4c1aaaab33a49539
+state_head: 9044f4645f72b7e0938c4eb342e64873055b3834
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-17 - Completed quick task 261216-x4x: GH #103 default elastic DP ~4x faster, bit-identical (lane-parallel piecewise-linear fill incl. R^d / curve-shape / constrained)
+Last activity: 2026-12-17 - Completed quick task 261217-1yk: GH #104 elastic re-measured after v0.49.0 + #103 (about 2x vs scikit-fda / fdasrvf 2.5.0, DP-mismatch caveat documented), README/PERFORMANCE corrected
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -235,6 +235,7 @@ Decisions relevant to current work (v0.47.0):
 | 261216-x101 | GH #101 SPM local residual sup/scan statistics | 2026-12-16 | 61b1df25 | [261216-x101-spm-local-residual-scan-statistic-101](./quick/261216-x101-spm-local-residual-scan-statistic-101/) |
 | 261216-iwy | ALN switch default elastic DP to fdasrvf 2.6.0 setting (#102) | 2026-12-16 | 35c19397 | [261216-iwy-aln-switch-default-elastic-dp-to-fdasrvf](./quick/261216-iwy-aln-switch-default-elastic-dp-to-fdasrvf/) |
 | 261216-x4x | ALN-DPPERF #103 bit-identical ~4x speedup of default elastic DP (lane-parallel PL fill) | 2026-12-17 | 8124a536 | [261216-x4x-aln-dpperf-103-bit-identical-speedup-of-](./quick/261216-x4x-aln-dpperf-103-bit-identical-speedup-of-/) |
+| 261217-1yk | Re-measure elastic alignment after v0.49.0 and correct README/PERFORMANCE claims (#104) | 2026-12-17 | 9044f464 | [261217-1yk-re-measure-elastic-alignment-after-v0-49](./quick/261217-1yk-re-measure-elastic-alignment-after-v0-49/) |
 
 ## Deferred Items
 
