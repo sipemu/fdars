@@ -9,8 +9,10 @@ use crate::alignment::periodic_refine::periodic_spline_shift;
 use crate::alignment::rbfgs::{rbfgs_warp_multi, RbfgsParams};
 use crate::alignment::{
     coprime_nbhd, dp_edge_weight_core, dp_edge_weight_linear_core, dp_grid_solve_moves,
-    dp_l2psi_penalty, dp_lambda_penalty, dp_path_to_gamma, dp_prune_is_exact, refine_srsf_linear,
-    DpEdgeCost, DpMoves, WarpLambdaScale, WarpObjectivePenalty, WarpOptimConfig, WarpOptimMethod,
+    dp_l2psi_penalty, dp_lambda_penalty,
+    dp_linear::{dp_path_linear_channels, EdgeSlopes, LinearGrid},
+    dp_linear_fast, dp_path_to_gamma, dp_prune_is_exact, refine_srsf_linear, DpEdgeCost, DpMoves,
+    WarpLambdaScale, WarpObjectivePenalty, WarpOptimConfig, WarpOptimMethod,
 };
 use crate::error::FdarError;
 use crate::helpers::linear_interp;
@@ -762,11 +764,35 @@ pub(super) fn dp_warp_opts(
         nbhd: &nbhd,
         prune: opt.dp_prune && h > 0.0 && dp_prune_is_exact(t, lambda),
     };
+    let l2psi = opt.penalty == WarpObjectivePenalty::L2Psi;
+    let penalty = |sc, tc, sr, tr| {
+        if l2psi {
+            dp_l2psi_penalty(t, sc, tc, sr, tr, lambda)
+        } else {
+            dp_lambda_penalty(t, sc, tc, sr, tr, lambda)
+        }
+    };
+    if opt.dp_cost == DpEdgeCost::PiecewiseLinear && dp_linear_fast() {
+        // Lane-parallel fill (GH #103), bit-identical to the closure below.
+        let (c1, c2): (Vec<&[f64]>, Vec<&[f64]>) = (
+            r1.iter().map(Vec::as_slice).collect(),
+            r2.iter().map(Vec::as_slice).collect(),
+        );
+        let lg = LinearGrid {
+            argvals: t,
+            nrows: m,
+            ncols: m,
+            row_off: 0,
+            col_off: 0,
+            slopes: EdgeSlopes::Table(h),
+        };
+        let path = dp_path_linear_channels(&c1, &c2, lg, None, moves, s, true, penalty);
+        return dp_path_to_gamma(&path, t);
+    }
     let weight = match opt.dp_cost {
         DpEdgeCost::PiecewiseLinear => dp_edge_weight_linear_core,
         _ => dp_edge_weight_core,
     };
-    let l2psi = opt.penalty == WarpObjectivePenalty::L2Psi;
     let path = dp_grid_solve_moves(m, m, None, moves, |sr, sc, tr, tc| {
         let (dr, dc) = (tr - sr, tc - sc);
         let rs = rslope[dr][dc];
@@ -774,12 +800,7 @@ pub(super) fn dp_warp_opts(
         let data: f64 = (0..d)
             .map(|k| weight(&r1[k], &r2[k], sc * s, tc * s, sr * s, tr * s, rs, span))
             .sum();
-        let pen = if l2psi {
-            dp_l2psi_penalty(t, sc, tc, sr, tr, lambda)
-        } else {
-            dp_lambda_penalty(t, sc, tc, sr, tr, lambda)
-        };
-        data + pen
+        data + penalty(sc, tc, sr, tr)
     });
     dp_path_to_gamma(&path, t)
 }

@@ -22,8 +22,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   m = 100: 19.8 → 5.0 ms, m = 200: 80.9 → 20.4 ms; `karcher_mean` n = 20, m = 50:
   203 → 81 ms (criterion, same session). Applies to every path through the 1-D DP
   engine (pair / distances / Karcher / closed / RBFGS seed / regression internals,
-  any `dp_scl`, banded, non-uniform grids); the legacy piecewise-constant engine is
-  unchanged.
+  any `dp_scl`, banded, non-uniform grids) and to the piecewise-linear R^d
+  (`elastic_align_pair_nd`, Karcher R^d), curve-shape and landmark-constrained DPs
+  (channel sums and sub-grids reproduced exactly; R^d pair m = 100/200 ≈ 4.3×/5.3×,
+  constrained ≈ 3.5×). The legacy piecewise-constant engine is unchanged.
 
 ## [0.49.0] - 2026-12-16
 

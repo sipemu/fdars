@@ -6,8 +6,10 @@ use super::rbfgs::{rbfgs_warp_multi, RbfgsParams};
 use super::srsf::{reparameterize_curve, srsf_transform};
 use super::{
     coprime_nbhd, dp_edge_rslope_span, dp_edge_weight_core, dp_edge_weight_linear_core,
-    dp_grid_solve_moves, dp_l2psi_penalty, dp_lambda_penalty, dp_prune_is_exact,
-    refine_srsf_linear, DpEdgeCost, DpMoves, WarpObjectivePenalty,
+    dp_grid_solve_moves, dp_l2psi_penalty, dp_lambda_penalty,
+    dp_linear::{dp_path_linear_channels, EdgeSlopes, LinearGrid},
+    dp_linear_fast, dp_prune_is_exact, refine_srsf_linear, DpEdgeCost, DpMoves,
+    WarpObjectivePenalty,
 };
 use crate::error::FdarError;
 use crate::helpers::{l2_distance, linear_interp, simpsons_weights};
@@ -138,21 +140,39 @@ fn dp_segment_opts(
         nbhd: &nbhd,
         prune: cfg.dp_prune && dp_prune_is_exact(argvals, lambda),
     };
-    let weight = match cfg.dp_cost {
-        DpEdgeCost::PiecewiseLinear => dp_edge_weight_linear_core,
-        _ => dp_edge_weight_core,
-    };
     let l2psi = lambda > 0.0 && cfg.penalty != WarpObjectivePenalty::L2Gam;
-    let path = dp_grid_solve_moves(nr, nc, None, moves, |lsr, lsc, ltr, ltc| {
+    // Penalty of the local edge (lsc, ltc, lsr, ltr) at global indices.
+    let penalty = |lsc, ltc, lsr, ltr| {
         let (gsr, gsc, gtr, gtc) = (sr + lsr, sc + lsc, sr + ltr, sc + ltc);
-        let (rs, span) = dp_edge_rslope_span(argvals, gsc, gtc, gsr, gtr);
-        let pen = if l2psi {
+        if l2psi {
             dp_l2psi_penalty(argvals, gsc, gtc, gsr, gtr, lambda)
         } else {
             dp_lambda_penalty(argvals, gsc, gtc, gsr, gtr, lambda)
+        }
+    };
+    let path = if cfg.dp_cost == DpEdgeCost::PiecewiseLinear && dp_linear_fast() {
+        // Lane-parallel fill (GH #103), bit-identical to the closure below.
+        let grid = LinearGrid {
+            argvals,
+            nrows: nr,
+            ncols: nc,
+            row_off: sr,
+            col_off: sc,
+            slopes: EdgeSlopes::General,
         };
-        weight(q1e, q2e, gsc * s, gtc * s, gsr * s, gtr * s, rs, span) + pen
-    });
+        dp_path_linear_channels(&[q1e], &[q2e], grid, None, moves, s, false, penalty)
+    } else {
+        let weight = match cfg.dp_cost {
+            DpEdgeCost::PiecewiseLinear => dp_edge_weight_linear_core,
+            _ => dp_edge_weight_core,
+        };
+        dp_grid_solve_moves(nr, nc, None, moves, |lsr, lsc, ltr, ltc| {
+            let (gsr, gsc, gtr, gtc) = (sr + lsr, sc + lsc, sr + ltr, sc + ltc);
+            let (rs, span) = dp_edge_rslope_span(argvals, gsc, gtc, gsr, gtr);
+            weight(q1e, q2e, gsc * s, gtc * s, gsr * s, gtr * s, rs, span)
+                + penalty(lsc, ltc, lsr, ltr)
+        })
+    };
     path.iter().map(|&(lr, lc)| (sc + lc, sr + lr)).collect()
 }
 

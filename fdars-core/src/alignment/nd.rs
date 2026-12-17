@@ -6,7 +6,8 @@ use super::srsf::reparameterize_curve;
 use super::{
     band_radius, coprime_nbhd, dp_alignment_core, dp_edge_rslope_span, dp_edge_weight_core,
     dp_edge_weight_linear_core, dp_grid_solve_moves, dp_l2psi_penalty, dp_lambda_penalty,
-    dp_path_to_gamma, dp_prune_is_exact, refine_srsf_linear, DpEdgeCost, DpMoves,
+    dp_linear::{dp_path_linear_channels, EdgeSlopes, LinearGrid},
+    dp_linear_fast, dp_path_to_gamma, dp_prune_is_exact, refine_srsf_linear, DpEdgeCost, DpMoves,
     WarpObjectivePenalty,
 };
 use crate::error::FdarError;
@@ -208,6 +209,30 @@ fn dp_alignment_core_nd_opts(
         nbhd: &nbhd,
         prune: o.dp_prune && dp_prune_is_exact(argvals, o.lambda),
     };
+    let penalty = |sc, tc, sr, tr| {
+        if o.l2psi {
+            dp_l2psi_penalty(argvals, sc, tc, sr, tr, o.lambda)
+        } else {
+            dp_lambda_penalty(argvals, sc, tc, sr, tr, o.lambda)
+        }
+    };
+    if o.dp_cost == DpEdgeCost::PiecewiseLinear && dp_linear_fast() {
+        // Lane-parallel fill (GH #103), bit-identical to the closure below.
+        let (c1, c2): (Vec<&[f64]>, Vec<&[f64]>) = (
+            r1.iter().map(Vec::as_slice).collect(),
+            r2.iter().map(Vec::as_slice).collect(),
+        );
+        let grid = LinearGrid {
+            argvals,
+            nrows: m,
+            ncols: m,
+            row_off: 0,
+            col_off: 0,
+            slopes: EdgeSlopes::General,
+        };
+        let path = dp_path_linear_channels(&c1, &c2, grid, o.band, moves, s, true, penalty);
+        return dp_path_to_gamma(&path, argvals);
+    }
     let weight = match o.dp_cost {
         DpEdgeCost::PiecewiseLinear => dp_edge_weight_linear_core,
         _ => dp_edge_weight_core,
@@ -219,12 +244,7 @@ fn dp_alignment_core_nd_opts(
             .zip(&r2)
             .map(|(a, b)| weight(a, b, sc * s, tc * s, sr * s, tr * s, rs, span))
             .sum();
-        let pen = if o.l2psi {
-            dp_l2psi_penalty(argvals, sc, tc, sr, tr, o.lambda)
-        } else {
-            dp_lambda_penalty(argvals, sc, tc, sr, tr, o.lambda)
-        };
-        data + pen
+        data + penalty(sc, tc, sr, tr)
     });
     dp_path_to_gamma(&path, argvals)
 }

@@ -125,6 +125,27 @@ fn hash_cfgs() -> Vec<CurveShapeConfig> {
     out
 }
 
+/// GH #103: the lane-parallel piecewise-linear DP fill reproduces the scalar
+/// reference (`with_dp_linear_reference`) bit for bit on the curve-shape R^d
+/// DP — default, λ, elastic metric, `dp_scl`, `l2psi`, unpruned.
+#[test]
+fn lane_parallel_dp_fill_bit_identical() {
+    let mut cfgs = hash_cfgs();
+    let mut c = CurveShapeConfig::default();
+    c.warp_optim.dp_scl = 2;
+    c.lambda = 0.02;
+    cfgs.push(c);
+    let mut c = CurveShapeConfig::default();
+    c.warp_optim.penalty = WarpObjectivePenalty::L2Psi;
+    c.warp_optim.dp_prune = false;
+    c.lambda = 0.1;
+    cfgs.push(c);
+    let fast = output_bits(&default_path_outputs(&cfgs));
+    let reference =
+        crate::alignment::with_dp_linear_reference(|| output_bits(&default_path_outputs(&cfgs)));
+    assert_eq!(fast, reference);
+}
+
 /// Default-path curve-shape outputs are unchanged from before the warp optimiser option.
 ///
 /// Originally an FNV-1a hash of the output bits (`0xd3bc_07b4_c482_b258`); that hash

@@ -805,6 +805,54 @@ where
     })
 }
 
+#[cfg(test)]
+thread_local! {
+    /// Test switch: run the scalar reference piecewise-linear DP instead of
+    /// the lane-parallel fill (see [`with_dp_linear_reference`]).
+    static DP_LINEAR_REFERENCE: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Whether piecewise-linear DPs use the lane-parallel fill of [`dp_linear`]
+/// (GH #103). Always `true` outside tests; tests can switch the current
+/// thread to the bit-identical scalar reference path.
+#[inline]
+pub(super) fn dp_linear_fast() -> bool {
+    #[cfg(test)]
+    {
+        !DP_LINEAR_REFERENCE.with(std::cell::Cell::get)
+    }
+    #[cfg(not(test))]
+    {
+        true
+    }
+}
+
+/// Run `f` with the scalar reference piecewise-linear DP on this thread
+/// (bit-identity tests, GH #103). With the `parallel` feature `f` runs on a
+/// one-thread rayon pool so that nested parallel loops stay on the switched
+/// thread.
+#[cfg(test)]
+pub(super) fn with_dp_linear_reference<R: Send>(f: impl FnOnce() -> R + Send) -> R {
+    let run = move || {
+        DP_LINEAR_REFERENCE.with(|c| c.set(true));
+        let r = f();
+        DP_LINEAR_REFERENCE.with(|c| c.set(false));
+        r
+    };
+    #[cfg(feature = "parallel")]
+    {
+        rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .expect("one-thread rayon pool")
+            .install(run)
+    }
+    #[cfg(not(feature = "parallel"))]
+    {
+        run()
+    }
+}
+
 /// Copy of the thread-local DP scratch `(cost grid, parent pointers)` left by
 /// the last grid fill on this thread (bit-identity tests, GH #103).
 #[cfg(test)]
@@ -1148,45 +1196,21 @@ where
             },
             penalty,
         ),
-        // Lane-parallel table-driven fill (GH #103), bit-identical to
-        // `dp_path_weighted` with `dp_edge_weight_linear_core` (the reference,
-        // see `dp_path_opts_reference`).
-        (DpEdgeCost::PiecewiseLinear, _) => {
+        // Lane-parallel table-driven fill (GH #103), bit-identical to the
+        // scalar reference arms below (which run only in reference-mode tests).
+        (DpEdgeCost::PiecewiseLinear, _) if dp_linear_fast() => {
             dp_linear::dp_path_linear(&q1n, &q2n, argvals, band, opts.moves, s, penalty)
         }
-    }
-}
-
-/// Reference form of [`dp_path_opts`] before GH #103: every cost model runs
-/// the scalar per-edge walk through [`dp_path_weighted`]. Retained for the
-/// bit-identity tests of the lane-parallel piecewise-linear fill.
-#[cfg(test)]
-pub(super) fn dp_path_opts_reference<P>(
-    q1: &[f64],
-    q2: &[f64],
-    argvals: &[f64],
-    band: Option<usize>,
-    opts: &DpEngineOptions<'_>,
-    penalty: P,
-) -> Vec<(usize, usize)>
-where
-    P: Fn(usize, usize, usize, usize) -> f64,
-{
-    let (q1n, q2n) = dp_prepare_srsfs(q1, q2, opts.scl);
-    let s = opts.scl;
-    match opts.cost {
-        DpEdgeCost::PiecewiseConstant => dp_path_weighted(
+        (DpEdgeCost::PiecewiseLinear, 1) => dp_path_weighted(
             &q1n,
             &q2n,
             argvals,
             band,
             opts.moves,
-            |a: &[f64], b: &[f64], sc, tc, sr, tr, rs, span| {
-                dp_edge_weight_core(a, b, sc * s, tc * s, sr * s, tr * s, rs, span)
-            },
+            dp_edge_weight_linear_core,
             penalty,
         ),
-        DpEdgeCost::PiecewiseLinear => dp_path_weighted(
+        (DpEdgeCost::PiecewiseLinear, _) => dp_path_weighted(
             &q1n,
             &q2n,
             argvals,

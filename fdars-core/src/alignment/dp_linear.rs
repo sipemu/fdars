@@ -118,12 +118,12 @@ fn lane_load<const CONTIG: bool>(v: &[f64], bases: &[usize; LANES], i1: usize) -
 /// segment in walk order, `f0 = a1 + w10·(b1 − a1) − √γ'·(a2 + w20·(b2 − a2))`
 /// (likewise `f1`) and `acc += (f0² + f0·f1 + f1²) / 3 · dt` — the reference
 /// expressions, with `b1 − a1` read from `d1` and the q2 interpolants from
-/// `c0`/`c1`. On a uniform grid `c0`/`c1` already hold `√γ'·(…)`; otherwise
+/// `c0`/`c1`. With [`EdgeSlopes::Table`] `c0`/`c1` already hold `√γ'·(…)`; otherwise
 /// the per-lane `rs` multiplies them here. The fixed-width lane arrays let
 /// LLVM vectorise across lanes; every lane keeps the scalar evaluation order.
 #[allow(clippy::too_many_arguments)]
 #[inline(always)]
-fn lane_accumulate<const UNIFORM: bool, const CONTIG: bool>(
+fn lane_accumulate<const TABLE: bool, const CONTIG: bool>(
     segs: &[LinSeg],
     c0: &[f64],
     c1: &[f64],
@@ -137,7 +137,7 @@ fn lane_accumulate<const UNIFORM: bool, const CONTIG: bool>(
     for (g, seg) in segs.iter().enumerate() {
         let q = lane_load::<CONTIG>(q1, bases, seg.i1);
         let d = lane_load::<CONTIG>(d1, bases, seg.i1);
-        let (r0, r1): ([f64; LANES], [f64; LANES]) = if UNIFORM {
+        let (r0, r1): ([f64; LANES], [f64; LANES]) = if TABLE {
             ([c0[g]; LANES], [c1[g]; LANES])
         } else {
             (
@@ -154,22 +154,49 @@ fn lane_accumulate<const UNIFORM: bool, const CONTIG: bool>(
     acc
 }
 
+/// How `(√γ', span)` of an edge are obtained (mirroring each caller's
+/// reference closure).
+#[derive(Debug, Clone, Copy)]
+pub(super) enum EdgeSlopes {
+    /// Uniform spacing `h`: `√(dr/dc)` and `dc·h` (the `rslope` table paths).
+    Table(f64),
+    /// [`dp_edge_rslope_span`] on `argvals` at global indices.
+    General,
+}
+
+/// DP grid geometry of one piecewise-linear fill: a local `nrows × ncols`
+/// grid whose cell `(r, c)` is the global grid point `(row_off + r,
+/// col_off + c)` (SRSF samples, `argvals`). The penalty closure receives
+/// local indices.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct LinearGrid<'a> {
+    pub argvals: &'a [f64],
+    pub nrows: usize,
+    pub ncols: usize,
+    pub row_off: usize,
+    pub col_off: usize,
+    pub slopes: EdgeSlopes,
+}
+
 /// Prepared state of one piecewise-linear DP fill.
 struct LinearDp<'a, P> {
-    /// Fine (normalised, `dp_scl`-refined) q1 samples.
-    q1e: &'a [f64],
-    /// Fine q1 increments `q1[f+1] − q1[f]`.
-    d1: Vec<f64>,
-    /// Fine q2 samples.
-    q2e: &'a [f64],
-    argvals: &'a [f64],
+    /// Fine (normalised, `dp_scl`-refined) q1 samples per channel.
+    q1: &'a [&'a [f64]],
+    /// Fine q1 increments `q1[f+1] − q1[f]` per channel.
+    d1: Vec<Vec<f64>>,
+    /// Fine q2 samples per channel.
+    q2: &'a [&'a [f64]],
+    grid: LinearGrid<'a>,
+    /// Combine channels with `Iterator::sum` (R^d callers) instead of taking
+    /// the single channel's weight as is.
+    sum_channels: bool,
     /// Refinement factor `dp_scl`.
     s: usize,
-    ncols: usize,
     moves: Vec<MoveTab>,
     segs: Vec<LinSeg>,
-    /// Per-segment q2 interpolants at the two sub-interval ends for the
-    /// current (row, move) (multiplied by `√γ'` on a uniform grid).
+    /// Per-channel, per-segment q2 interpolants at the two sub-interval ends
+    /// for the current (row, move) (times `√γ'` with [`EdgeSlopes::Table`]);
+    /// channel `ch` occupies `ch·segs.len()..(ch+1)·segs.len()`.
     c0: Vec<f64>,
     c1: Vec<f64>,
     penalty: P,
@@ -180,12 +207,12 @@ where
     P: Fn(usize, usize, usize, usize) -> f64,
 {
     fn new(
-        q1e: &'a [f64],
-        q2e: &'a [f64],
-        argvals: &'a [f64],
+        q1: &'a [&'a [f64]],
+        q2: &'a [&'a [f64]],
+        grid: LinearGrid<'a>,
         nbhd: &[(usize, usize)],
         s: usize,
-        h: Option<f64>,
+        sum_channels: bool,
         penalty: P,
     ) -> Self {
         let mut moves = Vec::with_capacity(nbhd.len());
@@ -194,9 +221,9 @@ where
             let lo = segs.len();
             let (n1, n2) = (dc * s, dr * s);
             push_linear_segments(n1, n2, &mut segs);
-            let (rslope, span) = match h {
-                Some(h) => ((dr as f64 / dc as f64).sqrt(), dc as f64 * h),
-                None => (0.0, 0.0),
+            let (rslope, span) = match grid.slopes {
+                EdgeSlopes::Table(h) => ((dr as f64 / dc as f64).sqrt(), dc as f64 * h),
+                EdgeSlopes::General => (0.0, 0.0),
             };
             moves.push(MoveTab {
                 dr,
@@ -208,80 +235,102 @@ where
                 span,
             });
         }
-        let d1 = q1e.windows(2).map(|w| w[1] - w[0]).collect();
-        let nseg = segs.len();
+        let d1 = q1
+            .iter()
+            .map(|q| q.windows(2).map(|w| w[1] - w[0]).collect())
+            .collect();
+        let n = segs.len() * q1.len();
         Self {
-            q1e,
+            q1,
             d1,
-            q2e,
-            argvals,
+            q2,
+            grid,
+            sum_channels,
             s,
-            ncols: argvals.len(),
             moves,
             segs,
-            c0: vec![0.0; nseg],
-            c1: vec![0.0; nseg],
+            c0: vec![0.0; n],
+            c1: vec![0.0; n],
             penalty,
         }
     }
 
     /// Fill `c0`/`c1` for the segments of move `k` with target row `tr`.
-    fn prepare_move<const UNIFORM: bool>(&mut self, k: &MoveTab, tr: usize) {
-        let base = (tr - k.dr) * self.s;
-        for g in k.lo..k.hi {
-            let seg = &self.segs[g];
-            let (a2, b2) = (self.q2e[base + seg.i2], self.q2e[base + seg.i2 + 1]);
-            let p0 = a2 + seg.w20 * (b2 - a2);
-            let p1 = a2 + seg.w21 * (b2 - a2);
-            if UNIFORM {
-                self.c0[g] = k.rslope * p0;
-                self.c1[g] = k.rslope * p1;
-            } else {
-                self.c0[g] = p0;
-                self.c1[g] = p1;
+    fn prepare_move<const TABLE: bool>(&mut self, k: &MoveTab, tr: usize) {
+        let base = (self.grid.row_off + tr - k.dr) * self.s;
+        let nseg = self.segs.len();
+        for (ch, q2) in self.q2.iter().enumerate() {
+            for g in k.lo..k.hi {
+                let seg = &self.segs[g];
+                let (a2, b2) = (q2[base + seg.i2], q2[base + seg.i2 + 1]);
+                let p0 = a2 + seg.w20 * (b2 - a2);
+                let p1 = a2 + seg.w21 * (b2 - a2);
+                let at = ch * nseg + g;
+                if TABLE {
+                    self.c0[at] = k.rslope * p0;
+                    self.c1[at] = k.rslope * p1;
+                } else {
+                    self.c0[at] = p0;
+                    self.c1[at] = p1;
+                }
             }
         }
     }
 
     /// Per-lane `(√γ', span)` of move `k` into the target cells `tcs` of row `tr`.
-    fn lane_slopes<const UNIFORM: bool>(
+    fn lane_slopes<const TABLE: bool>(
         &self,
         k: &MoveTab,
         tr: usize,
         tcs: &[usize; LANES],
     ) -> ([f64; LANES], [f64; LANES]) {
-        if UNIFORM {
+        if TABLE {
             return ([k.rslope; LANES], [k.span; LANES]);
         }
+        let (ro, co) = (self.grid.row_off, self.grid.col_off);
         let (mut rs, mut span) = ([0.0; LANES], [0.0; LANES]);
         for l in 0..LANES {
-            let tc = tcs[l];
-            (rs[l], span[l]) = dp_edge_rslope_span(self.argvals, tc - k.dc, tc, tr - k.dr, tr);
+            let tc = co + tcs[l];
+            (rs[l], span[l]) =
+                dp_edge_rslope_span(self.grid.argvals, tc - k.dc, tc, ro + tr - k.dr, ro + tr);
         }
         (rs, span)
     }
 
-    /// Data edge weights of move `k` into the target cells `tcs` of row `tr`
-    /// (per lane the result of `dp_edge_weight_linear_core`).
+    /// Data edge weights of move `k` into the target cells `tcs` of row `tr`:
+    /// per lane and channel the result of `dp_edge_weight_linear_core`,
+    /// channels combined as the reference closures do. `ws` is scratch.
     #[inline]
-    fn lane_weights<const UNIFORM: bool, const CONTIG: bool>(
+    fn lane_weights<const TABLE: bool, const CONTIG: bool>(
         &self,
         k: &MoveTab,
         tr: usize,
         tcs: &[usize; LANES],
+        ws: &mut [[f64; LANES]],
     ) -> [f64; LANES] {
-        let (rs, span) = self.lane_slopes::<UNIFORM>(k, tr, tcs);
-        let bases: [usize; LANES] = std::array::from_fn(|l| (tcs[l] - k.dc) * self.s);
-        let acc = lane_accumulate::<UNIFORM, CONTIG>(
-            &self.segs[k.lo..k.hi],
-            &self.c0[k.lo..k.hi],
-            &self.c1[k.lo..k.hi],
-            self.q1e,
-            &self.d1,
-            &bases,
-            &rs,
-        );
-        std::array::from_fn(|l| acc[l] / k.denom * span[l])
+        let (rs, span) = self.lane_slopes::<TABLE>(k, tr, tcs);
+        let s = self.s;
+        let bases: [usize; LANES] =
+            std::array::from_fn(|l| (self.grid.col_off + tcs[l] - k.dc) * s);
+        let nseg = self.segs.len();
+        for (ch, w) in ws.iter_mut().enumerate() {
+            let (lo, hi) = (ch * nseg + k.lo, ch * nseg + k.hi);
+            let acc = lane_accumulate::<TABLE, CONTIG>(
+                &self.segs[k.lo..k.hi],
+                &self.c0[lo..hi],
+                &self.c1[lo..hi],
+                self.q1[ch],
+                &self.d1[ch],
+                &bases,
+                &rs,
+            );
+            *w = std::array::from_fn(|l| acc[l] / k.denom * span[l]);
+        }
+        if self.sum_channels {
+            std::array::from_fn(|l| ws.iter().map(|w| w[l]).sum::<f64>())
+        } else {
+            ws[0]
+        }
     }
 
     /// Target cells of row `tr` (within `cols`) that relax move `k`, in
@@ -296,7 +345,7 @@ where
         cand: &mut Vec<usize>,
     ) {
         cand.clear();
-        let ncols = self.ncols;
+        let ncols = self.grid.ncols;
         let (src_row, dst_row) = ((tr - k.dr) * ncols, tr * ncols);
         for tc in cols.start.max(k.dc)..cols.end {
             let es = e[src_row + tc - k.dc];
@@ -310,23 +359,25 @@ where
     /// Relax move `k` into the candidate cells `cand` of row `tr`, `LANES`
     /// at a time (a short last group repeats its last cell in the idle lanes,
     /// whose results are discarded).
-    fn relax_candidates<const UNIFORM: bool, const UNIT: bool>(
+    #[allow(clippy::too_many_arguments)]
+    fn relax_candidates<const TABLE: bool, const UNIT: bool>(
         &self,
         e: &mut [f64],
         parent: &mut [u32],
         k: &MoveTab,
         tr: usize,
         cand: &[usize],
+        ws: &mut [[f64; LANES]],
     ) {
-        let ncols = self.ncols;
+        let ncols = self.grid.ncols;
         let sr = tr - k.dr;
         for group in cand.chunks(LANES) {
             let n = group.len();
             let tcs: [usize; LANES] = std::array::from_fn(|l| group[l.min(n - 1)]);
             let w = if UNIT && n == LANES && tcs[LANES - 1] - tcs[0] == LANES - 1 {
-                self.lane_weights::<UNIFORM, true>(k, tr, &tcs)
+                self.lane_weights::<TABLE, true>(k, tr, &tcs, ws)
             } else {
-                self.lane_weights::<UNIFORM, false>(k, tr, &tcs)
+                self.lane_weights::<TABLE, false>(k, tr, &tcs, ws)
             };
             for (l, &tc) in group.iter().enumerate() {
                 let (sc, idx) = (tc - k.dc, tr * ncols + tc);
@@ -341,15 +392,17 @@ where
     }
 
     /// Row-major, move-major fill (rows `1..nrows`; row 0 has no predecessors).
-    fn fill<const PRUNE: bool, const UNIFORM: bool, const UNIT: bool>(
+    fn fill<const PRUNE: bool, const TABLE: bool, const UNIT: bool>(
         &mut self,
         e: &mut [f64],
         parent: &mut [u32],
         band: Option<usize>,
     ) {
-        let mut cand = Vec::with_capacity(self.ncols);
-        for tr in 1..self.ncols {
-            let cols = dp_band_cols(tr, self.ncols, band);
+        let (nrows, ncols) = (self.grid.nrows, self.grid.ncols);
+        let mut cand = Vec::with_capacity(ncols);
+        let mut ws = vec![[0.0; LANES]; self.q1.len()];
+        for tr in 1..nrows {
+            let cols = dp_band_cols(tr, ncols, band);
             for ki in 0..self.moves.len() {
                 let k = self.moves[ki];
                 if k.dr > tr {
@@ -359,23 +412,23 @@ where
                 if cand.is_empty() {
                     continue;
                 }
-                self.prepare_move::<UNIFORM>(&k, tr);
-                self.relax_candidates::<UNIFORM, UNIT>(e, parent, &k, tr, &cand);
+                self.prepare_move::<TABLE>(&k, tr);
+                self.relax_candidates::<TABLE, UNIT>(e, parent, &k, tr, &cand, &mut ws);
             }
         }
     }
 
-    /// Dispatch the fill on pruning / grid kind / refinement.
+    /// Dispatch the fill on pruning / slope model / refinement.
     fn fill_dispatch(
         &mut self,
         e: &mut [f64],
         parent: &mut [u32],
         band: Option<usize>,
         prune: bool,
-        uniform: bool,
     ) {
+        let table = matches!(self.grid.slopes, EdgeSlopes::Table(_));
         let unit = self.s == 1;
-        match (prune, uniform, unit) {
+        match (prune, table, unit) {
             (true, true, true) => self.fill::<true, true, true>(e, parent, band),
             (true, true, false) => self.fill::<true, true, false>(e, parent, band),
             (true, false, true) => self.fill::<true, false, true>(e, parent, band),
@@ -388,10 +441,43 @@ where
     }
 }
 
-/// Optimal DP path of the piecewise-linear cost on the prepared (normalised,
-/// `scl`-refined) SRSFs `q1e`, `q2e` — bit-identical (path, cost grid and
-/// parent grid) to `dp_path_weighted` with `dp_edge_weight_linear_core` on the
-/// `scl`-refined indices. Requires `argvals.len() ≥ 2`.
+/// Optimal path (local `(row, col)` indices) of the piecewise-linear DP over
+/// `grid` with SRSF channels `q1`, `q2` (prepared: normalised and
+/// `scl`-refined, one slice per coordinate, `q1.len() == q2.len() ≥ 1`).
+///
+/// Bit-identical (path, cost grid and parent grid) to
+/// [`dp_grid_solve_moves`](super::dp_grid_solve_moves) with the edge closure
+/// `data + penalty(sc, tc, sr, tr)` where `data` is
+/// `dp_edge_weight_linear_core` on the `scl`-refined global indices with
+/// `(√γ', span)` from `grid.slopes` — taken as is for one channel
+/// (`sum_channels = false`) or `Iterator::sum`med over the channels in order.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn dp_path_linear_channels<P>(
+    q1: &[&[f64]],
+    q2: &[&[f64]],
+    grid: LinearGrid<'_>,
+    band: Option<usize>,
+    moves: DpMoves<'_>,
+    scl: usize,
+    sum_channels: bool,
+    penalty: P,
+) -> Vec<(usize, usize)>
+where
+    P: Fn(usize, usize, usize, usize) -> f64,
+{
+    debug_assert!(!q1.is_empty() && q1.len() == q2.len());
+    debug_assert!(grid.nrows >= 1 && grid.ncols >= 1);
+    let (nrows, ncols) = (grid.nrows, grid.ncols);
+    let mut dp = LinearDp::new(q1, q2, grid, moves.nbhd, scl, sum_channels, penalty);
+    super::with_dp_scratch(nrows, ncols, |e, parent| {
+        dp.fill_dispatch(e, parent, band, moves.prune);
+        dp_traceback(parent, nrows, ncols)
+    })
+}
+
+/// 1-D square-grid form of [`dp_path_linear_channels`] used by
+/// `dp_path_opts`: slopes from the `√(dr/dc)` table on a uniform grid
+/// (`uniform_spacing`), otherwise from `argvals`. Requires `argvals.len() ≥ 2`.
 pub(super) fn dp_path_linear<P>(
     q1e: &[f64],
     q2e: &[f64],
@@ -405,10 +491,13 @@ where
     P: Fn(usize, usize, usize, usize) -> f64,
 {
     let m = argvals.len();
-    let h = uniform_spacing(argvals);
-    let mut dp = LinearDp::new(q1e, q2e, argvals, moves.nbhd, scl, h, penalty);
-    super::with_dp_scratch(m, m, |e, parent| {
-        dp.fill_dispatch(e, parent, band, moves.prune, h.is_some());
-        dp_traceback(parent, m, m)
-    })
+    let grid = LinearGrid {
+        argvals,
+        nrows: m,
+        ncols: m,
+        row_off: 0,
+        col_off: 0,
+        slopes: uniform_spacing(argvals).map_or(EdgeSlopes::General, EdgeSlopes::Table),
+    };
+    dp_path_linear_channels(&[q1e], &[q2e], grid, band, moves, scl, false, penalty)
 }
