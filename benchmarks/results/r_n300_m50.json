@@ -16815,11 +16815,18 @@
     }
   },
   {
+    "op": "fpca_native_r",
+    "library": "r",
+    "n": 300,
+    "m": 50,
+    "mean_ns": 9172249.52718243
+  },
+  {
     "op": "elastic",
     "library": "r",
     "n": 300,
     "m": 50,
-    "mean_ns": 1920785.0564271212,
+    "mean_ns": 1923153.9918109775,
     "elastic_timing_scope": "pairwise_only",
     "result_fingerprint": {
       "warping_values": [
@@ -16927,12 +16934,5 @@
         -1.582884940712468
       ]
     }
-  },
-  {
-    "op": "fpca_native_r",
-    "library": "r",
-    "n": 300,
-    "m": 50,
-    "mean_ns": 9172249.52718243
   }
 ]

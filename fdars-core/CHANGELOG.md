@@ -27,6 +27,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   (channel sums and sub-grids reproduced exactly; R^d pair m = 100/200 ≈ 4.3×/5.3×,
   constrained ≈ 3.5×). The legacy piecewise-constant engine is unchanged.
 
+### Documentation
+
+- **Elastic alignment re-measured after v0.49.0 (GH #104).** The README speed table and
+  `documentation/PERFORMANCE.md` claimed that elastic alignment was 1.22 / 1.18 times faster
+  than scikit-fda / R at N = 500, M = 200. That was measured with the pre-0.49.0 default DP
+  and did not hold for v0.49.0 as released, whose new default DP costs about five times as
+  much per pair. The elastic row was re-run through the cross-language harness on `main`
+  (with GH #103), with the same fairness controls and with the agreement gate passing on
+  all six cells. At M = 200 the fdars default now runs at about 17 ms per pair, against
+  about 35 ms for scikit-fda 0.10.1 and 34 ms for fdasrvf 2.5.0: roughly twice as fast,
+  going by quiet-window repeat rounds that passed the noise gate.
+  The docs now state that the locked comparators run the older 35-move piecewise-constant
+  DP. They add two same-DP comparisons. With the new bench group `crosslang_elastic_legacy`,
+  fdars running the legacy DP is about twice as fast as those comparators. Against
+  fdasrvf 2.6.0, which runs the same DP as the fdars default, fdars is about five times
+  as fast. Every cell has a noise-gate status, and the v0.47.0 numbers are kept as
+  history. The evidence is in `benchmarks/results/elastic_v0490/`.
+
 ## [0.49.0] - 2026-12-16
 
 ### Changed

@@ -1,0 +1,30 @@
+A      load=17.67 python             m= 50 n=30 mean    5.962 ms median    6.384 CI95 [5.574,6.349] rsd 17.40% ciw 13.00% FAIL-NOISY
+A      load=17.67 r_fdasrvf_2.5.0    m= 50 n=30 mean    4.080 ms median    4.100 CI95 [3.840,4.320] rsd 15.76% ciw 11.77% FAIL-NOISY
+A      load=17.67 r_fdasrvf_2.6.0    m= 50 n=30 mean    7.762 ms median    6.857 CI95 [6.816,8.708] rsd 32.64% ciw 24.38% FAIL-NOISY
+A      load=18.10 python             m=200 n=30 mean   59.643 ms median   57.990 CI95 [55.267,64.019] rsd 19.65% ciw 14.67% FAIL-NOISY
+A      load=18.10 r_fdasrvf_2.5.0    m=200 n=30 mean   51.245 ms median   51.902 CI95 [49.183,53.307] rsd 10.78% ciw  8.05% FAIL-NOISY
+A      load=18.10 r_fdasrvf_2.6.0    m=200 n=30 mean   89.527 ms median   88.907 CI95 [86.841,92.214] rsd  8.04% ciw  6.00% FAIL-NOISY
+B      load=7.63  python             m= 50 n=30 mean    2.938 ms median    2.925 CI95 [2.919,2.957] rsd  1.74% ciw  1.30% PASS
+B      load=7.63  r_fdasrvf_2.5.0    m= 50 n=30 mean    1.894 ms median    1.886 CI95 [1.882,1.906] rsd  1.70% ciw  1.27% PASS
+B      load=7.63  r_fdasrvf_2.6.0    m= 50 n=30 mean    4.612 ms median    4.506 CI95 [4.439,4.785] rsd 10.03% ciw  7.49% FAIL-NOISY
+B      load=7.63  python             m=200 n=30 mean   35.660 ms median   35.730 CI95 [35.390,35.930] rsd  2.03% ciw  1.51% PASS
+B      load=7.63  r_fdasrvf_2.5.0    m=200 n=30 mean   34.386 ms median   34.034 CI95 [33.766,35.007] rsd  4.84% ciw  3.61% PASS
+B      load=7.63  r_fdasrvf_2.6.0    m=200 n=30 mean   83.622 ms median   83.840 CI95 [82.501,84.743] rsd  3.59% ciw  2.68% PASS
+C      load=7.51  python             m= 50 n=30 mean    3.176 ms median    3.172 CI95 [3.137,3.215] rsd  3.28% ciw  2.45% PASS
+C      load=7.51  r_fdasrvf_2.5.0    m= 50 n=30 mean    2.156 ms median    2.119 CI95 [2.102,2.209] rsd  6.62% ciw  4.95% FAIL-NOISY
+C      load=7.51  r_fdasrvf_2.6.0    m= 50 n=30 mean    5.045 ms median    4.991 CI95 [4.866,5.224] rsd  9.51% ciw  7.10% FAIL-NOISY
+C      load=7.51  python             m=200 n=30 mean   37.948 ms median   36.427 CI95 [36.024,39.872] rsd 13.58% ciw 10.14% FAIL-NOISY
+C      load=7.51  r_fdasrvf_2.5.0    m=200 n=30 mean   36.792 ms median   34.213 CI95 [33.704,39.880] rsd 22.48% ciw 16.78% FAIL-NOISY
+C      load=7.51  r_fdasrvf_2.6.0    m=200 n=30 mean   89.450 ms median   82.986 CI95 [80.861,98.038] rsd 25.72% ciw 19.20% FAIL-NOISY
+D      load=7.59  python             m= 50 n=30 mean    3.116 ms median    3.053 CI95 [3.065,3.167] rsd  4.40% ciw  3.29% PASS
+D      load=7.59  r_fdasrvf_2.5.0    m= 50 n=30 mean    2.194 ms median    2.154 CI95 [2.154,2.235] rsd  4.91% ciw  3.66% PASS
+D      load=7.59  r_fdasrvf_2.6.0    m= 50 n=30 mean    4.641 ms median    4.525 CI95 [4.438,4.844] rsd 11.72% ciw  8.75% FAIL-NOISY
+D      load=7.59  python             m=200 n=30 mean   39.150 ms median   38.666 CI95 [38.335,39.964] rsd  5.57% ciw  4.16% FAIL-NOISY
+D      load=7.59  r_fdasrvf_2.5.0    m=200 n=30 mean   33.985 ms median   33.990 CI95 [33.644,34.327] rsd  2.69% ciw  2.01% PASS
+D      load=7.59  r_fdasrvf_2.6.0    m=200 n=30 mean   89.209 ms median   89.509 CI95 [88.607,89.811] rsd  1.81% ciw  1.35% PASS
+E      load=7.79  python             m= 50 n=30 mean    3.453 ms median    3.434 CI95 [3.413,3.493] rsd  3.11% ciw  2.32% PASS
+E      load=7.79  r_fdasrvf_2.5.0    m= 50 n=30 mean    1.959 ms median    1.899 CI95 [1.916,2.003] rsd  5.94% ciw  4.44% FAIL-NOISY
+E      load=7.79  r_fdasrvf_2.6.0    m= 50 n=30 mean    4.830 ms median    4.698 CI95 [4.621,5.039] rsd 11.59% ciw  8.65% FAIL-NOISY
+E      load=7.79  python             m=200 n=30 mean   34.803 ms median   34.434 CI95 [34.311,35.295] rsd  3.79% ciw  2.83% PASS
+E      load=7.79  r_fdasrvf_2.5.0    m=200 n=30 mean   33.478 ms median   33.252 CI95 [33.240,33.716] rsd  1.90% ciw  1.42% PASS
+E      load=7.79  r_fdasrvf_2.6.0    m=200 n=30 mean  103.090 ms median   83.364 CI95 [86.701,119.479] rsd 42.58% ciw 31.80% FAIL-NOISY

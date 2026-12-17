@@ -21,6 +21,7 @@ results/*
 !results/r_n*_m*.json
 !results/rerun_log.json
 !results/ab/
+!results/elastic_v0490/
 
 # fpca_dump Rust build artifacts
 fpca_dump/target/

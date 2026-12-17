@@ -1,0 +1,186 @@
+[
+  {
+    "kind": "remediation",
+    "started_utc": "2026-12-17T00:34:23Z",
+    "wall_s": 355.3780805011047,
+    "status": "ok",
+    "bench": "crosslang_grid",
+    "filter": "^crosslang_elastic",
+    "limit_s": 590
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T00:34:41Z",
+    "wall_s": 0.0,
+    "status": "error",
+    "n": 500,
+    "m": 200,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590,
+    "note": "/home/simonm/projects/rust/fdars/benchmarks/.venv/bin/python exited 1 after 1.5s"
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T00:43:17Z",
+    "wall_s": 0.0,
+    "status": "ok",
+    "n": 500,
+    "m": 200,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T00:43:45Z",
+    "wall_s": 0.0,
+    "status": "ok",
+    "n": 100,
+    "m": 50,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T00:44:15Z",
+    "wall_s": 0.0,
+    "status": "ok",
+    "n": 300,
+    "m": 50,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T00:45:01Z",
+    "wall_s": 0.0,
+    "status": "ok",
+    "n": 500,
+    "m": 50,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T00:47:27Z",
+    "wall_s": 0.0,
+    "status": "ok",
+    "n": 100,
+    "m": 200,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T00:53:13Z",
+    "wall_s": 0.0,
+    "status": "ok",
+    "n": 300,
+    "m": 200,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590
+  },
+  {
+    "kind": "remediation",
+    "started_utc": "2026-12-17T01:06:37Z",
+    "wall_s": 373.2353670230368,
+    "status": "ok",
+    "bench": "crosslang_grid",
+    "filter": "^crosslang_elastic",
+    "limit_s": 590
+  },
+  {
+    "kind": "remediation",
+    "started_utc": "2026-12-17T01:16:48Z",
+    "wall_s": 350.25463008496445,
+    "status": "ok",
+    "bench": "crosslang_grid",
+    "filter": "^crosslang_elastic",
+    "limit_s": 590
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T01:17:02Z",
+    "wall_s": 0.0,
+    "status": "ok",
+    "n": 100,
+    "m": 50,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T01:17:24Z",
+    "wall_s": 0.0,
+    "status": "ok",
+    "n": 300,
+    "m": 50,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T01:17:58Z",
+    "wall_s": 0.0,
+    "status": "ok",
+    "n": 500,
+    "m": 50,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T01:19:34Z",
+    "wall_s": 0.0,
+    "status": "ok",
+    "n": 100,
+    "m": 200,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T01:24:19Z",
+    "wall_s": 0.0,
+    "status": "ok",
+    "n": 300,
+    "m": 200,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590
+  },
+  {
+    "kind": "grid_cell",
+    "started_utc": "2026-12-17T01:32:28Z",
+    "wall_s": 0.0,
+    "status": "ok",
+    "n": 500,
+    "m": 200,
+    "ops": [
+      "elastic"
+    ],
+    "limit_s": 590
+  }
+]

@@ -43,6 +43,14 @@ Required packages (already installed on this machine as of 2026-09-20):
 - `fda` 6.3.0, `fda.usc` 2.2.0, `roahd` 1.4.3, `fdasrvf` 2.5.0
 - `bench` 1.1.4, `refund` 0.1-40, `fdapace` 0.6.0, `jsonlite` 2.0.0
 
+DP caveat for the `elastic` op (GH #104): the locked fdasrvf 2.5.0, and scikit-fda 0.10.1 via
+fdasrsf 2.7.2 (`DP2`, `grid_dim=7`), both run the 35-move piecewise-constant DP. Since
+v0.49.0 the fdars default is fdasrvf 2.6.0's 63-move piecewise-linear DP (GH #102). The
+`crosslang_elastic_legacy` criterion group times fdars with `WarpOptimConfig::legacy()` for
+a same-DP comparison. `results/elastic_v0490/` holds the 2026-12-17 re-measurement: the
+repeat-timing scripts, the samples, and a supplementary fdasrvf 2.6.0 timing (not part of
+the lock).
+
 To restore from `renv.lock`:
 ```bash
 Rscript -e "renv::restore()"

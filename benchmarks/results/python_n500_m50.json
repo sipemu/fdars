@@ -27823,7 +27823,7 @@
     "library": "python",
     "n": 500,
     "m": 50,
-    "mean_ns": 2882405.905984342,
+    "mean_ns": 3410065.3952918947,
     "elastic_timing_scope": "pairwise_only",
     "result_fingerprint": {
       "warping_values": [

@@ -19,6 +19,10 @@
 //! complete per-cell fdars number for the head-to-head and for fitting fdars's
 //! own N/M scaling exponents.
 //!
+//! A seventh group, `crosslang_elastic_legacy` (GH #104), times the same pair with
+//! the pre-0.49.0 DP (`WarpOptimConfig::legacy()`), the DP the locked comparators
+//! (fdasrvf 2.5.0, scikit-fda 0.10.1 / fdasrsf 2.7.2) run; ids `m50` and `m200`.
+//!
 //! Data parity: this bench reads the SAME seeded CSV fixtures the Python and R
 //! runners read (`benchmarks/generate_data.py`), from
 //! `FDARS_CROSSLANG_DATA_DIR` (default `<CARGO_MANIFEST_DIR>/../benchmarks/data`).
@@ -38,7 +42,7 @@
 //! this bench's timings are parallel-invariant regardless.
 
 use criterion::{black_box, criterion_group, criterion_main, Criterion};
-use fdars_core::alignment::elastic_align_pair;
+use fdars_core::alignment::{elastic_align_pair, elastic_align_pair_with_config, WarpOptimConfig};
 use fdars_core::depth::{functional_boxplot, modified_band, DepthMethod};
 use fdars_core::dim::Dim;
 use fdars_core::matrix::FdMatrix;
@@ -479,6 +483,39 @@ fn bench_crosslang_elastic(c: &mut Criterion) {
     group.finish();
 }
 
+/// `crosslang_elastic_legacy` group (GH #104) — the same pairwise alignment as
+/// `crosslang_elastic`, but with the pre-0.49.0 DP (`WarpOptimConfig::legacy()`:
+/// 35 coprime moves, piecewise-constant edge cost). This is the DP the locked
+/// comparators run (fdasrvf 2.5.0 `DPQ2` with `nbhd_dim = 7`; scikit-fda 0.10.1 via
+/// fdasrsf 2.7.2 `optimum_reparam(method = "DP2", grid_dim = 7)`), so it gives a
+/// like-for-like DP comparison next to the v0.49.0 default (63 moves, piecewise-linear).
+///
+/// The pair is `n`-independent, so only one id per `m` is benched.
+fn bench_crosslang_elastic_legacy(c: &mut Criterion) {
+    let mut group = c.benchmark_group("crosslang_elastic_legacy");
+    group.sample_size(30);
+    group.measurement_time(Duration::from_secs(30));
+    group.warm_up_time(Duration::from_secs(5));
+    let cfg = WarpOptimConfig::legacy();
+
+    for m in [50usize, 200] {
+        let mut cache: Option<(Vec<f64>, Vec<f64>, Vec<f64>)> = None;
+        group.bench_function(format!("m{m}"), |b| {
+            let (f1, f2, argvals) = cache.get_or_insert_with(|| load_elastic_pair(m));
+            b.iter(|| {
+                elastic_align_pair_with_config(
+                    black_box(f1),
+                    black_box(f2),
+                    black_box(argvals),
+                    black_box(&cfg),
+                )
+            })
+        });
+    }
+
+    group.finish();
+}
+
 criterion_group!(
     benches,
     bench_crosslang_fpca,
@@ -487,5 +524,6 @@ criterion_group!(
     bench_crosslang_functional_boxplot,
     bench_crosslang_fpcr,
     bench_crosslang_elastic,
+    bench_crosslang_elastic_legacy,
 );
 criterion_main!(benches);

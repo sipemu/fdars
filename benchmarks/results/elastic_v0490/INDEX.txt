@@ -1,0 +1,9 @@
+GH #104 - elastic re-measurement after v0.49.0 (+ GH #103), 2026-12-17, commit 21bcf059 + bench group.
+criterion/run1  fdars crosslang_elastic{,_legacy} estimates (load ~7-15)  -> source of comparison.csv; all 8 PASS
+criterion/run2  REJECTED (load ~20, other builds): 7/8 FAIL-NOISY, n500_m200 ~3x slow
+criterion/run3  confirmation (load ~5.5-7): m200 default + legacy PASS; n300_m50, n300_m200, n500_m50 FAIL-NOISY
+noise/{A..E}.jsonl  repeat rounds, 30 timed calls each, python (scikit-fda 0.10.1), R fdasrvf 2.5.0, R fdasrvf 2.6.0
+                    (round A at load 17.7: all FAIL, excluded); noise/summary.txt = scripts/summ.py output
+scripts/        noise_round.sh <tag> [K] reproduces one round (needs fdasrvf 2.6.0 in ~/.cache/R-lib for the supplementary series)
+env.json        capture_env.py snapshot of this run (rustc 1.100.0); results/env.json still describes the v0.47.0 run
+rerun_records.json  run_all.py log records of this run (kept out of results/rerun_log.json, which documents the v0.47.0 run)

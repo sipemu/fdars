@@ -100,12 +100,12 @@ fpca,rust,1000.0,50.0,826267.5031682276,710433.3821303968,978391.5894534247,3186
 fpca,rust,1000.0,200.0,9660199.379439633,9177496.573872054,10343242.130609728,1023056.4756985431,10.590428163169944,12.067510316803592,FAIL-NOISY,criterion:audit_p4_fpca/n1000_m200,
 elastic,rust,100.0,50.0,3251988984.15,3215115280.8775,3288837294.7999997,86295979.4858564,2.6536368944193183,2.2669822770561754,PASS,criterion:audit_p3_elastic_cross_banded/n100_m50,
 perf_face_covariance,rust,200.0,30.0,287022152.41659915,275991858.81342846,298997674.92318153,23555395.683817014,8.206821489383671,8.015345127912362,FAIL-NOISY,criterion:perf_face_covariance/n200_m30,
-elastic,rust,100.0,50.0,1838991.672323282,1678745.9881644286,2008083.4760232267,469206.3460012842,25.51432684893643,17.90859049637408,FAIL-NOISY,criterion:crosslang_elastic/n100_m50,
-elastic,rust,100.0,200.0,27701376.80494447,27401488.465312704,28031055.902150664,892495.1874108347,3.221844147658147,2.272693668877813,PASS,criterion:crosslang_elastic/n100_m200,
-elastic,rust,300.0,50.0,1592503.1726973816,1516065.7018405143,1685543.5979844911,242718.04489788215,15.241291135813965,10.642232872724215,FAIL-NOISY,criterion:crosslang_elastic/n300_m50,
-elastic,rust,300.0,200.0,28596573.436669726,27936142.07754057,29292452.170134395,1927319.9848670007,6.7396885474242705,4.742911228848887,FAIL-NOISY,criterion:crosslang_elastic/n300_m200,
-elastic,rust,500.0,50.0,1498853.6542622617,1475170.024968947,1525907.9557193536,72138.79197644119,4.812930987044765,3.385115725349442,PASS,criterion:crosslang_elastic/n500_m50,
-elastic,rust,500.0,200.0,27469887.380210277,27237374.968218636,27713867.137655575,675005.8567432613,2.4572574594155263,1.7345981905270251,PASS,criterion:crosslang_elastic/n500_m200,
+elastic,rust,100.0,50.0,1203980.761276536,1190314.6315283198,1217959.187942409,39352.12064568261,3.2685007860058346,2.296096192166615,PASS,criterion:crosslang_elastic/n100_m50,
+elastic,rust,100.0,200.0,17731581.946835335,17539720.39153702,17937298.773790155,566639.8688059564,3.195653216418674,2.2422048040902016,PASS,criterion:crosslang_elastic/n100_m200,
+elastic,rust,300.0,50.0,1163084.319153419,1153525.5829230626,1172181.8216870832,26603.24140502842,2.287301184181752,1.6040314925404582,PASS,criterion:crosslang_elastic/n300_m50,
+elastic,rust,300.0,200.0,16945144.63685555,16729811.70904627,17160695.207138,613250.643151378,3.619034574762867,2.5428139288617193,PASS,criterion:crosslang_elastic/n300_m200,
+elastic,rust,500.0,50.0,1172608.54672429,1169098.4497212148,1176529.7822703957,10506.61366218956,0.8960035036022922,0.6337436794180327,PASS,criterion:crosslang_elastic/n500_m50,
+elastic,rust,500.0,200.0,16980787.195354685,16920140.05513886,17040208.86801601,171289.83395022928,1.0087272867837827,0.7070862586982704,PASS,criterion:crosslang_elastic/n500_m200,
 fpcr,rust,100.0,50.0,429940.1577552284,428378.03737343656,431991.00701818656,7270.204581814807,1.6909805819892376,0.8403424475661383,PASS,criterion:crosslang_fpcr/n100_m50,
 fpcr,rust,100.0,200.0,2007295.1553962454,1999876.9335308482,2016246.3301369254,32891.38831271741,1.6385925220959627,0.815495248024242,PASS,criterion:crosslang_fpcr/n100_m200,
 fpcr,rust,300.0,50.0,698689.1246097082,697339.6816735147,700509.2002741542,6392.65704814259,0.9149501291741968,0.45363788972814617,PASS,criterion:crosslang_fpcr/n300_m50,
@@ -141,76 +141,76 @@ basis_smoothing,python,100.0,50.0,370039.5184569061,,,,,,NA,python_runner,
 depth,python,100.0,50.0,1328655.3602665663,,,,,,NA,python_runner,
 functional_boxplot,python,100.0,50.0,1794300.4006519914,,,,,,NA,python_runner,
 fpcr,python,100.0,50.0,1308199.2417573929,,,,,,NA,python_runner,FPCR cross-library agreement corr=0.9495 @ n=100 (scikit-fda FPCA->OLS vs R fda.usc fregre.pc: related but not identical FPCR; NOT hard-gated — disclosed divergence for the Phase 116 report)
-elastic,python,100.0,50.0,3106441.1043189466,,,,,,NA,python_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
+elastic,python,100.0,50.0,2933601.80221498,,,,,,NA,python_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
 fpca,r_svd,100.0,50.0,1006226.0553240776,,,,,,NA,r_runner,
 basis_smoothing,r_svd,100.0,50.0,796299.9516166747,,,,,,NA,r_runner,
 depth,r_svd,100.0,50.0,829181.5174743533,,,,,,NA,r_runner,
 functional_boxplot,r_svd,100.0,50.0,2069598.9951491356,,,,,,NA,r_runner,
 fpcr,r_svd,100.0,50.0,36029915.44175893,,,,,,NA,r_runner,FPCR cross-library agreement corr=0.9495 @ n=100 (scikit-fda FPCA->OLS vs R fda.usc fregre.pc: related but not identical FPCR; NOT hard-gated — disclosed divergence for the Phase 116 report)
-elastic,r_svd,100.0,50.0,2783596.0499942303,,,,,,NA,r_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
+elastic,r_svd,100.0,50.0,1922218.9439460635,,,,,,NA,r_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
 fpca_native_r,r_native_pca_fd,100.0,50.0,7018742.035143077,,,,,,NA,r_runner,native pca.fd — B-spline coeff space; not gated
 fpca,python,100.0,200.0,3755231.0805767775,,,,,,NA,python_runner,FPCA fdars-vs-python subspace cos=0.9998 (hard-gated on fdars-vs-r=1.0; python DISCLOSED — scikit-fda trapezoidal vs fdars/R Simpson's quadrature tilts trailing PCs; Phase 116 finding)
 basis_smoothing,python,100.0,200.0,1460910.5209819973,,,,,,NA,python_runner,
 depth,python,100.0,200.0,3719753.5601444542,,,,,,NA,python_runner,
 functional_boxplot,python,100.0,200.0,4169964.4201435144,,,,,,NA,python_runner,
 fpcr,python,100.0,200.0,3721129.298210144,,,,,,NA,python_runner,FPCR cross-library agreement corr=0.9797 @ n=100 (scikit-fda FPCA->OLS vs R fda.usc fregre.pc: related but not identical FPCR; NOT hard-gated — disclosed divergence for the Phase 116 report)
-elastic,python,100.0,200.0,33616131.80022687,,,,,,NA,python_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
+elastic,python,100.0,200.0,36705423.2978262,,,,,,NA,python_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
 fpca,r_svd,100.0,200.0,5188684.09562856,,,,,,NA,r_runner,
 basis_smoothing,r_svd,100.0,200.0,1706928.1311705709,,,,,,NA,r_runner,
 depth,r_svd,100.0,200.0,2747753.9842948318,,,,,,NA,r_runner,
 functional_boxplot,r_svd,100.0,200.0,6682647.974230349,,,,,,NA,r_runner,
 fpcr,r_svd,100.0,200.0,85633466.54409543,,,,,,NA,r_runner,FPCR cross-library agreement corr=0.9797 @ n=100 (scikit-fda FPCA->OLS vs R fda.usc fregre.pc: related but not identical FPCR; NOT hard-gated — disclosed divergence for the Phase 116 report)
-elastic,r_svd,100.0,200.0,32529458.98566395,,,,,,NA,r_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
+elastic,r_svd,100.0,200.0,32645575.935021043,,,,,,NA,r_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
 fpca_native_r,r_native_pca_fd,100.0,200.0,7460006.978362799,,,,,,NA,r_runner,native pca.fd — B-spline coeff space; not gated
 fpca,python,300.0,50.0,1501164.1988530755,,,,,,NA,python_runner,FPCA fdars-vs-python subspace cos=0.9986 (hard-gated on fdars-vs-r=1.0; python DISCLOSED — scikit-fda trapezoidal vs fdars/R Simpson's quadrature tilts trailing PCs; Phase 116 finding)
 basis_smoothing,python,300.0,50.0,453307.02094361186,,,,,,NA,python_runner,
 depth,python,300.0,50.0,2660174.099728465,,,,,,NA,python_runner,
 functional_boxplot,python,300.0,50.0,3182734.0787276626,,,,,,NA,python_runner,
 fpcr,python,300.0,50.0,1630967.459641397,,,,,,NA,python_runner,FPCR cross-library agreement corr=0.8061 @ n=300 (scikit-fda FPCA->OLS vs R fda.usc fregre.pc: related but not identical FPCR; NOT hard-gated — disclosed divergence for the Phase 116 report)
-elastic,python,300.0,50.0,2876599.0980900824,,,,,,NA,python_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
+elastic,python,300.0,50.0,3025109.5071434975,,,,,,NA,python_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
 fpca,r_svd,300.0,50.0,1915175.4677295685,,,,,,NA,r_runner,
 basis_smoothing,r_svd,300.0,50.0,1643125.4334747791,,,,,,NA,r_runner,
 depth,r_svd,300.0,50.0,1762117.9576963186,,,,,,NA,r_runner,
 functional_boxplot,r_svd,300.0,50.0,4233255.051076412,,,,,,NA,r_runner,
 fpcr,r_svd,300.0,50.0,96773069.99219581,,,,,,NA,r_runner,FPCR cross-library agreement corr=0.8061 @ n=300 (scikit-fda FPCA->OLS vs R fda.usc fregre.pc: related but not identical FPCR; NOT hard-gated — disclosed divergence for the Phase 116 report)
-elastic,r_svd,300.0,50.0,1920785.0564271212,,,,,,NA,r_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
+elastic,r_svd,300.0,50.0,1923153.9918109775,,,,,,NA,r_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
 fpca_native_r,r_native_pca_fd,300.0,50.0,9172249.52718243,,,,,,NA,r_runner,native pca.fd — B-spline coeff space; not gated
 fpca,python,300.0,200.0,8759214.458987117,,,,,,NA,python_runner,FPCA fdars-vs-python subspace cos=0.9998 (hard-gated on fdars-vs-r=1.0; python DISCLOSED — scikit-fda trapezoidal vs fdars/R Simpson's quadrature tilts trailing PCs; Phase 116 finding)
 basis_smoothing,python,300.0,200.0,2828969.720285386,,,,,,NA,python_runner,
 depth,python,300.0,200.0,9692387.00112328,,,,,,NA,python_runner,
 functional_boxplot,python,300.0,200.0,10064157.098531723,,,,,,NA,python_runner,
 fpcr,python,300.0,200.0,9245875.598862767,,,,,,NA,python_runner,FPCR cross-library agreement corr=0.9236 @ n=300 (scikit-fda FPCA->OLS vs R fda.usc fregre.pc: related but not identical FPCR; NOT hard-gated — disclosed divergence for the Phase 116 report)
-elastic,python,300.0,200.0,33571499.795652926,,,,,,NA,python_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
+elastic,python,300.0,200.0,35599093.5000591,,,,,,NA,python_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
 fpca,r_svd,300.0,200.0,25560892.070643604,,,,,,NA,r_runner,
 basis_smoothing,r_svd,300.0,200.0,3132142.941467464,,,,,,NA,r_runner,
 depth,r_svd,300.0,200.0,6955235.498026013,,,,,,NA,r_runner,
 functional_boxplot,r_svd,300.0,200.0,14303159.026894718,,,,,,NA,r_runner,
 fpcr,r_svd,300.0,200.0,619725478.5220139,,,,,,NA,r_runner,FPCR cross-library agreement corr=0.9236 @ n=300 (scikit-fda FPCA->OLS vs R fda.usc fregre.pc: related but not identical FPCR; NOT hard-gated — disclosed divergence for the Phase 116 report)
-elastic,r_svd,300.0,200.0,32814927.981235087,,,,,,NA,r_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
+elastic,r_svd,300.0,200.0,36027855.006977916,,,,,,NA,r_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
 fpca_native_r,r_native_pca_fd,300.0,200.0,9048120.060469955,,,,,,NA,r_runner,native pca.fd — B-spline coeff space; not gated
 fpca,python,500.0,50.0,1270416.860934347,,,,,,NA,python_runner,FPCA fdars-vs-python subspace cos=0.9816 (hard-gated on fdars-vs-r=1.0; python DISCLOSED — scikit-fda trapezoidal vs fdars/R Simpson's quadrature tilts trailing PCs; Phase 116 finding)
 basis_smoothing,python,500.0,50.0,524877.5612562895,,,,,,NA,python_runner,
 depth,python,500.0,50.0,4073583.541903645,,,,,,NA,python_runner,
 functional_boxplot,python,500.0,50.0,4711878.281086683,,,,,,NA,python_runner,
 fpcr,python,500.0,50.0,1419919.6617119014,,,,,,NA,python_runner,FPCR cross-library agreement corr=0.8585 @ n=500 (scikit-fda FPCA->OLS vs R fda.usc fregre.pc: related but not identical FPCR; NOT hard-gated — disclosed divergence for the Phase 116 report)
-elastic,python,500.0,50.0,2882405.905984342,,,,,,NA,python_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
+elastic,python,500.0,50.0,3410065.3952918947,,,,,,NA,python_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
 fpca,r_svd,500.0,50.0,2872923.6219078302,,,,,,NA,r_runner,
 basis_smoothing,r_svd,500.0,50.0,2507293.946109712,,,,,,NA,r_runner,
 depth,r_svd,500.0,50.0,2787202.538456768,,,,,,NA,r_runner,
 functional_boxplot,r_svd,500.0,50.0,7057750.015519559,,,,,,NA,r_runner,
 fpcr,r_svd,500.0,50.0,153820508.50894302,,,,,,NA,r_runner,FPCR cross-library agreement corr=0.8585 @ n=500 (scikit-fda FPCA->OLS vs R fda.usc fregre.pc: related but not identical FPCR; NOT hard-gated — disclosed divergence for the Phase 116 report)
-elastic,r_svd,500.0,50.0,1918071.9973519444,,,,,,NA,r_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
+elastic,r_svd,500.0,50.0,1984041.0677716136,,,,,,NA,r_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
 fpca_native_r,r_native_pca_fd,500.0,50.0,10859740.024898201,,,,,,NA,r_runner,native pca.fd — B-spline coeff space; not gated
 fpca,python,500.0,200.0,12357190.698385239,,,,,,NA,python_runner,FPCA fdars-vs-python subspace cos=0.9994 (hard-gated on fdars-vs-r=1.0; python DISCLOSED — scikit-fda trapezoidal vs fdars/R Simpson's quadrature tilts trailing PCs; Phase 116 finding)
 basis_smoothing,python,500.0,200.0,4199099.540710449,,,,,,NA,python_runner,
 depth,python,500.0,200.0,15590635.018888861,,,,,,NA,python_runner,
 functional_boxplot,python,500.0,200.0,16615513.800643383,,,,,,NA,python_runner,
 fpcr,python,500.0,200.0,12635715.680662543,,,,,,NA,python_runner,FPCR cross-library agreement corr=0.7944 @ n=500 (scikit-fda FPCA->OLS vs R fda.usc fregre.pc: related but not identical FPCR; NOT hard-gated — disclosed divergence for the Phase 116 report)
-elastic,python,500.0,200.0,33542208.489961922,,,,,,NA,python_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
+elastic,python,500.0,200.0,38200852.29817778,,,,,,NA,python_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
 fpca,r_svd,500.0,200.0,41017409.064807,,,,,,NA,r_runner,
 basis_smoothing,r_svd,500.0,200.0,4323923.0290055275,,,,,,NA,r_runner,
 depth,r_svd,500.0,200.0,8854754.618369043,,,,,,NA,r_runner,
 functional_boxplot,r_svd,500.0,200.0,21627053.50201577,,,,,,NA,r_runner,
 fpcr,r_svd,500.0,200.0,1049903674.5750345,,,,,,NA,r_runner,FPCR cross-library agreement corr=0.7944 @ n=500 (scikit-fda FPCA->OLS vs R fda.usc fregre.pc: related but not identical FPCR; NOT hard-gated — disclosed divergence for the Phase 116 report)
-elastic,r_svd,500.0,200.0,32517355.05182296,,,,,,NA,r_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
+elastic,r_svd,500.0,200.0,37229353.09633613,,,,,,NA,r_runner,Karcher-mean elastic excluded from grid baseline: noise-gated (RSD 29-46%); anchor uses pairwise elastic_align_pair
 fpca_native_r,r_native_pca_fd,500.0,200.0,9448572.003748268,,,,,,NA,r_runner,native pca.fd — B-spline coeff space; not gated
