@@ -415,6 +415,13 @@ fn constrained_srsfs(
 /// [`elastic_align_pair_constrained`]; without landmarks this is
 /// [`elastic_align_pair_with_config`](super::elastic_align_pair_with_config).
 ///
+/// Landmark pairs are only checked for finiteness: pairs that are out of
+/// order, outside the domain or snap onto an already used grid row or column
+/// are silently dropped (see `enforced_landmarks`). Prefer
+/// [`try_elastic_align_pair_constrained_with_config`], which reports such
+/// pairs as an [`FdarError`] and gives the same result on valid input; it is
+/// the candidate to replace this function at 1.0.
+///
 /// # Errors
 /// [`FdarError::InvalidDimension`] if `f1`, `f2`, `argvals` differ in length
 /// or have < 2 points; [`FdarError::InvalidParameter`] for a non-increasing
@@ -609,7 +616,7 @@ fn check_all_finite(values: &[f64], parameter: &'static str) -> Result<(), FdarE
 /// Shared checks of the fallible pairwise functions: `f1`, `f2` and `argvals`
 /// have the same length `m >= 2`, `argvals` is finite and strictly
 /// increasing, the curves are finite and `lambda` is finite and `>= 0`.
-fn validate_pair_inputs(
+pub(super) fn validate_pair_inputs(
     f1: &[f64],
     f2: &[f64],
     argvals: &[f64],
@@ -900,6 +907,84 @@ pub fn try_elastic_align_pair_with_landmarks(
     Ok(elastic_align_pair_constrained(
         f1, f2, argvals, &pairs, lambda,
     ))
+}
+
+/// [`elastic_align_pair_constrained_with_config`] rejecting inconsistent input.
+///
+/// Fallible-input counterpart of [`elastic_align_pair_constrained_with_config`]:
+/// on valid input it returns exactly the same [`ConstrainedAlignmentResult`]
+/// (bit for bit); landmark pairs that the existing function silently drops
+/// (out of order, outside the domain, or snapping onto an already used grid row
+/// or column) are reported as an error instead, with the same checks as
+/// [`try_elastic_align_pair_constrained`]. It is the candidate to replace
+/// [`elastic_align_pair_constrained_with_config`] at 1.0.
+///
+/// A pair that snaps to the start `(argvals[0], argvals[0])` or the end
+/// `(argvals[m-1], argvals[m-1])` is always satisfied and does not appear in
+/// `enforced_landmarks`; every other pair is enforced. Empty `landmark_pairs`
+/// gives the unconstrained
+/// [`elastic_align_pair_with_config`](super::elastic_align_pair_with_config).
+///
+/// # Arguments
+/// * `f1` — Target curve (length m), finite
+/// * `f2` — Curve to align (length m), finite
+/// * `argvals` — Evaluation points (length m ≥ 2), finite and strictly increasing
+/// * `landmark_pairs` — `(target_t, source_t)` pairs, finite, in
+///   `[argvals[0], argvals[m-1]]` and strictly increasing in both coordinates
+/// * `cfg` — Warp optimiser configuration (as in
+///   [`elastic_align_pair_constrained_with_config`])
+///
+/// # Errors
+/// * [`FdarError::InvalidDimension`] — `f1` or `f2` does not have
+///   `argvals.len()` values, or `m < 2`.
+/// * [`FdarError::InvalidParameter`] — `argvals` is not finite or not strictly
+///   increasing, `f1` / `f2` contains a non-finite value, `cfg` is invalid
+///   (including `band_frac > 0` with landmarks and RBFGS + `Geodesic` with
+///   `λ > 0`), or a landmark pair (`parameter = "landmark_pairs"`, message
+///   names the pair) is not finite, lies outside the domain, is not strictly
+///   after the previous pair in both coordinates, snaps to a grid point on the
+///   domain boundary in only one coordinate, or snaps to the same grid row or
+///   column as the previous pair.
+///
+/// # Examples
+/// ```
+/// use fdars_core::alignment::{
+///     elastic_align_pair_constrained_with_config,
+///     try_elastic_align_pair_constrained_with_config, WarpOptimConfig,
+/// };
+///
+/// let t: Vec<f64> = (0..81).map(|i| i as f64 / 80.0).collect();
+/// let f1: Vec<f64> = t.iter().map(|&s| (-(s - 0.3).powi(2) / 0.005).exp()).collect();
+/// let f2: Vec<f64> = t.iter().map(|&s| (-(s - 0.4).powi(2) / 0.005).exp()).collect();
+/// let cfg = WarpOptimConfig::default();
+/// let res = try_elastic_align_pair_constrained_with_config(&f1, &f2, &t, &[(0.3, 0.4)], &cfg)
+///     .unwrap();
+/// assert_eq!(res.enforced_landmarks, vec![(t[24], t[32])]);
+///
+/// // The existing function silently drops the second (out-of-order) pair ...
+/// let bad = [(0.5, 0.6), (0.3, 0.4)];
+/// let old = elastic_align_pair_constrained_with_config(&f1, &f2, &t, &bad, &cfg).unwrap();
+/// assert_eq!(old.enforced_landmarks.len(), 1);
+/// // ... the fallible one reports it.
+/// assert!(try_elastic_align_pair_constrained_with_config(&f1, &f2, &t, &bad, &cfg).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_align_pair_constrained_with_config(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    landmark_pairs: &[(f64, f64)],
+    cfg: &WarpOptimConfig,
+) -> Result<ConstrainedAlignmentResult, FdarError> {
+    check_grid(argvals, f1.len(), "f1")?;
+    check_grid(argvals, f2.len(), "f2")?;
+    check_all_finite(argvals, "argvals")?;
+    check_all_finite(f1, "f1")?;
+    check_all_finite(f2, "f2")?;
+    cfg.validate()?;
+    check_pair_values(landmark_pairs, argvals)?;
+    check_pair_snapping(landmark_pairs, argvals)?;
+    elastic_align_pair_constrained_with_config(f1, f2, argvals, landmark_pairs, cfg)
 }
 
 #[cfg(test)]

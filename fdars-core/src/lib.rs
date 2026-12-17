@@ -341,6 +341,7 @@ pub use alignment::{
     elastic_align_pair_nd_with_config, elastic_distance_nd_with_config,
     karcher_mean_closed_with_config, karcher_mean_nd_with_config, karcher_median_with_config,
     robust_karcher_mean_with_config, try_elastic_align_pair_constrained,
+    try_elastic_align_pair_constrained_with_config, try_elastic_align_pair_penalized,
     try_elastic_align_pair_with_landmarks, WarpLambdaScale,
 };
 pub use alignment::{

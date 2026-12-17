@@ -13,6 +13,18 @@ Changed below).
 
 ## [Unreleased]
 
+### Added
+
+- **Fallible `try_elastic_align_pair_constrained_with_config` and
+  `try_elastic_align_pair_penalized` (GH #105).** Result-returning siblings in the
+  pattern of GH #90 / #94, bit-identical to the existing functions on valid input.
+  The constrained one rejects landmark pairs that `elastic_align_pair_constrained_with_config`
+  silently drops (out of order, outside the domain, snapping onto an already used grid
+  row/column or onto the boundary in one coordinate) and non-finite curves / grids; the
+  penalized one validates lengths, grid, finiteness, `lambda` and `second_order_weight`
+  (the documented smoothing-weight floors are kept). The old functions' docs point to
+  them as 1.0 replacement candidates. Re-exported from `alignment` and the crate root.
+
 ### Performance
 
 - **Default elastic DP ~4× faster, bit-identical (GH #103).** The piecewise-linear

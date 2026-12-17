@@ -737,6 +737,12 @@ fn tikhonov_smooth_gamma(gamma: &[f64], argvals: &[f64], alpha: f64, n_iter: usi
 /// [`elastic_align_pair_with_config`] (`WarpOptimMethod::Rbfgs` +
 /// `WarpObjectivePenalty::Roughness`); see [`WarpPenaltyType`].
 ///
+/// This function does not validate its input (mismatched lengths, non-finite
+/// values or a negative `second_order_weight` are not reported). Prefer
+/// [`try_elastic_align_pair_penalized`], which returns a contextual
+/// [`FdarError`] instead and gives the same result on valid input; it is the
+/// candidate to replace this function at 1.0.
+///
 /// # Arguments
 /// * `f1` — Target curve (length m)
 /// * `f2` — Curve to align (length m)
@@ -799,6 +805,82 @@ pub fn elastic_align_pair_penalized(
         f_aligned,
         distance,
     }
+}
+
+/// [`elastic_align_pair_penalized`] with input validation.
+///
+/// Fallible counterpart of [`elastic_align_pair_penalized`]: on valid input
+/// it returns exactly the same [`AlignmentResult`] (bit for bit); invalid
+/// input is reported as an error instead of producing a silently wrong or
+/// non-finite result. It is the candidate to replace
+/// [`elastic_align_pair_penalized`] at 1.0 (new code should rather put the
+/// curvature penalty into the objective, see [`elastic_align_pair_penalized`]).
+///
+/// The smoothing weights keep the documented floors of
+/// [`elastic_align_pair_penalized`]: [`WarpPenaltyType::SecondOrder`] smooths
+/// with weight `max(lambda, 0.01)`, [`WarpPenaltyType::Combined`] with
+/// `max(second_order_weight, 1e-6)`, and the effective per-iteration weight is
+/// capped at `0.5`.
+///
+/// # Arguments
+/// * `f1` — Target curve (length m), finite
+/// * `f2` — Curve to align (length m), finite
+/// * `argvals` — Evaluation points (length m ≥ 2), finite and strictly increasing
+/// * `lambda` — First-order penalty weight, finite and `>= 0`
+/// * `penalty_type` — Which penalty type to apply; `second_order_weight` of
+///   [`WarpPenaltyType::Combined`] must be finite and `>= 0`
+///
+/// # Errors
+/// * [`FdarError::InvalidDimension`] — `f1` or `f2` does not have
+///   `argvals.len()` values, or `m < 2`.
+/// * [`FdarError::InvalidParameter`] — `argvals` is not finite or not strictly
+///   increasing, `f1` / `f2` contains a non-finite value (message names the
+///   index), `lambda` is negative or not finite, or `second_order_weight` is
+///   negative or not finite.
+///
+/// # Examples
+/// ```
+/// use fdars_core::alignment::{
+///     elastic_align_pair_penalized, try_elastic_align_pair_penalized, WarpPenaltyType,
+/// };
+///
+/// let t: Vec<f64> = (0..30).map(|i| i as f64 / 29.0).collect();
+/// let f1: Vec<f64> = t.iter().map(|&s| (s * 6.0).sin()).collect();
+/// let f2: Vec<f64> = t.iter().map(|&s| ((s + 0.1) * 6.0).sin()).collect();
+/// let kind = WarpPenaltyType::SecondOrder;
+/// let r = try_elastic_align_pair_penalized(&f1, &f2, &t, 0.1, kind).unwrap();
+/// assert_eq!(r, elastic_align_pair_penalized(&f1, &f2, &t, 0.1, kind));
+///
+/// // A curve of the wrong length is an error instead of a silent misalignment.
+/// assert!(try_elastic_align_pair_penalized(&f1[..29], &f2, &t, 0.1, kind).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_align_pair_penalized(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    lambda: f64,
+    penalty_type: WarpPenaltyType,
+) -> Result<AlignmentResult, FdarError> {
+    super::constrained::validate_pair_inputs(f1, f2, argvals, lambda)?;
+    if let WarpPenaltyType::Combined {
+        second_order_weight,
+    } = penalty_type
+    {
+        if !second_order_weight.is_finite() || second_order_weight < 0.0 {
+            return Err(FdarError::InvalidParameter {
+                parameter: "second_order_weight",
+                message: format!("must be finite and >= 0, got {second_order_weight}"),
+            });
+        }
+    }
+    Ok(elastic_align_pair_penalized(
+        f1,
+        f2,
+        argvals,
+        lambda,
+        penalty_type,
+    ))
 }
 
 #[cfg(test)]
