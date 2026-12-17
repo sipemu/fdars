@@ -608,9 +608,10 @@ fn bias_adjusted(
     kind: PermdispType,
     seed: u64,
 ) -> super::PermdispResult {
-    let mut cfg = PermdispConfig::default();
-    cfg.kind = kind;
-    cfg.bias_adjust = true;
+    let cfg = PermdispConfig {
+        kind,
+        bias_adjust: true,
+    };
     permdisp_with_config(d, l, None, 9999, seed, &cfg).unwrap()
 }
 
@@ -849,8 +850,10 @@ fn permdisp_with_config_consistency() {
         sizes[g] += 1;
     }
     for kind in [PermdispType::Centroid, PermdispType::Median] {
-        let mut cfg = PermdispConfig::default();
-        cfg.kind = kind;
+        let mut cfg = PermdispConfig {
+            kind,
+            bias_adjust: false,
+        };
         let raw = permdisp_with_config(&d, &l, None, 199, 3, &cfg).unwrap();
         assert_eq!(raw, permdisp_with(&d, &l, None, 199, 3, kind).unwrap());
         cfg.bias_adjust = true;
@@ -869,8 +872,10 @@ fn permdisp_bias_adjust_rejects_singleton_group() {
     let d = case_d();
     let mut l = LABELS_D.to_vec();
     l[5] = 7; // a group with one observation
-    let mut cfg = PermdispConfig::default();
-    cfg.bias_adjust = true;
+    let mut cfg = PermdispConfig {
+        bias_adjust: true,
+        ..PermdispConfig::default()
+    };
     let e = permdisp_with_config(&d, &l, None, 9, 1, &cfg).unwrap_err();
     match e {
         crate::error::FdarError::InvalidParameter { parameter, message } => {

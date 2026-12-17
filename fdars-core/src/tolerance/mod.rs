@@ -35,6 +35,8 @@ mod elastic_golden;
 #[cfg(test)]
 mod elastic_pca_region_tests;
 #[cfg(test)]
+mod exceedance_adapter_tests;
+#[cfg(test)]
 mod exceedance_tests;
 #[cfg(test)]
 mod tests;

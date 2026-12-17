@@ -1,5 +1,7 @@
 use super::{ConformalAnomalyResult, ToleranceBand};
+use crate::conformal::PartialConformalPrediction;
 use crate::error::FdarError;
+use crate::inference::ScbTwoSampleBand;
 use crate::matrix::FdMatrix;
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -169,6 +171,12 @@ pub struct BandExceedanceResult {
 /// * [`ConformalAnomalyResult::exceedance_regions`] — localise the curves of an
 ///   [`elastic_conformal_anomaly`] run in a band; the flag is the elastic
 ///   conformal decision.
+/// * [`PartialConformalPrediction::exceedance_regions`] — where a realised
+///   aligned curve leaves the amplitude band of a partial-curve conformal
+///   prediction.
+/// * [`ScbTwoSampleBand::exceedance_regions`] — where the estimated mean
+///   difference of a two-sample SCB is significantly above / below a null
+///   difference function (zero by default).
 ///
 /// # Example
 ///
@@ -326,6 +334,215 @@ impl ConformalAnomalyResult {
         res.n_flagged = self.flags.iter().filter(|&&f| f).count();
         Ok(res)
     }
+}
+
+impl PartialConformalPrediction {
+    /// Exceedance regions of realised aligned curves with respect to the
+    /// amplitude prediction band (`amplitude_lower` / `amplitude_upper`); see
+    /// [`band_exceedance_regions`].
+    ///
+    /// **The curve.** The band predicts the *aligned* curve `f ∘ γ*`, where
+    /// `γ*` registers the complete curve `f` to the model template exactly as
+    /// the calibration curves were registered:
+    /// `elastic_align_pair(&model.template, &f, &model.argvals, config.lambda).f_aligned`
+    /// (for a fully observed predicted curve this is
+    /// `full_registration.f_aligned`). Pass such aligned curves as the rows of
+    /// `aligned` — typically the completion of the partially observed curve
+    /// once it becomes available. The band lives in the aligned (amplitude)
+    /// space; phase deviations are judged by
+    /// [`phase_set_contains`](Self::phase_set_contains), not here.
+    ///
+    /// **The flag.** [`CurveExceedance::flagged`] = outside the band at a grid
+    /// point. For [`PartialAmplitudeBand::Simultaneous`] this is a calibrated
+    /// decision (the band covers the whole aligned curve with probability
+    /// `≥ 1 − alpha`, so a curve from the calibration distribution is flagged
+    /// with probability `≤ alpha`); for the default pointwise band the
+    /// guarantee holds per grid point only, so flags and regions are
+    /// descriptive.
+    ///
+    /// # Errors
+    /// As [`band_exceedance_regions`] (`argvals` must be the model grid, of
+    /// length `m`); [`FdarError::InvalidParameter`]
+    /// (`parameter = "amplitude band"`) if the band is unbounded or not finite
+    /// at a grid point (the conformal set is unbounded there).
+    ///
+    /// # Example
+    /// ```
+    /// use fdars_core::conformal::{
+    ///     partial_conformal_fit, partial_conformal_predict, PartialAmplitudeBand,
+    ///     PartialConformalConfig,
+    /// };
+    /// use fdars_core::matrix::FdMatrix;
+    /// use fdars_core::tolerance::{ExceedanceConfig, ExceedanceSide};
+    ///
+    /// let m = 21;
+    /// let t: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+    /// let mut data = FdMatrix::zeros(24, m);
+    /// for i in 0..24 {
+    ///     let a = 0.8 + 0.4 * (i as f64 / 24.0);
+    ///     for j in 0..m {
+    ///         data[(i, j)] = a * (-(t[j] - 0.5).powi(2) / 0.02).exp();
+    ///     }
+    /// }
+    /// let mut cfg = PartialConformalConfig::default();
+    /// cfg.alpha = 0.25;
+    /// cfg.band = PartialAmplitudeBand::Simultaneous;
+    /// let model = partial_conformal_fit(&data, &t, &cfg).unwrap();
+    /// let pred = partial_conformal_predict(&model, &data.row(0)[..12], &cfg).unwrap();
+    /// // An aligned curve with a spike far above the band at t = 0.75.
+    /// let mut y = pred.amplitude_center.clone();
+    /// y[15] = pred.amplitude_upper[15] + 1.0;
+    /// let aligned = FdMatrix::from_slice(&y, 1, m).unwrap();
+    /// let res = pred.exceedance_regions(&aligned, &t, &ExceedanceConfig::default()).unwrap();
+    /// let c = &res.curves[0];
+    /// assert!(c.flagged);
+    /// assert_eq!(c.regions[0].side, ExceedanceSide::Above);
+    /// assert!(c.regions[0].start < 0.75 && c.regions[0].end > 0.75);
+    /// ```
+    ///
+    /// [`PartialAmplitudeBand::Simultaneous`]: crate::conformal::PartialAmplitudeBand::Simultaneous
+    #[must_use = "computes per-curve exceedance regions; use the result"]
+    pub fn exceedance_regions(
+        &self,
+        aligned: &FdMatrix,
+        argvals: &[f64],
+        config: &ExceedanceConfig,
+    ) -> Result<BandExceedanceResult, FdarError> {
+        let (lower, upper) = (&self.amplitude_lower, &self.amplitude_upper);
+        if let Some(j) = (0..lower.len().min(upper.len()))
+            .find(|&j| !lower[j].is_finite() || !upper[j].is_finite())
+        {
+            return Err(FdarError::InvalidParameter {
+                parameter: "amplitude band",
+                message: format!(
+                    "the band is not finite at grid point {j} ([{}, {}]): the conformal \
+                     set is unbounded there",
+                    lower[j], upper[j]
+                ),
+            });
+        }
+        band_exceedance_regions(aligned, argvals, lower, upper, config)
+    }
+}
+
+impl ScbTwoSampleBand {
+    /// Regions where the estimated mean difference is significantly above or
+    /// below a null difference function `δ₀(t)` (zero by default); see
+    /// [`band_exceedance_regions`].
+    ///
+    /// **The curve.** A two-sample SCB is a band for one function — the mean
+    /// difference `mean_a − mean_b` — not a band that new curves fall into.
+    /// The curve examined here is therefore the **estimated difference**
+    /// [`estimate`](ScbTwoSampleBand::estimate), and the band is the
+    /// null-centred acceptance band `δ₀(t) ± half_width(t)` (the band's
+    /// half-width moved onto the null). Because the confidence band is
+    /// `estimate ± half_width`, the estimate leaves the acceptance band at `t`
+    /// exactly when the confidence band excludes `δ₀(t)`:
+    ///
+    /// * [`ExceedanceSide::Above`] ⇔ `lower(t) > δ₀(t)` — `mean_a − mean_b` is
+    ///   significantly **above** `δ₀` (for `δ₀ = 0`: `mean_a > mean_b`,
+    ///   [`SignificanceDirection::Positive`]);
+    /// * [`ExceedanceSide::Below`] ⇔ `upper(t) < δ₀(t)`.
+    ///
+    /// With `null_difference = None` (`δ₀ ≡ 0`) the grid extent of the regions
+    /// (`start_idx` / `end_idx`, side) is exactly the existing
+    /// [`regions`](ScbTwoSampleBand::regions) and
+    /// [`CurveExceedance::flagged`] equals
+    /// [`rejected`](ScbTwoSampleBand::rejected) — the simultaneous (family-wise
+    /// over the grid) test decision. The result adds interpolated start / end
+    /// points, durations, the area between the estimate and the acceptance band
+    /// and `max_deviation_bandwidths = |estimate − δ₀| / half_width − 1` (the
+    /// standardised excursion minus one; its maximum over the regions is
+    /// `statistic − 1`). The result has a single curve.
+    ///
+    /// # Arguments
+    /// * `argvals` — the grid passed to
+    ///   [`scb_two_sample_band`](crate::inference::scb_two_sample_band) (length `m`)
+    /// * `null_difference` — `δ₀(t)` on the grid (length `m`, finite), `None` = 0
+    /// * `config` — [`ExceedanceConfig`]
+    ///
+    /// # Errors
+    /// As [`band_exceedance_regions`]; [`FdarError::InvalidDimension`] /
+    /// [`FdarError::InvalidParameter`] (`parameter = "null_difference"`) if
+    /// `null_difference` does not have `m` values or is not finite.
+    ///
+    /// # Example
+    /// ```
+    /// use fdars_core::inference::scb_two_sample_band;
+    /// use fdars_core::tolerance::{ExceedanceConfig, ExceedanceSide, MultiplierDistribution};
+    /// use fdars_core::FdMatrix;
+    ///
+    /// let m = 40;
+    /// let t: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+    /// let (mut a, mut b) = (FdMatrix::zeros(30, m), FdMatrix::zeros(30, m));
+    /// for i in 0..30 {
+    ///     for j in 0..m {
+    ///         let noise = 0.1 * (((i * 31 + j * 17) % 13) as f64 / 6.0 - 1.0);
+    ///         a[(i, j)] = t[j] + (-((t[j] - 0.7) / 0.08).powi(2)).exp() + noise;
+    ///         b[(i, j)] = t[j] - 0.5 * noise;
+    ///     }
+    /// }
+    /// let band = scb_two_sample_band(&a, &b, &t, 0.05, 300, 0.95,
+    ///     MultiplierDistribution::Gaussian).unwrap();
+    /// let res = band.exceedance_regions(&t, None, &ExceedanceConfig::default()).unwrap();
+    /// let c = &res.curves[0];
+    /// assert_eq!(c.flagged, band.rejected);
+    /// let r = &c.regions[0];
+    /// assert_eq!(r.side, ExceedanceSide::Above); // mean_a > mean_b around t = 0.7
+    /// assert_eq!((r.start_idx, r.end_idx), (band.regions[0].start_idx, band.regions[0].end_idx));
+    /// ```
+    ///
+    /// [`SignificanceDirection::Positive`]: crate::regions::SignificanceDirection::Positive
+    #[must_use = "computes the exceedance regions of the mean difference; use the result"]
+    pub fn exceedance_regions(
+        &self,
+        argvals: &[f64],
+        null_difference: Option<&[f64]>,
+        config: &ExceedanceConfig,
+    ) -> Result<BandExceedanceResult, FdarError> {
+        let m = self.estimate.len();
+        let zero;
+        let null = match null_difference {
+            Some(d) => {
+                check_null_difference(d, m)?;
+                d
+            }
+            None => {
+                zero = vec![0.0; m];
+                &zero[..]
+            }
+        };
+        let lower: Vec<f64> = null
+            .iter()
+            .zip(&self.half_width)
+            .map(|(&d, &h)| d - h)
+            .collect();
+        let upper: Vec<f64> = null
+            .iter()
+            .zip(&self.half_width)
+            .map(|(&d, &h)| d + h)
+            .collect();
+        let estimate = FdMatrix::from_slice(&self.estimate, 1, m)?;
+        band_exceedance_regions(&estimate, argvals, &lower, &upper, config)
+    }
+}
+
+/// `δ₀` has `m` finite values.
+fn check_null_difference(d: &[f64], m: usize) -> Result<(), FdarError> {
+    if d.len() != m {
+        return Err(FdarError::InvalidDimension {
+            parameter: "null_difference",
+            expected: format!("{m} values (grid points of the band)"),
+            actual: format!("{}", d.len()),
+        });
+    }
+    if let Some(j) = d.iter().position(|v| !v.is_finite()) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "null_difference",
+            message: format!("value at index {j} is not finite ({})", d[j]),
+        });
+    }
+    Ok(())
 }
 
 // ─── Internals ──────────────────────────────────────────────────────────────

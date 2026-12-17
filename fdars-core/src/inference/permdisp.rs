@@ -193,8 +193,10 @@ pub(crate) fn permdisp_blocked(
     seed: u64,
     kind: PermdispType,
 ) -> PermdispResult {
-    let mut cfg = PermdispConfig::default();
-    cfg.kind = kind;
+    let cfg = PermdispConfig {
+        kind,
+        ..PermdispConfig::default()
+    };
     permdisp_blocked_cfg(dist, ids, k, blocks, n_perm, seed, &cfg)
 }
 

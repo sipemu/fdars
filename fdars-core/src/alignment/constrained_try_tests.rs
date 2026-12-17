@@ -316,25 +316,28 @@ fn with_landmarks_rejects_inconsistent_input() {
 
 fn cfg_variants() -> Vec<WarpOptimConfig> {
     use crate::alignment::{DpEdgeCost, WarpObjectivePenalty};
-    let mut out = vec![WarpOptimConfig::default()];
-    let mut c = WarpOptimConfig::default();
-    c.lambda = 0.3;
-    out.push(c);
-    let mut c = WarpOptimConfig::default();
-    c.lambda = 0.2;
-    c.penalty = WarpObjectivePenalty::L2Psi;
-    c.dp_cost = DpEdgeCost::PiecewiseLinear;
-    c.nbhd_dim = 5;
-    out.push(c);
-    let mut c = WarpOptimConfig::default();
-    c.method = WarpOptimMethod::Rbfgs;
-    out.push(c);
-    let mut c = WarpOptimConfig::default();
-    c.method = WarpOptimMethod::Rbfgs;
-    c.penalty = WarpObjectivePenalty::Roughness;
-    c.lambda = 0.05;
-    out.push(c);
-    out
+    let d = WarpOptimConfig::default;
+    vec![
+        d(),
+        WarpOptimConfig { lambda: 0.3, ..d() },
+        WarpOptimConfig {
+            lambda: 0.2,
+            penalty: WarpObjectivePenalty::L2Psi,
+            dp_cost: DpEdgeCost::PiecewiseLinear,
+            nbhd_dim: 5,
+            ..d()
+        },
+        WarpOptimConfig {
+            method: WarpOptimMethod::Rbfgs,
+            ..d()
+        },
+        WarpOptimConfig {
+            method: WarpOptimMethod::Rbfgs,
+            penalty: WarpObjectivePenalty::Roughness,
+            lambda: 0.05,
+            ..d()
+        },
+    ]
 }
 
 #[test]
@@ -438,16 +441,22 @@ fn with_config_rejects_bad_input() {
     expect_param(call(&f, &g_inf, &t, &[(0.5, 0.55)], &cfg), "f2", false);
     // The old function accepts the non-finite curve without complaint.
     assert!(elastic_align_pair_constrained_with_config(&f_nan, &g, &t, &[], &cfg).is_ok());
-    let mut c = WarpOptimConfig::default();
-    c.lambda = -1.0;
+    let c = WarpOptimConfig {
+        lambda: -1.0,
+        ..WarpOptimConfig::default()
+    };
     expect_param(call(&f, &g, &t, &[], &c), "lambda", false);
-    let mut c = WarpOptimConfig::default();
-    c.band_frac = 0.2;
+    let c = WarpOptimConfig {
+        band_frac: 0.2,
+        ..WarpOptimConfig::default()
+    };
     expect_param(call(&f, &g, &t, &[(0.5, 0.55)], &c), "band_frac", false);
-    let mut c = WarpOptimConfig::default();
-    c.method = WarpOptimMethod::Rbfgs;
-    c.penalty = WarpObjectivePenalty::Geodesic;
-    c.lambda = 0.1;
+    let c = WarpOptimConfig {
+        method: WarpOptimMethod::Rbfgs,
+        penalty: WarpObjectivePenalty::Geodesic,
+        lambda: 0.1,
+        ..WarpOptimConfig::default()
+    };
     expect_param(call(&f, &g, &t, &[(0.5, 0.55)], &c), "penalty", false);
     let msg = expect_param(
         call(&f, &g, &t, &[(f64::NAN, 0.5)], &cfg),

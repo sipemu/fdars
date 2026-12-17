@@ -27,6 +27,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   dispersions, F, parametric p) on Euclidean and non-Euclidean cases. Default unchanged
   (`permdisp` / `permdisp_with` untouched); singleton groups are rejected when adjusting.
 
+- **Exceedance-region adapters for partial conformal and two-sample SCB bands (GH #105).**
+  `PartialConformalPrediction::exceedance_regions(&aligned, &argvals, &cfg)` localises
+  where realised aligned curves `f ∘ γ*` leave the amplitude prediction band (calibrated
+  flag for the simultaneous band; unbounded bands are reported as an error).
+  `ScbTwoSampleBand::exceedance_regions(&argvals, null_difference, &cfg)` treats the
+  estimated mean difference as the curve and `δ₀ ± half_width` as the band, so regions are
+  exactly where the SCB excludes `δ₀` (`None` = 0 reproduces `regions` / `rejected`; adds
+  interpolated start/end, durations, areas and standardised excursions).
+
 ### Performance
 
 - **Default elastic DP ~4× faster, bit-identical (GH #103).** The piecewise-linear
