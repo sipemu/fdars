@@ -28,6 +28,9 @@
 //! median** instead (vegan's default `type = "median"`), which requires the
 //! explicit PCoA embedding (see `permdisp_median.rs`).
 //!
+//! [`permdisp_with_config`] additionally offers vegan's small-sample correction
+//! `bias.adjust = TRUE` (`zᵢ · √(n_g/(n_g − 1))`) for both centre types.
+//!
 //! PERMDISP complements PERMANOVA: PERMANOVA is sensitive to both location and
 //! dispersion differences, so a significant PERMANOVA with a non-significant
 //! PERMDISP points to a location effect.
@@ -58,6 +61,34 @@ pub enum PermdispType {
     /// of R `optim(method = "BFGS")` with its default tolerances), so results
     /// agree with vegan rather than with a fully converged spatial median.
     Median,
+}
+
+/// Options of [`permdisp_with_config`] (vegan `betadisper(type = , bias.adjust = )`).
+///
+/// The default (`Centroid`, no bias adjustment) is exactly [`permdisp`].
+///
+/// # Examples
+/// ```
+/// use fdars_core::inference::{PermdispConfig, PermdispType};
+///
+/// let mut cfg = PermdispConfig::default();
+/// cfg.kind = PermdispType::Median;
+/// cfg.bias_adjust = true; // vegan betadisper(type = "median", bias.adjust = TRUE)
+/// assert!(cfg.bias_adjust);
+/// ```
+#[derive(Debug, Clone, PartialEq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct PermdispConfig {
+    /// Group centre (default [`PermdispType::Centroid`]).
+    pub kind: PermdispType,
+    /// Small-sample bias correction of vegan `betadisper(bias.adjust = TRUE)`
+    /// (Stier et al. 2013): every distance `zᵢ` is multiplied by
+    /// `√(n_g / (n_g − 1))`, `n_g` = size of the observation's group, before
+    /// the ANOVA and the residual permutations (as `permutest()` uses the
+    /// adjusted distances). Requires every group to have at least 2
+    /// observations. Default `false`.
+    pub bias_adjust: bool,
 }
 
 /// Result of a PERMDISP test (distances to group centroids or spatial medians).
@@ -162,11 +193,42 @@ pub(crate) fn permdisp_blocked(
     seed: u64,
     kind: PermdispType,
 ) -> PermdispResult {
+    let mut cfg = PermdispConfig::default();
+    cfg.kind = kind;
+    permdisp_blocked_cfg(dist, ids, k, blocks, n_perm, seed, &cfg)
+}
+
+/// Multiply each `zᵢ` by `√(n_g / (n_g − 1))` (vegan `bias.adjust = TRUE`).
+/// Groups must have at least 2 members (checked by the caller).
+fn bias_adjust_distances(z: &mut [f64], ids: &[usize], k: usize) {
+    let mut sizes = vec![0usize; k];
+    for &g in ids {
+        sizes[g] += 1;
+    }
+    for (v, &g) in z.iter_mut().zip(ids) {
+        let ng = sizes[g] as f64;
+        *v *= (ng / (ng - 1.0)).sqrt();
+    }
+}
+
+/// [`permdisp_blocked`] with the full option set.
+fn permdisp_blocked_cfg(
+    dist: &FdMatrix,
+    ids: &[usize],
+    k: usize,
+    blocks: Option<&[Vec<usize>]>,
+    n_perm: usize,
+    seed: u64,
+    cfg: &PermdispConfig,
+) -> PermdispResult {
     let n = dist.nrows();
-    let z = match kind {
+    let mut z = match cfg.kind {
         PermdispType::Centroid => centroid_distances(dist, ids, k),
         PermdispType::Median => median_distances(dist, ids, k),
     };
+    if cfg.bias_adjust {
+        bias_adjust_distances(&mut z, ids, k);
+    }
     let (f_obs, means) = anova_f(&z, ids, k);
     let resid: Vec<f64> = z.iter().zip(ids).map(|(&v, &g)| v - means[g]).collect();
     let p_value = permutation_p(
@@ -335,4 +397,100 @@ pub fn permdisp_with(
         seed,
         kind,
     ))
+}
+
+/// PERMDISP with all vegan `betadisper()` options of [`PermdispConfig`]:
+/// group centre (`type`) and small-sample bias adjustment (`bias.adjust`).
+///
+/// With `PermdispConfig::default()` this is exactly [`permdisp`]; with
+/// `bias_adjust = false` it is [`permdisp_with`]`(.., cfg.kind)`. With
+/// `bias_adjust = true` each distance to the group centre is multiplied by
+/// `√(n_g / (n_g − 1))` (vegan 2.7.8 `betadisper(.., bias.adjust = TRUE)`,
+/// for both centre types), which removes the downward bias of the dispersion
+/// of small groups (Stier et al. 2013); the F statistic, the parametric
+/// p-value and the residual-permutation p-value are then computed from the
+/// adjusted distances, as `anova()` / `permutest()` do in vegan.
+///
+/// # Arguments
+/// * `dist` — Symmetric `N × N` distance matrix with zero diagonal.
+/// * `labels` — Group label per observation (any `usize` values; at least 2 groups, `N > k`).
+/// * `strata` — Optional stratum label per observation for blocked permutations.
+/// * `n_perm` — Number of permutations (`0` skips them; p-value `1.0`).
+/// * `seed` — Base RNG seed (permutation `k` reseeds at `seed + k`).
+/// * `config` — Group centre and bias adjustment.
+///
+/// # Errors
+/// As [`permdisp`]; additionally [`FdarError::InvalidParameter`]
+/// (`parameter = "bias_adjust"`) when `config.bias_adjust` is set and a group
+/// has a single observation (the factor `√(n_g/(n_g − 1))` is undefined; vegan
+/// returns `NaN` there).
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::inference::{permdisp_with, permdisp_with_config, PermdispConfig, PermdispType};
+/// use fdars_core::FdMatrix;
+///
+/// let x: [f64; 8] = [-0.1, 0.0, 0.1, 0.05, -3.0, 3.0, -2.0, 2.0];
+/// let mut d = FdMatrix::zeros(8, 8);
+/// for i in 0..8 {
+///     for j in 0..8 {
+///         d[(i, j)] = (x[i] - x[j]).abs();
+///     }
+/// }
+/// let labels = [0, 0, 0, 0, 1, 1, 1, 1];
+/// let mut cfg = PermdispConfig::default();
+/// cfg.kind = PermdispType::Median;
+/// cfg.bias_adjust = true;
+/// let adj = permdisp_with_config(&d, &labels, None, 99, 1, &cfg).unwrap();
+/// let raw = permdisp_with(&d, &labels, None, 99, 1, PermdispType::Median).unwrap();
+/// // Groups of 4: every distance is scaled by √(4/3).
+/// for (a, r) in adj.distances.iter().zip(&raw.distances) {
+///     assert!((a - r * (4.0f64 / 3.0).sqrt()).abs() < 1e-12);
+/// }
+/// ```
+#[must_use = "returns the PERMDISP result; examine the statistic and p-value"]
+pub fn permdisp_with_config(
+    dist: &FdMatrix,
+    labels: &[usize],
+    strata: Option<&[usize]>,
+    n_perm: usize,
+    seed: u64,
+    config: &PermdispConfig,
+) -> Result<PermdispResult, FdarError> {
+    validate_distance_matrix(dist)?;
+    let n = dist.nrows();
+    let (ids, k) = validate_group_labels(labels, n)?;
+    let blocks = strata.map(|s| validate_strata(s, n)).transpose()?;
+    if config.bias_adjust {
+        check_no_singleton_group(labels, &ids, k)?;
+    }
+    Ok(permdisp_blocked_cfg(
+        dist,
+        &ids,
+        k,
+        blocks.as_deref(),
+        n_perm,
+        seed,
+        config,
+    ))
+}
+
+/// Every group has at least 2 observations (needed by the bias adjustment).
+fn check_no_singleton_group(labels: &[usize], ids: &[usize], k: usize) -> Result<(), FdarError> {
+    let mut sizes = vec![0usize; k];
+    for &g in ids {
+        sizes[g] += 1;
+    }
+    match ids.iter().position(|&g| sizes[g] < 2) {
+        Some(i) => Err(FdarError::InvalidParameter {
+            parameter: "bias_adjust",
+            message: format!(
+                "group {} has a single observation; the bias adjustment \
+                 sqrt(n_g / (n_g - 1)) needs at least 2 per group",
+                labels[i]
+            ),
+        }),
+        None => Ok(()),
+    }
 }

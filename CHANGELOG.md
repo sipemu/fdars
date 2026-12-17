@@ -25,6 +25,14 @@ Changed below).
   (the documented smoothing-weight floors are kept). The old functions' docs point to
   them as 1.0 replacement candidates. Re-exported from `alignment` and the crate root.
 
+- **PERMDISP bias adjustment (GH #105).** `inference::PermdispConfig { kind, bias_adjust }`
+  and `permdisp_with_config(dist, labels, strata, n_perm, seed, &cfg)`: vegan
+  `betadisper(bias.adjust = TRUE)` (`zᵢ · √(n_g/(n_g − 1))`, Stier et al. 2013) for the
+  centroid and spatial-median types, applied before the ANOVA and the residual
+  permutations as in `permutest()`. Matches vegan 2.7.8 to 1e-8 (distances, group
+  dispersions, F, parametric p) on Euclidean and non-Euclidean cases. Default unchanged
+  (`permdisp` / `permdisp_with` untouched); singleton groups are rejected when adjusting.
+
 ### Performance
 
 - **Default elastic DP ~4× faster, bit-identical (GH #103).** The piecewise-linear

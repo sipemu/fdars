@@ -11,7 +11,10 @@
 // Golden literals are R's `%.17g` output, kept verbatim.
 #![allow(clippy::excessive_precision)]
 
-use super::{energy_test, permanova, permanova_stratified, permdisp, permdisp_with, PermdispType};
+use super::{
+    energy_test, permanova, permanova_stratified, permdisp, permdisp_with, permdisp_with_config,
+    PermdispConfig, PermdispType,
+};
 use crate::matrix::FdMatrix;
 
 /// R: `sin(0.37 i c + (c − 1)) (1 + scale·g) + sshift·stratum`, then
@@ -594,4 +597,289 @@ fn permdisp_median_close_to_exact_spatial_median() {
     let s = permdisp_with(&d, &swapped, None, 0, 0, PermdispType::Median).unwrap();
     assert_eq!(s.distances, r.distances);
     assert!(permdisp_with(&d, &[0; 14], None, 9, 0, PermdispType::Median).is_err());
+}
+
+/// vegan 2.7.8 `betadisper(as.dist(D), factor(g), type = , bias.adjust = TRUE)` +
+/// `permutest(.., 9999)` + `anova()` (GH #105; script
+/// `.planning/quick/261217-3md-…/golden_permdisp_bias_adjust.R`, output next to it).
+fn bias_adjusted(
+    d: &FdMatrix,
+    l: &[usize],
+    kind: PermdispType,
+    seed: u64,
+) -> super::PermdispResult {
+    let mut cfg = PermdispConfig::default();
+    cfg.kind = kind;
+    cfg.bias_adjust = true;
+    permdisp_with_config(d, l, None, 9999, seed, &cfg).unwrap()
+}
+
+/// vegan `betadisper(type = "centroid", bias.adjust = TRUE)`, case D.
+#[test]
+fn permdisp_bias_adjust_matches_vegan_centroid_case_d() {
+    let r = bias_adjusted(&case_d(), &LABELS_D, PermdispType::Centroid, 1051);
+    let z = [
+        1.0548925246367147,
+        2.2712691259732796,
+        3.2028332709781111,
+        1.4639791027684854,
+        3.4728951102329204,
+        3.5807408980819617,
+        0.80226165191195387,
+        2.1727789273807385,
+        1.1560790270674168,
+        1.9585512663805646,
+        1.2990993787349783,
+        3.3336948998009128,
+        1.6956339254403681,
+        4.1434882248516027,
+        2.1049296099006112,
+        0.86466050822914908,
+        2.06953712718204,
+        3.7158756756043605,
+    ];
+    let gd = [1.1909437312555808, 2.3416601945083588, 3.5953265938633896];
+    check_median_golden(
+        &r,
+        &z,
+        &gd,
+        46.295203679088715,
+        3.8228107985117547e-07,
+        0.0001,
+        "bias-adjusted centroid D",
+    );
+}
+
+/// vegan `betadisper(type = "centroid", bias.adjust = TRUE)`, case E.
+#[test]
+fn permdisp_bias_adjust_matches_vegan_centroid_case_e() {
+    let r = bias_adjusted(&case_e(), &labels_e(), PermdispType::Centroid, 1052);
+    let z = [
+        1.4435804796963663,
+        2.0365911075237326,
+        1.8874743774297522,
+        2.1010827600540507,
+        2.5705777859769579,
+        2.2337152042645578,
+        1.3351803282424122,
+        1.8937597295954953,
+        1.7872337157859548,
+        1.8694419959970094,
+        1.96603306548392,
+        2.1429907153212202,
+        2.4302553759829895,
+        2.5523190890973964,
+        1.5427314196370308,
+        1.4760216373447201,
+        2.0111140166112969,
+        1.4407320429900423,
+    ];
+    let gd = [2.0220342629009074, 1.782636850732132];
+    check_median_golden(
+        &r,
+        &z,
+        &gd,
+        1.7815140284976481,
+        0.20064711477390185,
+        0.2006,
+        "bias-adjusted centroid E",
+    );
+}
+
+/// vegan `betadisper(type = "centroid", bias.adjust = TRUE)`, case G.
+#[test]
+fn permdisp_bias_adjust_matches_vegan_centroid_case_g() {
+    let r = bias_adjusted(&case_g(), &LABELS_G, PermdispType::Centroid, 1053);
+    let z = [
+        2.6000041608655615,
+        8.4898938852540518,
+        12.794195823626962,
+        15.03845854612814,
+        16.574720470629135,
+        3.7306730847540095,
+        1.1862702370587908,
+        8.1370704141057661,
+        16.108113447839216,
+        4.4469748837227696,
+        11.690271961030156,
+        16.60964648341503,
+        19.686668005331761,
+        15.446908020379361,
+        2.6809167983194055,
+        2.7983458531669747,
+        9.9902425240511885,
+        17.563802882758832,
+        8.482588429189498,
+        4.6665418527948104,
+    ];
+    let gd = [3.1585324100974748, 11.258813672091309, 16.300147531516657];
+    check_median_golden(
+        &r,
+        &z,
+        &gd,
+        45.138641730151271,
+        1.5830688661687453e-07,
+        0.0001,
+        "bias-adjusted centroid G",
+    );
+}
+
+/// vegan `betadisper(type = "median", bias.adjust = TRUE)`, case D.
+#[test]
+fn permdisp_bias_adjust_matches_vegan_median_case_d() {
+    let r = bias_adjusted(&case_d(), &LABELS_D, PermdispType::Median, 1054);
+    let z = [
+        0.92509687167038612,
+        2.24586016320404,
+        3.0993815330941228,
+        1.4894083007144647,
+        3.7728373762409491,
+        3.4844811302971572,
+        0.8099098716348867,
+        2.0571004135776008,
+        1.090367640966823,
+        1.7402702138349782,
+        1.307680656029125,
+        3.4661993428911768,
+        1.8220628038056952,
+        4.3030183861240356,
+        2.133074180893876,
+        0.8505401981869698,
+        1.9972394835468232,
+        3.6118749850796639,
+    ];
+    let gd = [1.1850094775726214, 2.3243969718830444, 3.5929910754972312];
+    check_median_golden(
+        &r,
+        &z,
+        &gd,
+        29.771712126146483,
+        5.9925877490387038e-06,
+        0.0001,
+        "bias-adjusted median D",
+    );
+}
+
+/// vegan `betadisper(type = "median", bias.adjust = TRUE)`, case E.
+#[test]
+fn permdisp_bias_adjust_matches_vegan_median_case_e() {
+    let r = bias_adjusted(&case_e(), &labels_e(), PermdispType::Median, 1055);
+    let z = [
+        1.1646726832596657,
+        2.010528762463101,
+        1.9538099682940697,
+        2.1595493717853045,
+        2.6173743691012907,
+        2.440861844017665,
+        1.3350086705673241,
+        1.8424870715649126,
+        1.5750315722678347,
+        1.7597839003469036,
+        1.9347192028798281,
+        2.328137539906769,
+        2.5658006764155483,
+        2.6964639053907193,
+        1.7275502702242309,
+        1.3856957311830347,
+        1.8594459628023028,
+        1.1610521808211027,
+    ];
+    let gd = [2.0151688749545702, 1.7644451512559054];
+    check_median_golden(
+        &r,
+        &z,
+        &gd,
+        1.1604478542197931,
+        0.29734728559865831,
+        0.28960000000000002,
+        "bias-adjusted median E",
+    );
+}
+
+/// vegan `betadisper(type = "median", bias.adjust = TRUE)`, case G.
+#[test]
+fn permdisp_bias_adjust_matches_vegan_median_case_g() {
+    let r = bias_adjusted(&case_g(), &LABELS_G, PermdispType::Median, 1056);
+    let z = [
+        2.6613669403416491,
+        4.5612659434554077,
+        10.985430748397841,
+        13.683752989795375,
+        20.324163872743689,
+        3.5327617055314113,
+        0.6232263690637373,
+        3.3558451337818656,
+        16.941505277333192,
+        4.8052419666740827,
+        16.140694219894989,
+        17.643325336934428,
+        20.813717110327765,
+        15.376415114326194,
+        2.6875118275019707,
+        3.2266334555978564,
+        10.691027122776772,
+        17.214761403442171,
+        4.5543094885106248,
+        4.3062239867111298,
+    ];
+    let gd = [3.1204237502031198, 10.71481727078422, 16.213748811038464];
+    check_median_golden(
+        &r,
+        &z,
+        &gd,
+        13.996334718881906,
+        0.00025533530269412962,
+        0.00029999999999999997,
+        "bias-adjusted median G",
+    );
+}
+
+/// Default `PermdispConfig` is `permdisp`; `bias_adjust = false` is
+/// `permdisp_with`; `bias_adjust = true` scales every distance by exactly
+/// `√(n_g/(n_g − 1))` and leaves the parametric F of the scaled distances.
+#[test]
+fn permdisp_with_config_consistency() {
+    let (d, l) = (case_d(), LABELS_D.to_vec());
+    assert_eq!(
+        permdisp_with_config(&d, &l, None, 199, 3, &PermdispConfig::default()).unwrap(),
+        permdisp(&d, &l, None, 199, 3).unwrap()
+    );
+    let mut sizes = [0usize; 3];
+    for &g in &l {
+        sizes[g] += 1;
+    }
+    for kind in [PermdispType::Centroid, PermdispType::Median] {
+        let mut cfg = PermdispConfig::default();
+        cfg.kind = kind;
+        let raw = permdisp_with_config(&d, &l, None, 199, 3, &cfg).unwrap();
+        assert_eq!(raw, permdisp_with(&d, &l, None, 199, 3, kind).unwrap());
+        cfg.bias_adjust = true;
+        let adj = permdisp_with_config(&d, &l, None, 199, 3, &cfg).unwrap();
+        for ((&a, &r), &g) in adj.distances.iter().zip(&raw.distances).zip(&l) {
+            let ng = sizes[g] as f64;
+            assert!(rel_close(a, r * (ng / (ng - 1.0)).sqrt(), 1e-15));
+        }
+        // Unbalanced groups: the adjustment changes the statistic.
+        assert!((adj.statistic - raw.statistic).abs() > 1e-6);
+    }
+}
+
+#[test]
+fn permdisp_bias_adjust_rejects_singleton_group() {
+    let d = case_d();
+    let mut l = LABELS_D.to_vec();
+    l[5] = 7; // a group with one observation
+    let mut cfg = PermdispConfig::default();
+    cfg.bias_adjust = true;
+    let e = permdisp_with_config(&d, &l, None, 9, 1, &cfg).unwrap_err();
+    match e {
+        crate::error::FdarError::InvalidParameter { parameter, message } => {
+            assert_eq!(parameter, "bias_adjust");
+            assert!(message.contains("group 7"), "{message}");
+        }
+        other => panic!("unexpected error {other:?}"),
+    }
+    // Without the adjustment the singleton group is accepted, as before.
+    cfg.bias_adjust = false;
+    assert!(permdisp_with_config(&d, &l, None, 9, 1, &cfg).is_ok());
 }

@@ -422,10 +422,11 @@ pub use inference::{
     energy_test, f_perm_test, flm_f_test, flm_gof_test, itp_flm, itp_one_pop,
     itp_pointwise_pvalues, itp_select_nbasis, itp_two_pop, itp_two_pop_regions,
     itp_two_pop_regions_ladder, mean_scb, oneway_anova_vstat, permanova, permanova_stratified,
-    permdisp, permdisp_with, scb_two_sample_band, scb_two_sample_test, t_perm_test,
-    two_sample_mean_test, EnergyTestResult, ItpDomainMapping, ItpNbasisChoice, ItpNbasisSelection,
-    ItpRegionConfig, ItpRegionsResult, ItpResult, PermanovaResult, PermdispResult, PermdispType,
-    ScbTwoSampleBand, TestResult, DEFAULT_N_PERM, ITP_DEFAULT_NBASIS_CANDIDATES,
+    permdisp, permdisp_with, permdisp_with_config, scb_two_sample_band, scb_two_sample_test,
+    t_perm_test, two_sample_mean_test, EnergyTestResult, ItpDomainMapping, ItpNbasisChoice,
+    ItpNbasisSelection, ItpRegionConfig, ItpRegionsResult, ItpResult, PermanovaResult,
+    PermdispConfig, PermdispResult, PermdispType, ScbTwoSampleBand, TestResult, DEFAULT_N_PERM,
+    ITP_DEFAULT_NBASIS_CANDIDATES,
 };
 
 // Re-export functional time series serial-dependence types (FTS-02) and
