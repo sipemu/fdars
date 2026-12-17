@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-17T01:35:45.706Z"
+last_updated: "2026-12-17T01:50:52.057Z"
 last_activity: 2026-12-17
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 9044f4645f72b7e0938c4eb342e64873055b3834
+state_head: 6c879c8615c304067de6195a5ebd2fa50b05e23d
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-17 - Completed quick task 261217-1yk: GH #104 elastic re-measured after v0.49.0 + #103 (about 2x vs scikit-fda / fdasrvf 2.5.0, DP-mismatch caveat documented), README/PERFORMANCE corrected
+Last activity: 2026-12-17 - Completed quick task 261217-3md: GH #105 API leftovers (try_elastic_align_pair_constrained_with_config / try_elastic_align_pair_penalized, exceedance adapters for PartialConformalPrediction / ScbTwoSampleBand, permdisp bias.adjust validated vs vegan 2.7.8)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -236,6 +236,7 @@ Decisions relevant to current work (v0.47.0):
 | 261216-iwy | ALN switch default elastic DP to fdasrvf 2.6.0 setting (#102) | 2026-12-16 | 35c19397 | [261216-iwy-aln-switch-default-elastic-dp-to-fdasrvf](./quick/261216-iwy-aln-switch-default-elastic-dp-to-fdasrvf/) |
 | 261216-x4x | ALN-DPPERF #103 bit-identical ~4x speedup of default elastic DP (lane-parallel PL fill) | 2026-12-17 | 8124a536 | [261216-x4x-aln-dpperf-103-bit-identical-speedup-of-](./quick/261216-x4x-aln-dpperf-103-bit-identical-speedup-of-/) |
 | 261217-1yk | Re-measure elastic alignment after v0.49.0 and correct README/PERFORMANCE claims (#104) | 2026-12-17 | 9044f464 | [261217-1yk-re-measure-elastic-alignment-after-v0-49](./quick/261217-1yk-re-measure-elastic-alignment-after-v0-49/) |
+| 261217-3md | API leftovers: try constrained/penalized, exceedance adapters, permdisp bias.adjust (#105) | 2026-12-17 | 6c879c86 | [261217-3md-api-leftovers-try-constrained-penalized-](./quick/261217-3md-api-leftovers-try-constrained-penalized-/) |
 
 ## Deferred Items
 
