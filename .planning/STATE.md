@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-16T14:04:37.217Z"
+last_updated: "2026-12-17T00:23:02.982Z"
 last_activity: 2026-12-16
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 61b1df25bc64dd0bfcd16d488026ad0296a801b6
+state_head: 8124a536fae6c3b50e8b03eb4c1aaaab33a49539
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-16 - Completed quick task 261216-iwy: GH #102 default elastic DP switched to fdasrvf 2.6.0 (nbhd_dim 10, piecewise-linear; WarpOptimConfig::legacy() reproduces pre-change pins; behaviour change, minor bump)
+Last activity: 2026-12-17 - Completed quick task 261216-x4x: GH #103 default elastic DP ~4x faster, bit-identical (lane-parallel piecewise-linear fill incl. R^d / curve-shape / constrained)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -234,6 +234,7 @@ Decisions relevant to current work (v0.47.0):
 | 261216-x100 | GH #100 per-curve band exceedance regions | 2026-12-16 | fe1b72cb | [261216-x100-spm-exceedance-regions-100](./quick/261216-x100-spm-exceedance-regions-100/) |
 | 261216-x101 | GH #101 SPM local residual sup/scan statistics | 2026-12-16 | 61b1df25 | [261216-x101-spm-local-residual-scan-statistic-101](./quick/261216-x101-spm-local-residual-scan-statistic-101/) |
 | 261216-iwy | ALN switch default elastic DP to fdasrvf 2.6.0 setting (#102) | 2026-12-16 | 35c19397 | [261216-iwy-aln-switch-default-elastic-dp-to-fdasrvf](./quick/261216-iwy-aln-switch-default-elastic-dp-to-fdasrvf/) |
+| 261216-x4x | ALN-DPPERF #103 bit-identical ~4x speedup of default elastic DP (lane-parallel PL fill) | 2026-12-17 | 8124a536 | [261216-x4x-aln-dpperf-103-bit-identical-speedup-of-](./quick/261216-x4x-aln-dpperf-103-bit-identical-speedup-of-/) |
 
 ## Deferred Items
 
