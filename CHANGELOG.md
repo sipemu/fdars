@@ -13,6 +13,8 @@ Changed below).
 
 ## [Unreleased]
 
+## [0.49.1] - 2026-12-18
+
 ### Added
 
 - **Fallible `try_elastic_align_pair_constrained_with_config` and
