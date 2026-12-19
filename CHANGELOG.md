@@ -13,6 +13,15 @@ Changed below).
 
 ## [Unreleased]
 
+### CI
+- Determinism Guardrail job (#106): builds the test profile once at `opt-level = 2`
+  (debug assertions and overflow checks unchanged) and runs the lib + integration
+  suite (`--lib --tests`, doctests stay in the `test` jobs) 3x in parallel plus once
+  with `RAYON_NUM_THREADS=1`. Expected runtime drops from 4.5-5.5 h to ~40-50 min.
+  Explicit `timeout-minutes` on the guardrail (100), `test` (200) and coverage (270)
+  jobs; guardrail steps use `set -o pipefail` so a build failure can't pass silently;
+  guardrail cache now points at the workspace `target/` dir.
+
 ## [0.49.1] - 2026-12-18
 
 ### Added

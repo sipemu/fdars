@@ -21,6 +21,9 @@ jobs:
   test:
     name: Test (${{ matrix.rust }})
     runs-on: ubuntu-latest
+    # Two debug-profile full-suite passes take ~1.9-2.1 h (#106); cap well below
+    # GitHub's 6 h default so a runaway test fails fast.
+    timeout-minutes: 200
     strategy:
       fail-fast: false
       matrix:
@@ -60,9 +63,26 @@ jobs:
   determinism-guardrail:
     name: Determinism Guardrail
     runs-on: ubuntu-latest
+    # #106: this job used to take 4.5-5.5 h (debug-profile full suite 3x + 1x
+    # single-threaded) against GitHub's 6 h default. With the opt-level below it
+    # is expected to take ~40-50 min; the cap makes a regression fail loudly
+    # instead of silently creeping back towards the 6 h limit.
+    timeout-minutes: 100
     defaults:
       run:
         working-directory: fdars-core
+    env:
+      # Compile the test profile with optimisations (#106). Only `opt-level`
+      # changes: `profile.test` still inherits `debug-assertions = true` and
+      # `overflow-checks = true` from `dev`, so the same assertions fire. Rust
+      # never contracts a*b+c into FMA and LLVM does not reassociate float ops
+      # without fast-math, so results are the same as at opt-level 0 — verified
+      # locally (#106): all 3661 lib tests (incl. every golden / bit-identity
+      # test) and all integration-test binaries pass at opt-level 0 and 2.
+      # The suite runs ~15x faster (lib: ~1.1k CPU-s vs ~15k CPU-s). The debug
+      # (opt-level 0) suite is still run on every push by the `test` matrix
+      # (stable/beta/nightly x parallel/sequential).
+      CARGO_PROFILE_TEST_OPT_LEVEL: 2
     steps:
       - uses: actions/checkout@v4
 
@@ -77,18 +97,33 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            fdars-core/target/
-          key: ${{ runner.os }}-cargo-determinism-${{ hashFiles('**/Cargo.lock') }}
+            target/
+          # `target/` (workspace root), not `fdars-core/target/`: fdars-core is a
+          # workspace member, so cargo builds into the root target dir.
+          # `o2` in the key: the optimised test artifacts differ from the old
+          # debug ones, so don't restore (and keep re-saving) the stale cache.
+          key: ${{ runner.os }}-cargo-determinism-o2-${{ hashFiles('**/Cargo.lock') }}
+
+      # Build once; every step below reuses these artifacts (same features, same
+      # profile), so build time is not paid per pass.
+      - name: Build test binaries (opt-level 2)
+        run: cargo test --features linalg,parallel,serde --lib --tests --no-run
 
       # Guardrail for the Phase 90 golden flake (co_cluster / svd_sign bit-identity).
       # Catch INTERMITTENT nondeterminism: a regression that only sometimes reproduces
-      # surfaces within a handful of full parallel runs. dhat-heap is excluded (its
-      # #[global_allocator] panics under parallel dhat tests); js is WASM-only.
+      # surfaces within a handful of full parallel runs. The FULL lib + integration
+      # suite is repeated (golden / bit-identity / determinism tests live in both the
+      # lib unit tests and tests/equivalence_*, svd_equivalence, validate_*), not a
+      # filtered subset. Doctests are excluded (`--lib --tests`): they are API
+      # examples, each compiled separately, and are run by the `test` jobs.
+      # dhat-heap is excluded (its #[global_allocator] panics under parallel dhat
+      # tests); js is WASM-only.
       - name: Repeated full parallel run (intermittency)
         run: |
+          set -euo pipefail
           for i in 1 2 3; do
             echo "=== determinism run $i/3 ==="
-            cargo test --features linalg,parallel,serde 2>&1 | tee /tmp/dg_$i.log
+            cargo test --features linalg,parallel,serde --lib --tests 2>&1 | tee /tmp/dg_$i.log
             if grep -q "test result: FAILED" /tmp/dg_$i.log; then
               echo "RUN $i had a FAILED test result"; exit 1
             fi
@@ -99,7 +134,8 @@ jobs:
       # rayon reduction order, forcing single-threaded reduction would drift it.
       - name: Single-threaded reduction-order run
         run: |
-          RAYON_NUM_THREADS=1 cargo test --features linalg,parallel,serde 2>&1 | tee /tmp/dg_st.log
+          set -euo pipefail
+          RAYON_NUM_THREADS=1 cargo test --features linalg,parallel,serde --lib --tests 2>&1 | tee /tmp/dg_st.log
           if grep -q "test result: FAILED" /tmp/dg_st.log; then
             echo "single-threaded run had a FAILED test result"; exit 1
           fi
@@ -107,14 +143,16 @@ jobs:
 
       # Anti-silent-skip: assert the faer-backend golden tests actually RAN under
       # linalg (not silently `ignored` by a cfg-guard / feature-wiring regression —
-      # the exact Phase 90 failure surface).
+      # the exact Phase 90 failure surface). Same feature set as above so the
+      # already-built binaries are reused (serde does not gate these tests).
       - name: Assert golden tests actually ran (anti-silent-skip)
         run: |
-          cargo test --features linalg,parallel --test equivalence_phase48 -- golden_co_cluster 2>&1 | tee /tmp/dg_p48.log
+          set -euo pipefail
+          cargo test --features linalg,parallel,serde --test equivalence_phase48 -- golden_co_cluster 2>&1 | tee /tmp/dg_p48.log
           grep -Eq "test result: ok\. 2 passed; 0 failed; 0 ignored" /tmp/dg_p48.log \
             || { echo "phase48 co_cluster goldens did not run as expected (silently ignored?)"; exit 1; }
           echo PHASE48_GOLDENS_RAN
-          cargo test --features linalg,parallel --test equivalence_phase49 -- svd_sign_fpca_two_matrix_bit_identical 2>&1 | tee /tmp/dg_p49.log
+          cargo test --features linalg,parallel,serde --test equivalence_phase49 -- svd_sign_fpca_two_matrix_bit_identical 2>&1 | tee /tmp/dg_p49.log
           grep -Eq "test result: ok\. 1 passed; 0 failed; 0 ignored" /tmp/dg_p49.log \
             || { echo "phase49 svd_sign golden did not run as expected (silently ignored?)"; exit 1; }
           echo PHASE49_GOLDEN_RAN
@@ -240,6 +278,8 @@ jobs:
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
+    # Instrumented full suite takes ~3.1 h (#106); explicit cap below the 6 h default.
+    timeout-minutes: 270
     defaults:
       run:
         working-directory: fdars-core
