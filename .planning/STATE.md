@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-17T01:50:52.057Z"
+last_updated: "2026-12-19T02:17:50.023Z"
 last_activity: 2026-12-17
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 6c879c8615c304067de6195a5ebd2fa50b05e23d
+state_head: 726bc8ec4545f65d071b99caacdd451728b021ce
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-17 - Completed quick task 261217-3md: GH #105 API leftovers (try_elastic_align_pair_constrained_with_config / try_elastic_align_pair_penalized, exceedance adapters for PartialConformalPrediction / ScbTwoSampleBand, permdisp bias.adjust validated vs vegan 2.7.8)
+Last activity: 2026-12-19 - Completed quick task 261219-3vg: GH #106 Determinism Guardrail runtime cut (opt-level 2 test profile, --lib --tests, explicit timeout-minutes; est. 5.5 h -> ~45 min)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -237,6 +237,7 @@ Decisions relevant to current work (v0.47.0):
 | 261216-x4x | ALN-DPPERF #103 bit-identical ~4x speedup of default elastic DP (lane-parallel PL fill) | 2026-12-17 | 8124a536 | [261216-x4x-aln-dpperf-103-bit-identical-speedup-of-](./quick/261216-x4x-aln-dpperf-103-bit-identical-speedup-of-/) |
 | 261217-1yk | Re-measure elastic alignment after v0.49.0 and correct README/PERFORMANCE claims (#104) | 2026-12-17 | 9044f464 | [261217-1yk-re-measure-elastic-alignment-after-v0-49](./quick/261217-1yk-re-measure-elastic-alignment-after-v0-49/) |
 | 261217-3md | API leftovers: try constrained/penalized, exceedance adapters, permdisp bias.adjust (#105) | 2026-12-17 | 6c879c86 | [261217-3md-api-leftovers-try-constrained-penalized-](./quick/261217-3md-api-leftovers-try-constrained-penalized-/) |
+| 261219-3vg | CI determinism guardrail runtime cut (#106) | 2026-12-19 | 726bc8ec | [261219-3vg-ci-determinism-guardrail-runtime-cut-106](./quick/261219-3vg-ci-determinism-guardrail-runtime-cut-106/) |
 
 ## Deferred Items
 
