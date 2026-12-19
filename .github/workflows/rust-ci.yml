@@ -21,9 +21,10 @@ jobs:
   test:
     name: Test (${{ matrix.rust }})
     runs-on: ubuntu-latest
-    # Two debug-profile full-suite passes take ~1.9-2.1 h (#106); cap well below
-    # GitHub's 6 h default so a runaway test fails fast.
-    timeout-minutes: 200
+    # #107: two debug-profile (opt-level 0) passes took 1.1-2.2 h per toolchain.
+    # With the opt-level below the job is expected to take ~35-45 min; the cap
+    # makes a regression fail loudly instead of creeping back towards 6 h.
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
@@ -31,10 +32,23 @@ jobs:
     defaults:
       run:
         working-directory: fdars-core
+    env:
+      # Same as the Determinism Guardrail (#106): compile the test profile with
+      # optimisations. Only `opt-level` changes; `profile.test` still inherits
+      # `debug-assertions = true` and `overflow-checks = true` from `dev`, so
+      # every debug_assert! and integer-overflow check still fires. Bit-identity
+      # of all goldens at opt-level 2 was verified in #106. The library and the
+      # test / example / integration-test targets are optimised; doctest snippets
+      # themselves are compiled by rustdoc without the profile's opt-level (they
+      # are tiny) but link against the optimised library, so they still run.
+      CARGO_PROFILE_TEST_OPT_LEVEL: 2
+      # No incremental artifacts in CI: smaller cache, nothing to reuse anyway.
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust ${{ matrix.rust }}
+        id: toolchain
         uses: dtolnay/rust-toolchain@master
         with:
           toolchain: ${{ matrix.rust }}
@@ -47,9 +61,18 @@ jobs:
             ~/.cargo/registry/index/
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
-            fdars-core/target/
-          key: ${{ runner.os }}-cargo-${{ matrix.rust }}-${{ hashFiles('**/Cargo.lock') }}
+            target/
+          # `target/` (workspace root), not `fdars-core/target/` (never exists:
+          # fdars-core is a workspace member, cargo builds into the root target
+          # dir). The key carries the exact rustc version (`cachekey`, a hash of
+          # `rustc -V`) so beta/nightly never restore artifacts of an older
+          # compiler, and `o2` so the old debug artifacts are not restored.
+          key: ${{ runner.os }}-cargo-test-${{ matrix.rust }}-${{ steps.toolchain.outputs.cachekey }}-o2-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-test-${{ matrix.rust }}-${{ steps.toolchain.outputs.cachekey }}-o2-
 
+      # Plain `cargo test`: lib unit tests, all integration tests, builds every
+      # example, and runs the doctests.
       - name: Run tests (all features except dhat-heap)
         # Explicit list excludes dhat-heap: that feature activates a #[global_allocator]
         # in tests/alloc_audit_fpca.rs which panics ("A profiler already exists") when
@@ -79,9 +102,9 @@ jobs:
       # without fast-math, so results are the same as at opt-level 0 — verified
       # locally (#106): all 3661 lib tests (incl. every golden / bit-identity
       # test) and all integration-test binaries pass at opt-level 0 and 2.
-      # The suite runs ~15x faster (lib: ~1.1k CPU-s vs ~15k CPU-s). The debug
-      # (opt-level 0) suite is still run on every push by the `test` matrix
-      # (stable/beta/nightly x parallel/sequential).
+      # The suite runs ~15x faster (lib: ~1.1k CPU-s vs ~15k CPU-s). Since #107
+      # the `test` matrix and Coverage use the same opt-level; no job builds at
+      # opt-level 0 any more (debug assertions / overflow checks stay on everywhere).
       CARGO_PROFILE_TEST_OPT_LEVEL: 2
     steps:
       - uses: actions/checkout@v4
@@ -278,21 +301,56 @@ jobs:
   coverage:
     name: Coverage
     runs-on: ubuntu-latest
-    # Instrumented full suite takes ~3.1 h (#106); explicit cap below the 6 h default.
-    timeout-minutes: 270
+    # #107: the instrumented opt-level-0 suite took 1.0-3.1 h. With the
+    # settings below it is expected to take ~25-40 min; explicit cap.
+    timeout-minutes: 120
     defaults:
       run:
         working-directory: fdars-core
+    env:
+      # cargo-llvm-cov uses source-based coverage (-C instrument-coverage): the
+      # counters are attached to MIR before LLVM optimises, so line / region
+      # attribution does not depend on opt-level. Verified locally (#107) on the
+      # depth, seasonal, classification, smoothing and spm unit tests: per-file
+      # line, region and function counts identical at opt-level 0 and 2
+      # (14894/16300 lines, 20818/22123 regions; delta 0). The heavy alignment
+      # tests run ~2.3x faster instrumented at opt-level 2.
+      CARGO_PROFILE_TEST_OPT_LEVEL: 2
+      # Coverage counters are plain shared memory; rayon workers hammering the
+      # same hot-loop counters cause cache-line contention that multiplied the
+      # CPU time of parallel tests by ~4.5x locally (#107). Tests still run in
+      # parallel (libtest threads); only intra-test rayon parallelism is off.
+      # Reported coverage is unchanged (no fdars code branches on the thread
+      # count; verified identical per-file counts with and without), and the
+      # suite is known-green single-threaded (Determinism Guardrail).
+      RAYON_NUM_THREADS: 1
+      CARGO_INCREMENTAL: 0
     steps:
       - uses: actions/checkout@v4
 
       - name: Install Rust
+        id: toolchain
         uses: dtolnay/rust-toolchain@stable
         with:
           components: llvm-tools-preview
 
       - name: Install cargo-llvm-cov
         uses: taiki-e/install-action@cargo-llvm-cov
+
+      - name: Cache cargo
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index/
+            ~/.cargo/registry/cache/
+            ~/.cargo/git/db/
+            target/
+          # cargo-llvm-cov builds into target/llvm-cov-target/ and cleans only
+          # the workspace crate's artifacts before a run, so cached dependency
+          # builds are reused.
+          key: ${{ runner.os }}-cargo-coverage-${{ steps.toolchain.outputs.cachekey }}-o2-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-coverage-${{ steps.toolchain.outputs.cachekey }}-o2-
 
       - name: Generate coverage
         # Explicit feature list excludes dhat-heap (parallel-profiler panic risk) and
