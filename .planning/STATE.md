@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-19T02:17:50.023Z"
-last_activity: 2026-12-17
+last_updated: "2026-12-19T16:12:23.939Z"
+last_activity: 2026-12-19
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 726bc8ec4545f65d071b99caacdd451728b021ce
+state_head: ce9030015b455d3be09b366cc1c806dd4440e536
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-19 - Completed quick task 261219-3vg: GH #106 Determinism Guardrail runtime cut (opt-level 2 test profile, --lib --tests, explicit timeout-minutes; est. 5.5 h -> ~45 min)
+Last activity: 2026-12-19 - Completed quick task 261219-lzc: GH #107 Test matrix + Coverage at opt-level 2 (coverage delta 0 pp O0 vs O2), fixed target/ caches, timeouts 90/120 min
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -238,6 +238,7 @@ Decisions relevant to current work (v0.47.0):
 | 261217-1yk | Re-measure elastic alignment after v0.49.0 and correct README/PERFORMANCE claims (#104) | 2026-12-17 | 9044f464 | [261217-1yk-re-measure-elastic-alignment-after-v0-49](./quick/261217-1yk-re-measure-elastic-alignment-after-v0-49/) |
 | 261217-3md | API leftovers: try constrained/penalized, exceedance adapters, permdisp bias.adjust (#105) | 2026-12-17 | 6c879c86 | [261217-3md-api-leftovers-try-constrained-penalized-](./quick/261217-3md-api-leftovers-try-constrained-penalized-/) |
 | 261219-3vg | CI determinism guardrail runtime cut (#106) | 2026-12-19 | 726bc8ec | [261219-3vg-ci-determinism-guardrail-runtime-cut-106](./quick/261219-3vg-ci-determinism-guardrail-runtime-cut-106/) |
+| 261219-lzc | CI Test matrix + Coverage runtime cut (#107) | 2026-12-19 | ce903001 | [261219-lzc-ci-test-matrix-and-coverage-runtime-cut-](./quick/261219-lzc-ci-test-matrix-and-coverage-runtime-cut-/) |
 
 ## Deferred Items
 
