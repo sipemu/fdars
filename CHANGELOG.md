@@ -14,6 +14,25 @@ Changed below).
 ## [Unreleased]
 
 ### Fixed
+- **`fosr`: the roughness penalty λ now smooths β_j(t) along t (GH #108).** The penalty
+  was a second-difference matrix over the coefficient index `[μ, β_1, …, β_p]`, and one
+  factorisation was reused at every t, so the fit at t never saw its neighbours: λ was a
+  no-op with one predictor and with p ≥ 2 it pulled the coefficients toward a line
+  *across predictors* (R² 0.85 → 0.29 in the issue's repro while β(t) stayed rough).
+  `fosr` now computes the joint penalized least-squares fit
+  `min Σ_i Σ_t (X_i(t) − μ(t) − Σ_j z_ij β_j(t))² + λ Σ_j Σ_t (Δ²β_j(t))²`, with μ(t)
+  unpenalised (profiled out by centring, so the fit is shift-equivariant in the
+  predictors). The system is solved exactly via the eigenvectors of `Z_c'Z_c` and p
+  pentadiagonal solves (O(n·m·p)). Larger λ gives monotonically smoother β_j(t) and
+  λ → ∞ drives each β_j(t) to a straight line; on the repro the roughness of β(t) falls
+  4.5 → 0.6 (p = 1) and 9.0 → 1.0 (p = 2) at λ = 100 while R² drops by < 0.01. GCV
+  selection (`lambda < 0`), `gcv` (effective df tr(H)/m) and `beta_se` (sandwich SE of
+  the penalized estimator) use the same penalty; the GCV grid is now relative to the
+  predictor scale. **Behaviour change:** results for `lambda != 0` change (and so do
+  `frcc_phase1` / profile monitoring with `fosr_lambda > 0`); `lambda = 0` is
+  bit-identical. A constant predictor column (an explicit intercept) is now rejected
+  with `InvalidParameter` explaining that fosr adds μ(t) itself, and a rank-deficient
+  design reports a fosr-specific error instead of the FPC-score Cholesky message.
 - **`phase_tolerance_band` and the phase part of `elastic_tolerance_band_with_config`
   returned crossing, under-covering warp bounds (GH #109).** The band was built in the
   tangent space of the ψ = √γ' sphere as `center ± half_width`, and those two tangent

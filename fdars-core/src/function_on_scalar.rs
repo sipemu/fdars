@@ -7,7 +7,7 @@
 //!
 //! # Methods
 //!
-//! - [`fosr`]: Penalized function-on-scalar regression (pointwise OLS + smoothing)
+//! - [`fosr`]: Penalized function-on-scalar regression (roughness penalty along t)
 //! - [`fanova_seeded`]: Functional ANOVA with permutation-based global test
 //! - [`predict_fosr`]: Predict new curves from fitted model
 
@@ -115,26 +115,16 @@ pub(crate) fn penalty_matrix(m: usize) -> Vec<f64> {
     dtd
 }
 
-/// Solve (A + λP)x = b for each column of B (pointwise regression at each t).
-/// A is X'X (p×p), B is X'Y (p×m), P is penalty matrix (p×p).
-/// Returns coefficient matrix (p×m).
-fn penalized_solve(
-    xtx: &[f64],
-    xty: &FdMatrix,
-    penalty: &[f64],
-    lambda: f64,
-) -> Result<FdMatrix, FdarError> {
+/// Pointwise OLS: solve (X'X) b_t = X'y_t for every grid point t.
+/// A is X'X (p×p), B is X'Y (p×m). Returns the coefficient matrix (p×m).
+///
+/// This is the λ = 0 path of [`fosr`]; it is kept byte-for-byte equivalent to
+/// the historical implementation so unpenalised fits are bit-identical.
+fn pointwise_ols_solve(xtx: &[f64], xty: &FdMatrix) -> Result<FdMatrix, FdarError> {
     let p = xty.nrows();
     let m = xty.ncols();
 
-    // Build (X'X + λP)
-    let mut a = vec![0.0; p * p];
-    for i in 0..p * p {
-        a[i] = xtx[i] + lambda * penalty[i];
-    }
-
-    // Cholesky factor
-    let l = cholesky_factor(&a, p)?;
+    let l = cholesky_factor(xtx, p).map_err(|_| rank_deficient_design_error())?;
 
     // Solve for each grid point
     let mut beta = FdMatrix::zeros(p, m);
@@ -181,25 +171,6 @@ fn compute_fosr_gcv(residuals: &FdMatrix, trace_h: f64) -> f64 {
 // fosr: Function-on-scalar regression
 // ---------------------------------------------------------------------------
 
-/// Penalized function-on-scalar regression.
-///
-/// Fits pointwise OLS at each grid point t, then smooths the coefficient
-/// functions β_j(t) using a second-order roughness penalty.
-///
-/// # Arguments
-/// * `data` - Functional response matrix (n × m)
-/// * `predictors` - Scalar predictor matrix (n × p)
-/// * `lambda` - Smoothing parameter (0 for no smoothing, negative for GCV selection)
-///
-/// # Returns
-/// [`FosrResult`] with coefficient functions, fitted values, and diagnostics
-///
-/// # Errors
-///
-/// Returns [`FdarError::InvalidDimension`] if `data` has zero columns,
-/// `predictors` row count does not match `data`, or `n < p + 2`.
-/// Returns [`FdarError::ComputationFailed`] if the penalized Cholesky solve
-/// is singular.
 /// Build design matrix with intercept: \[1, z_1, ..., z_p\].
 pub(crate) fn build_fosr_design(predictors: &FdMatrix, n: usize) -> FdMatrix {
     let p = predictors.ncols();
@@ -242,15 +213,98 @@ fn drop_intercept_rows(full: &FdMatrix, p: usize, m: usize) -> FdMatrix {
     out
 }
 
+/// fosr-specific error for a singular design `[1, z_1, …, z_p]`.
+fn rank_deficient_design_error() -> FdarError {
+    FdarError::ComputationFailed {
+        operation: "fosr",
+        detail: "design matrix [1, z_1, ..., z_p] is rank-deficient: predictors are collinear \
+                 or constant (fosr adds the intercept mu(t) itself; do not pass a column of ones)"
+            .into(),
+    }
+}
+
+/// Reject constant predictor columns (they duplicate the internal intercept).
+fn check_no_constant_predictor(predictors: &FdMatrix) -> Result<(), FdarError> {
+    for j in 0..predictors.ncols() {
+        let col = predictors.column(j);
+        let (lo, hi) = col
+            .iter()
+            .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
+                (lo.min(v), hi.max(v))
+            });
+        let scale = lo.abs().max(hi.abs()).max(1.0);
+        if col.len() > 1 && (hi - lo) <= 1e-12 * scale {
+            return Err(FdarError::InvalidParameter {
+                parameter: "predictors",
+                message: format!(
+                    "predictor column {j} is constant; fosr adds an intercept mu(t) itself, \
+                     so predictors must not contain an intercept (column of ones)"
+                ),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Penalized function-on-scalar regression.
 ///
-/// Fits the model `X_i(t) = mu(t) + sum_j beta_j(t) * z_ij + epsilon_i(t)`
-/// using pointwise OLS with second-order roughness penalty smoothing.
+/// Fits the model
+/// ```text
+/// X_i(t) = μ(t) + Σ_j β_j(t) · z_ij + ε_i(t)
+/// ```
+/// on a common grid `t_1 < … < t_m`. **An intercept function μ(t) is always
+/// included and returned separately in [`FosrResult::intercept`]; do not pass a
+/// column of ones in `predictors`** (a constant predictor column is rejected).
+/// [`FosrResult::beta`] holds only the p predictor coefficient functions.
+///
+/// # Estimator
+///
+/// The coefficient functions are the joint penalized least-squares solution
+/// over all grid points,
+/// ```text
+/// minimise  Σ_i Σ_t (X_i(t) − μ(t) − Σ_j z_ij β_j(t))²  +  λ Σ_j Σ_t ((Δ²β_j)(t))²
+/// ```
+/// where `Δ²β_j(t_k) = β_j(t_{k+1}) − 2β_j(t_k) + β_j(t_{k−1})` is the second
+/// difference **along t** (a discrete second-order roughness penalty, grid
+/// indices treated as equally spaced). Large λ therefore drives every β_j(t)
+/// toward a straight line in t.
+///
+/// * **μ(t) is not penalised.** It profiles out as
+///   `μ(t) = X̄(t) − Σ_j z̄_j β_j(t)`, so the fit is equivariant to shifting a
+///   predictor by a constant, and μ(t) carries the (unsmoothed) mean curve.
+/// * Because the design is shared across t, the normal equations are the
+///   Sylvester system `(Z_c'Z_c) B + λ B D'D = Z_c'X` (Z_c = centred
+///   predictors). Rotating by the eigenvectors of `Z_c'Z_c` decouples it into
+///   p banded (pentadiagonal) solves of size m, so a fit costs O(n·m·p + p²·m).
+/// * λ weighs the penalty against the residual sum of squares over all n·m
+///   points, so its scale grows with n and with the predictor variance.
+/// * `lambda = 0` is plain pointwise OLS at every t (bit-identical to earlier
+///   releases).
+/// * `lambda < 0` selects λ by GCV over 0 and a log grid relative to the mean
+///   eigenvalue of `Z_c'Z_c`; the chosen value is returned in
+///   [`FosrResult::lambda`].
+///
+/// [`FosrResult::beta_se`] is the pointwise sandwich standard error of the
+/// penalized estimator (variance only, smoothing bias ignored) with
+/// `σ²(t) = Σ_i r_i(t)² / (n − p − 1)`; [`FosrResult::gcv`] uses the effective
+/// per-t degrees of freedom `tr(H)/m`.
 ///
 /// # Arguments
-/// * `data` - Functional response matrix (n x m)
-/// * `predictors` - Scalar predictor matrix (n x p)
-/// * `lambda` - Roughness penalty (negative for automatic GCV selection)
+/// * `data` - Functional response matrix (n × m)
+/// * `predictors` - Scalar predictor matrix (n × p), **without** an intercept column
+/// * `lambda` - Roughness penalty along t (0 for pointwise OLS, negative for GCV selection)
+///
+/// # Returns
+/// [`FosrResult`] with intercept μ(t), coefficient functions, fitted values, and diagnostics
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if `data` has zero columns,
+/// `predictors` row count does not match `data`, or `n < p + 2`.
+/// Returns [`FdarError::InvalidParameter`] if a predictor column is constant
+/// (e.g. an explicit intercept column).
+/// Returns [`FdarError::ComputationFailed`] if the design `[1, z]` is
+/// rank-deficient (collinear predictors).
 ///
 /// # Examples
 ///
@@ -258,18 +312,19 @@ fn drop_intercept_rows(full: &FdMatrix, p: usize, m: usize) -> FdMatrix {
 /// use fdars_core::matrix::FdMatrix;
 /// use fdars_core::function_on_scalar::fosr;
 ///
-/// // 10 curves at 15 grid points, 2 scalar predictors
+/// // 10 curves at 15 grid points, 2 scalar predictors (no intercept column)
 /// let data = FdMatrix::from_column_major(
 ///     (0..150).map(|i| (i as f64 * 0.1).sin()).collect(),
 ///     10, 15,
 /// ).unwrap();
 /// let predictors = FdMatrix::from_column_major(
-///     (0..20).map(|i| i as f64 / 19.0).collect(),
+///     (0..20).map(|i| ((i * 7 + (i / 10) * 3) % 10) as f64 / 9.0).collect(),
 ///     10, 2,
 /// ).unwrap();
 /// let result = fosr(&data, &predictors, 0.1).unwrap();
 /// assert_eq!(result.fitted.shape(), (10, 15));
 /// assert_eq!(result.intercept.len(), 15);
+/// assert_eq!(result.beta.shape(), (2, 15));
 /// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fosr(data: &FdMatrix, predictors: &FdMatrix, lambda: f64) -> Result<FosrResult, FdarError> {
@@ -296,41 +351,105 @@ pub fn fosr(data: &FdMatrix, predictors: &FdMatrix, lambda: f64) -> Result<FosrR
             actual: format!("{n} observations"),
         });
     }
+    check_no_constant_predictor(predictors)?;
 
     let design = build_fosr_design(predictors, n);
-    let p_total = design.ncols();
     let xtx = compute_xtx(&design);
-    let xty = compute_xty_matrix(&design, data);
-    let penalty = penalty_matrix(p_total);
+
+    // With no predictors there is nothing to penalise (μ(t) is unpenalised).
+    if p == 0 {
+        return fosr_unpenalized(data, &design, &xtx, 0.0);
+    }
+    let sys = CenteredFosrSystem::new(data, predictors)?;
+    let band = SecondDiffBand::new(m);
 
     let lambda = if lambda < 0.0 {
-        select_lambda_gcv(&xtx, &xty, &penalty, data, &design)
+        select_lambda_gcv(&sys, &band, data, &design, &xtx)
     } else {
         lambda
     };
+    if lambda == 0.0 {
+        return fosr_unpenalized(data, &design, &xtx, 0.0);
+    }
+    fosr_penalized(data, &design, &sys, &band, lambda)
+}
 
-    let beta = penalized_solve(&xtx, &xty, &penalty, lambda)?;
-    let (fitted, residuals) = compute_fosr_fitted(&design, &beta, data);
+/// λ = 0 path: pointwise OLS (bit-identical to the historical implementation).
+fn fosr_unpenalized(
+    data: &FdMatrix,
+    design: &FdMatrix,
+    xtx: &[f64],
+    lambda: f64,
+) -> Result<FosrResult, FdarError> {
+    let (n, m) = data.shape();
+    let p_total = design.ncols();
+    let p = p_total - 1;
+    let xty = compute_xty_matrix(design, data);
+    let beta = pointwise_ols_solve(xtx, &xty)?;
+    let (fitted, residuals) = compute_fosr_fitted(design, &beta, data);
+    let beta_se = compute_beta_se_ols(xtx, &residuals, p_total, n);
+    let trace_h = compute_trace_hat_ols(xtx, p_total, n);
+    let intercept: Vec<f64> = (0..m).map(|t| beta[(0, t)]).collect();
+    Ok(assemble_fosr_result(
+        data,
+        intercept,
+        drop_intercept_rows(&beta, p, m),
+        fitted,
+        residuals,
+        drop_intercept_rows(&beta_se, p, m),
+        lambda,
+        trace_h,
+    ))
+}
 
+/// λ > 0 path: joint penalized least squares along t.
+fn fosr_penalized(
+    data: &FdMatrix,
+    design: &FdMatrix,
+    sys: &CenteredFosrSystem,
+    band: &SecondDiffBand,
+    lambda: f64,
+) -> Result<FosrResult, FdarError> {
+    let (n, m) = data.shape();
+    let p_total = design.ncols();
+    let fit = sys.solve(band, lambda)?;
+    let full = sys.full_coefficients(&fit.beta);
+    let (fitted, residuals) = compute_fosr_fitted(design, &full, data);
+    let trace_h = sys.trace_hat(&fit.factors);
+    let beta_se = sys.beta_se(&fit.factors, &residuals, p_total, n);
+    let intercept: Vec<f64> = (0..m).map(|t| full[(0, t)]).collect();
+    Ok(assemble_fosr_result(
+        data, intercept, fit.beta, fitted, residuals, beta_se, lambda, trace_h,
+    ))
+}
+
+/// Assemble a [`FosrResult`] from its parts (R², GCV computed here).
+#[allow(clippy::too_many_arguments)]
+fn assemble_fosr_result(
+    data: &FdMatrix,
+    intercept: Vec<f64>,
+    beta: FdMatrix,
+    fitted: FdMatrix,
+    residuals: FdMatrix,
+    beta_se: FdMatrix,
+    lambda: f64,
+    trace_h: f64,
+) -> FosrResult {
+    let m = data.ncols();
     let r_squared_t = pointwise_r_squared(data, &fitted);
     let r_squared = r_squared_t.iter().sum::<f64>() / m as f64;
-    let beta_se = compute_beta_se(&xtx, &penalty, lambda, &residuals, p_total, n);
-    let trace_h = compute_trace_hat(&xtx, &penalty, lambda, p_total, n);
     let gcv = compute_fosr_gcv(&residuals, trace_h);
-
-    let intercept: Vec<f64> = (0..m).map(|t| beta[(0, t)]).collect();
-
-    Ok(FosrResult {
+    FosrResult {
         intercept,
-        beta: drop_intercept_rows(&beta, p, m),
+        beta,
         fitted,
         residuals,
         r_squared_t,
         r_squared,
-        beta_se: drop_intercept_rows(&beta_se, p, m),
+        beta_se,
         lambda,
         gcv,
-    })
+    }
 }
 
 /// Compute fitted values Ŷ = X β and residuals.
@@ -367,28 +486,31 @@ fn compute_fosr_fitted(
     (fitted, residuals)
 }
 
-/// Select smoothing parameter λ via GCV on a grid.
+/// Select λ by GCV: λ = 0 (pointwise OLS) plus a log grid of ratios
+/// 10^{-4}, 10^{-3.5}, … up to ~100·m⁴ times the mean eigenvalue of Z_c'Z_c
+/// (beyond ~m⁴ every β_j(t) is already numerically linear in t).
 fn select_lambda_gcv(
-    xtx: &[f64],
-    xty: &FdMatrix,
-    penalty: &[f64],
+    sys: &CenteredFosrSystem,
+    band: &SecondDiffBand,
     data: &FdMatrix,
     design: &FdMatrix,
+    xtx: &[f64],
 ) -> f64 {
-    let lambdas = [0.0, 1e-6, 1e-4, 1e-2, 0.1, 1.0, 10.0, 100.0, 1000.0];
-    let p_total = design.ncols();
-    let n = design.nrows();
-
+    let m = data.ncols();
     let mut best_lambda = 0.0;
-    let mut best_gcv = f64::INFINITY;
+    let mut best_gcv = fosr_unpenalized(data, design, xtx, 0.0).map_or(f64::INFINITY, |r| r.gcv);
 
-    for &lam in &lambdas {
-        let Ok(beta) = penalized_solve(xtx, xty, penalty, lam) else {
+    let scale = sys.mean_eigenvalue();
+    let top = (100.0 * (m as f64).powi(4)).log10().max(0.0);
+    let n_steps = ((top + 4.0) * 2.0).ceil() as i32;
+    for step in 0..=n_steps {
+        let lam = scale * 10f64.powf(-4.0 + 0.5 * f64::from(step));
+        let Ok(fit) = sys.solve(band, lam) else {
             continue;
         };
-        let (_, residuals) = compute_fosr_fitted(design, &beta, data);
-        let trace_h = compute_trace_hat(xtx, penalty, lam, p_total, n);
-        let gcv = compute_fosr_gcv(&residuals, trace_h);
+        let full = sys.full_coefficients(&fit.beta);
+        let (_, residuals) = compute_fosr_fitted(design, &full, data);
+        let gcv = compute_fosr_gcv(&residuals, sys.trace_hat(&fit.factors));
         if gcv < best_gcv {
             best_gcv = gcv;
             best_lambda = lam;
@@ -397,18 +519,11 @@ fn select_lambda_gcv(
     best_lambda
 }
 
-/// Compute trace of hat matrix: tr(H) = tr(X (X'X + λP)^{-1} X') = Σ_j h_jj.
-fn compute_trace_hat(xtx: &[f64], penalty: &[f64], lambda: f64, p: usize, n: usize) -> f64 {
-    let mut a = vec![0.0; p * p];
-    for i in 0..p * p {
-        a[i] = xtx[i] + lambda * penalty[i];
-    }
-    // tr(H) = tr(X A^{-1} X') = Σ_{j=0..p} a^{-1}_{jj} * xtx_{jj}
-    // More precisely: tr(X (X'X+λP)^{-1} X') = tr((X'X+λP)^{-1} X'X)
-    let Ok(l) = cholesky_factor(&a, p) else {
+/// Trace of the OLS hat matrix per grid point: tr(X (X'X)^{-1} X') = tr((X'X)^{-1} X'X).
+fn compute_trace_hat_ols(xtx: &[f64], p: usize, n: usize) -> f64 {
+    let Ok(l) = cholesky_factor(xtx, p) else {
         return p as f64; // fallback
     };
-
     // Compute A^{-1} X'X via solving A Z = X'X column by column, then trace
     let mut trace = 0.0;
     for j in 0..p {
@@ -419,21 +534,10 @@ fn compute_trace_hat(xtx: &[f64], penalty: &[f64], lambda: f64, p: usize, n: usi
     trace.min(n as f64)
 }
 
-/// Compute pointwise standard errors for β(t).
-fn compute_beta_se(
-    xtx: &[f64],
-    penalty: &[f64],
-    lambda: f64,
-    residuals: &FdMatrix,
-    p: usize,
-    n: usize,
-) -> FdMatrix {
+/// Pointwise OLS standard errors for β(t): sqrt(σ²(t) [(X'X)^{-1}]_jj).
+fn compute_beta_se_ols(xtx: &[f64], residuals: &FdMatrix, p: usize, n: usize) -> FdMatrix {
     let m = residuals.ncols();
-    let mut a = vec![0.0; p * p];
-    for i in 0..p * p {
-        a[i] = xtx[i] + lambda * penalty[i];
-    }
-    let Ok(l) = cholesky_factor(&a, p) else {
+    let Ok(l) = cholesky_factor(xtx, p) else {
         return FdMatrix::zeros(p, m);
     };
 
@@ -456,6 +560,312 @@ fn compute_beta_se(
         }
     }
     se
+}
+
+// ---------------------------------------------------------------------------
+// Penalized-along-t machinery
+// ---------------------------------------------------------------------------
+
+/// Pentadiagonal storage of K = D'D, D the (m−2)×m second-difference operator
+/// (the banded form of [`penalty_matrix`]`(m)`): `d0[i] = K[i,i]`,
+/// `d1[i] = K[i,i+1]`, `d2[i] = K[i,i+2]`.
+struct SecondDiffBand {
+    d0: Vec<f64>,
+    d1: Vec<f64>,
+    d2: Vec<f64>,
+}
+
+impl SecondDiffBand {
+    fn new(m: usize) -> Self {
+        let mut band = Self {
+            d0: vec![0.0; m],
+            d1: vec![0.0; m],
+            d2: vec![0.0; m],
+        };
+        if m < 3 {
+            return band;
+        }
+        for i in 0..m - 2 {
+            let coeffs = [(i, 1.0), (i + 1, -2.0), (i + 2, 1.0)];
+            for &(r, cr) in &coeffs {
+                for &(c, cc) in coeffs.iter().filter(|&&(c, _)| c >= r) {
+                    match c - r {
+                        0 => band.d0[r] += cr * cc,
+                        1 => band.d1[r] += cr * cc,
+                        _ => band.d2[r] += cr * cc,
+                    }
+                }
+            }
+        }
+        band
+    }
+
+    fn len(&self) -> usize {
+        self.d0.len()
+    }
+}
+
+/// LDLᵀ factor of the SPD pentadiagonal matrix `a·I + λ·K`.
+/// `l1[i] = L[i+1,i]`, `l2[i] = L[i+2,i]`, `dd` = diagonal of D.
+struct BandLdl {
+    dd: Vec<f64>,
+    l1: Vec<f64>,
+    l2: Vec<f64>,
+}
+
+impl BandLdl {
+    fn new(band: &SecondDiffBand, a: f64, lambda: f64) -> Option<Self> {
+        let m = band.len();
+        let mut dd = vec![0.0; m];
+        let mut l1 = vec![0.0; m];
+        let mut l2 = vec![0.0; m];
+        for j in 0..m {
+            let mut djj = a + lambda * band.d0[j];
+            if j >= 1 {
+                djj -= l1[j - 1] * l1[j - 1] * dd[j - 1];
+            }
+            if j >= 2 {
+                djj -= l2[j - 2] * l2[j - 2] * dd[j - 2];
+            }
+            if !(djj.is_finite() && djj > 0.0) {
+                return None;
+            }
+            dd[j] = djj;
+            if j + 1 < m {
+                let mut v = lambda * band.d1[j];
+                if j >= 1 {
+                    v -= l2[j - 1] * l1[j - 1] * dd[j - 1];
+                }
+                l1[j] = v / djj;
+            }
+            if j + 2 < m {
+                l2[j] = lambda * band.d2[j] / djj;
+            }
+        }
+        Some(Self { dd, l1, l2 })
+    }
+
+    /// Solve (L D Lᵀ) x = b.
+    fn solve(&self, b: &[f64]) -> Vec<f64> {
+        let m = self.dd.len();
+        let mut x = b.to_vec();
+        for i in 0..m {
+            if i >= 1 {
+                x[i] -= self.l1[i - 1] * x[i - 1];
+            }
+            if i >= 2 {
+                x[i] -= self.l2[i - 2] * x[i - 2];
+            }
+        }
+        for i in 0..m {
+            x[i] /= self.dd[i];
+        }
+        for i in (0..m).rev() {
+            if i + 1 < m {
+                x[i] -= self.l1[i] * x[i + 1];
+            }
+            if i + 2 < m {
+                x[i] -= self.l2[i] * x[i + 2];
+            }
+        }
+        x
+    }
+
+    /// tr(A⁻¹) via the Takahashi selected-inversion recursion (O(m)).
+    fn inverse_trace(&self) -> f64 {
+        let m = self.dd.len();
+        // z0[i] = Z[i,i], z1[i] = Z[i+1,i], z2[i] = Z[i+2,i] with Z = A⁻¹.
+        let mut z0 = vec![0.0; m + 2];
+        let mut z1 = vec![0.0; m + 2];
+        let mut z2 = vec![0.0; m + 2];
+        for i in (0..m).rev() {
+            let (a1, a2) = (self.l1[i], self.l2[i]);
+            z1[i] = -(a1 * z0[i + 1] + a2 * z1[i + 1]);
+            z2[i] = -(a1 * z1[i + 1] + a2 * z0[i + 2]);
+            z0[i] = 1.0 / self.dd[i] - a1 * z1[i] - a2 * z2[i];
+        }
+        z0[..m].iter().sum()
+    }
+}
+
+/// Centred, eigen-rotated normal equations of the penalized fosr problem.
+///
+/// `Z_c'Z_c = U Λ Uᵀ`; `rhs[k] = (Uᵀ Z_c'X)_k` (length m per eigen-direction).
+struct CenteredFosrSystem {
+    p: usize,
+    m: usize,
+    zbar: Vec<f64>,
+    ybar: Vec<f64>,
+    /// Eigenvalues Λ_k of Z_c'Z_c.
+    eigvals: Vec<f64>,
+    /// Eigenvectors, `u[j * p + k] = U[j,k]`.
+    u: Vec<f64>,
+    rhs: Vec<Vec<f64>>,
+}
+
+/// Solution of the penalized system at one λ.
+struct PenalizedFit {
+    /// p × m coefficient functions (predictors only).
+    beta: FdMatrix,
+    /// One factor of (Λ_k I + λK) per eigen-direction.
+    factors: Vec<BandLdl>,
+}
+
+impl CenteredFosrSystem {
+    fn new(data: &FdMatrix, predictors: &FdMatrix) -> Result<Self, FdarError> {
+        let (n, m) = data.shape();
+        let p = predictors.ncols();
+        let zbar: Vec<f64> = (0..p)
+            .map(|j| predictors.column(j).iter().sum::<f64>() / n as f64)
+            .collect();
+        let ybar: Vec<f64> = (0..m)
+            .map(|t| data.column(t).iter().sum::<f64>() / n as f64)
+            .collect();
+        let zc = |i: usize, j: usize| predictors[(i, j)] - zbar[j];
+        let mut s = nalgebra::DMatrix::<f64>::zeros(p, p);
+        for a in 0..p {
+            for b in a..p {
+                let v: f64 = (0..n).map(|i| zc(i, a) * zc(i, b)).sum();
+                s[(a, b)] = v;
+                s[(b, a)] = v;
+            }
+        }
+        let eig = nalgebra::SymmetricEigen::new(s);
+        let eigvals: Vec<f64> = eig.eigenvalues.iter().copied().collect();
+        let max_ev = eigvals.iter().fold(0.0_f64, |acc, &v| acc.max(v));
+        if eigvals
+            .iter()
+            .any(|&v| !v.is_finite() || v <= 1e-10 * max_ev)
+        {
+            return Err(rank_deficient_design_error());
+        }
+        let mut u = vec![0.0; p * p];
+        for j in 0..p {
+            for k in 0..p {
+                u[j * p + k] = eig.eigenvectors[(j, k)];
+            }
+        }
+        // Z_c'X (p × m), then rotate: rhs[k][t] = Σ_j U[j,k] (Z_c'X)[j,t].
+        let mut ztx = vec![vec![0.0; m]; p];
+        for (j, row) in ztx.iter_mut().enumerate() {
+            for (t, v) in row.iter_mut().enumerate() {
+                *v = (0..n).map(|i| zc(i, j) * data[(i, t)]).sum();
+            }
+        }
+        let rhs: Vec<Vec<f64>> = (0..p)
+            .map(|k| {
+                (0..m)
+                    .map(|t| (0..p).map(|j| u[j * p + k] * ztx[j][t]).sum())
+                    .collect()
+            })
+            .collect();
+        Ok(Self {
+            p,
+            m,
+            zbar,
+            ybar,
+            eigvals,
+            u,
+            rhs,
+        })
+    }
+
+    fn mean_eigenvalue(&self) -> f64 {
+        self.eigvals.iter().sum::<f64>() / self.p as f64
+    }
+
+    /// Solve (Z_c'Z_c) B + λ B K = Z_c'X for B (p × m).
+    fn solve(&self, band: &SecondDiffBand, lambda: f64) -> Result<PenalizedFit, FdarError> {
+        let (p, m) = (self.p, self.m);
+        let mut beta = FdMatrix::zeros(p, m);
+        let mut factors = Vec::with_capacity(p);
+        for k in 0..p {
+            let ldl = BandLdl::new(band, self.eigvals[k], lambda)
+                .ok_or_else(rank_deficient_design_error)?;
+            let bk = ldl.solve(&self.rhs[k]);
+            for j in 0..p {
+                let ujk = self.u[j * p + k];
+                for t in 0..m {
+                    beta[(j, t)] += ujk * bk[t];
+                }
+            }
+            factors.push(ldl);
+        }
+        Ok(PenalizedFit { beta, factors })
+    }
+
+    /// Prepend μ(t) = X̄(t) − Σ_j z̄_j β_j(t) as row 0 → (p+1) × m.
+    fn full_coefficients(&self, beta: &FdMatrix) -> FdMatrix {
+        let (p, m) = (self.p, self.m);
+        let mut full = FdMatrix::zeros(p + 1, m);
+        for t in 0..m {
+            let mut mu = self.ybar[t];
+            for j in 0..p {
+                mu -= self.zbar[j] * beta[(j, t)];
+                full[(j + 1, t)] = beta[(j, t)];
+            }
+            full[(0, t)] = mu;
+        }
+        full
+    }
+
+    /// Effective per-t degrees of freedom tr(H)/m = 1 + (1/m) Σ_k Λ_k tr((Λ_k I + λK)⁻¹).
+    fn trace_hat(&self, factors: &[BandLdl]) -> f64 {
+        let beta_df: f64 = factors
+            .iter()
+            .zip(&self.eigvals)
+            .map(|(f, &ev)| ev * f.inverse_trace())
+            .sum();
+        1.0 + beta_df / self.m as f64
+    }
+
+    /// Sandwich SE: Var β_j(t) = Σ_k U_jk² Λ_k Σ_s [M_k⁻¹]_{ts}² σ²(s), M_k = Λ_k I + λK.
+    fn beta_se(
+        &self,
+        factors: &[BandLdl],
+        residuals: &FdMatrix,
+        p_total: usize,
+        n: usize,
+    ) -> FdMatrix {
+        let (p, m) = (self.p, self.m);
+        let df = (n - p_total).max(1) as f64;
+        let sigma2: Vec<f64> = (0..m)
+            .map(|s| residuals.column(s).iter().map(|r| r * r).sum::<f64>() / df)
+            .collect();
+        let mut var = FdMatrix::zeros(p, m);
+        for (k, ldl) in factors.iter().enumerate() {
+            let acc = sandwich_diag(ldl, &sigma2);
+            for j in 0..p {
+                let w = self.u[j * p + k].powi(2) * self.eigvals[k];
+                for t in 0..m {
+                    var[(j, t)] += w * acc[t];
+                }
+            }
+        }
+        let mut se = FdMatrix::zeros(p, m);
+        for j in 0..p {
+            for t in 0..m {
+                se[(j, t)] = var[(j, t)].max(0.0).sqrt();
+            }
+        }
+        se
+    }
+}
+
+/// diag(M⁻¹ Σ M⁻¹) with Σ = diag(sigma2): Σ_s [M⁻¹]_{ts}² σ²(s), via m banded solves.
+fn sandwich_diag(ldl: &BandLdl, sigma2: &[f64]) -> Vec<f64> {
+    let m = sigma2.len();
+    let mut acc = vec![0.0; m];
+    let mut e = vec![0.0; m];
+    for s in 0..m {
+        e[s] = 1.0;
+        let col = ldl.solve(&e);
+        e[s] = 0.0;
+        for t in 0..m {
+            acc[t] += col[t] * col[t] * sigma2[s];
+        }
+    }
+    acc
 }
 
 // ---------------------------------------------------------------------------
@@ -1007,6 +1417,367 @@ mod tests {
         let y = FdMatrix::zeros(2, 50);
         let z = FdMatrix::zeros(2, 1);
         assert!(fosr(&y, &z, 0.0).is_err());
+    }
+
+    // ----- GH #108: roughness penalty along t -----
+
+    /// Verbatim copy of the pre-#108 solver (penalty across the coefficient
+    /// index), used only to pin λ = 0 bit-identity.
+    fn legacy_fosr_lambda0(y: &FdMatrix, z: &FdMatrix) -> (FdMatrix, FdMatrix, f64) {
+        let (n, m) = y.shape();
+        let design = build_fosr_design(z, n);
+        let p = design.ncols();
+        let xtx = compute_xtx(&design);
+        let xty = compute_xty_matrix(&design, y);
+        let penalty = penalty_matrix(p);
+        let lambda = 0.0;
+        let mut a = vec![0.0; p * p];
+        for i in 0..p * p {
+            a[i] = xtx[i] + lambda * penalty[i];
+        }
+        let l = cholesky_factor(&a, p).unwrap();
+        let mut beta = FdMatrix::zeros(p, m);
+        for t in 0..m {
+            let b: Vec<f64> = (0..p).map(|j| xty[(j, t)]).collect();
+            let x = cholesky_forward_back(&l, &b, p);
+            for j in 0..p {
+                beta[(j, t)] = x[j];
+            }
+        }
+        let (_, residuals) = compute_fosr_fitted(&design, &beta, y);
+        let a_inv_diag: Vec<f64> = (0..p)
+            .map(|j| {
+                let mut ej = vec![0.0; p];
+                ej[j] = 1.0;
+                cholesky_forward_back(&l, &ej, p)[j]
+            })
+            .collect();
+        let df = (n - p).max(1) as f64;
+        let mut se = FdMatrix::zeros(p, m);
+        for t in 0..m {
+            let s2: f64 = (0..n).map(|i| residuals[(i, t)].powi(2)).sum::<f64>() / df;
+            for j in 0..p {
+                se[(j, t)] = (s2 * a_inv_diag[j]).max(0.0).sqrt();
+            }
+        }
+        let mut trace = 0.0;
+        for j in 0..p {
+            let col: Vec<f64> = (0..p).map(|i| xtx[i * p + j]).collect();
+            trace += cholesky_forward_back(&l, &col, p)[j];
+        }
+        let gcv = compute_fosr_gcv(&residuals, trace.min(n as f64));
+        (beta, se, gcv)
+    }
+
+    /// Issue #108 reproducer data: Y = sin(2πt) + z1 cos(2πt) + z2 t + 0.3 ε.
+    fn issue108_data(seed: u64, noise: f64) -> (FdMatrix, FdMatrix, Vec<f64>) {
+        use rand::{rngs::StdRng, SeedableRng};
+        use rand_distr::{Distribution, StandardNormal};
+        let (n, m) = (40, 50);
+        let t = uniform_grid(m);
+        let mut rng = StdRng::seed_from_u64(seed);
+        let mut z = FdMatrix::zeros(n, 2);
+        for i in 0..n {
+            for j in 0..2 {
+                z[(i, j)] = StandardNormal.sample(&mut rng);
+            }
+        }
+        let mut y = FdMatrix::zeros(n, m);
+        for i in 0..n {
+            for k in 0..m {
+                let e: f64 = StandardNormal.sample(&mut rng);
+                y[(i, k)] = (2.0 * PI * t[k]).sin()
+                    + z[(i, 0)] * (2.0 * PI * t[k]).cos()
+                    + z[(i, 1)] * t[k]
+                    + noise * e;
+            }
+        }
+        (y, z, t)
+    }
+
+    fn first_cols(z: &FdMatrix, p: usize) -> FdMatrix {
+        let n = z.nrows();
+        let mut out = FdMatrix::zeros(n, p);
+        for i in 0..n {
+            for j in 0..p {
+                out[(i, j)] = z[(i, j)];
+            }
+        }
+        out
+    }
+
+    /// Σ_j Σ_t (Δ²β_j)² — the quantity the penalty controls.
+    fn sq_roughness(beta: &FdMatrix) -> f64 {
+        let (p, m) = beta.shape();
+        (0..p)
+            .flat_map(|j| {
+                (1..m - 1).map(move |t| {
+                    (beta[(j, t + 1)] - 2.0 * beta[(j, t)] + beta[(j, t - 1)]).powi(2)
+                })
+            })
+            .sum()
+    }
+
+    /// Σ |Δ²β| — the issue's roughness measure.
+    fn abs_roughness(beta: &FdMatrix) -> f64 {
+        let (p, m) = beta.shape();
+        (0..p)
+            .flat_map(|j| {
+                (1..m - 1)
+                    .map(move |t| (beta[(j, t + 1)] - 2.0 * beta[(j, t)] + beta[(j, t - 1)]).abs())
+            })
+            .sum()
+    }
+
+    #[test]
+    fn test_fosr_lambda0_bit_identical_to_legacy() {
+        for (y, z) in [generate_fosr_data(30, 50), {
+            let (y, z, _) = issue108_data(0, 0.3);
+            (y, z)
+        }] {
+            let fit = fosr(&y, &z, 0.0).unwrap();
+            let (beta, se, gcv) = legacy_fosr_lambda0(&y, &z);
+            let (p, m) = fit.beta.shape();
+            for t in 0..m {
+                assert_eq!(fit.intercept[t].to_bits(), beta[(0, t)].to_bits());
+                for j in 0..p {
+                    assert_eq!(fit.beta[(j, t)].to_bits(), beta[(j + 1, t)].to_bits());
+                    assert_eq!(fit.beta_se[(j, t)].to_bits(), se[(j + 1, t)].to_bits());
+                }
+            }
+            assert_eq!(fit.gcv.to_bits(), gcv.to_bits());
+            assert_eq!(fit.lambda, 0.0);
+        }
+    }
+
+    #[test]
+    fn test_fosr_roughness_decreases_with_lambda_p1_p2() {
+        let (y, z, _) = issue108_data(0, 0.3);
+        for p in [1, 2] {
+            let zp = first_cols(&z, p);
+            let mut prev_sq = f64::INFINITY;
+            let mut prev_abs = f64::INFINITY;
+            let mut prev_r2 = f64::INFINITY;
+            let mut fits = Vec::new();
+            for lam in [0.0, 1.0, 10.0, 100.0, 1e3, 1e4, 1e6] {
+                let fit = fosr(&y, &zp, lam).unwrap();
+                let sq = sq_roughness(&fit.beta);
+                let ab = abs_roughness(&fit.beta);
+                assert!(sq < prev_sq, "p={p} λ={lam}: Σ(Δ²β)² {sq} !< {prev_sq}");
+                assert!(ab < prev_abs, "p={p} λ={lam}: Σ|Δ²β| {ab} !< {prev_abs}");
+                // In-sample R² can only fall as the penalty grows.
+                assert!(fit.r_squared <= prev_r2 + 1e-12, "p={p} λ={lam}");
+                prev_sq = sq;
+                prev_abs = ab;
+                prev_r2 = fit.r_squared;
+                fits.push(fit);
+            }
+            // λ really acts for p = 1 (the bug made it a no-op).
+            assert!(sq_roughness(&fits[3].beta) < 0.2 * sq_roughness(&fits[0].beta));
+            // ...while the fit barely degrades at moderate λ.
+            assert!(fits[0].r_squared - fits[3].r_squared < 0.05, "p={p}");
+        }
+    }
+
+    #[test]
+    fn test_fosr_large_lambda_gives_linear_beta() {
+        let (y, z, t) = issue108_data(1, 0.3);
+        for p in [1, 2] {
+            let zp = first_cols(&z, p);
+            let fit = fosr(&y, &zp, 1e12).unwrap();
+            let fit0 = fosr(&y, &zp, 0.0).unwrap();
+            for j in 0..p {
+                let b: Vec<f64> = (0..t.len()).map(|k| fit.beta[(j, k)]).collect();
+                let max_d2 = (1..t.len() - 1)
+                    .map(|k| (b[k + 1] - 2.0 * b[k] + b[k - 1]).abs())
+                    .fold(0.0, f64::max);
+                let range = b.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+                assert!(max_d2 < 1e-6 * range.max(1.0), "p={p} j={j}: {max_d2}");
+            }
+            // The linear limit is the least-squares projection of the OLS fit
+            // onto linear functions → smaller roughness, finite, sane fit.
+            assert!(fit.r_squared.is_finite() && fit.r_squared <= fit0.r_squared);
+        }
+    }
+
+    #[test]
+    fn test_fosr_moderate_lambda_improves_estimation_error() {
+        // Average over replicates: ∫(β̂ − β)² for the smooth truth
+        // β_1 = cos(2πt), β_2 = t.
+        let mut err0 = 0.0;
+        let mut err_mod = 0.0;
+        let mut err_gcv = 0.0;
+        for seed in 10..20 {
+            let (y, z, t) = issue108_data(seed, 1.0);
+            let err = |fit: &FosrResult| -> f64 {
+                (0..t.len())
+                    .map(|k| {
+                        (fit.beta[(0, k)] - (2.0 * PI * t[k]).cos()).powi(2)
+                            + (fit.beta[(1, k)] - t[k]).powi(2)
+                    })
+                    .sum::<f64>()
+            };
+            err0 += err(&fosr(&y, &z, 0.0).unwrap());
+            err_mod += err(&fosr(&y, &z, 100.0).unwrap());
+            let g = fosr(&y, &z, -1.0).unwrap();
+            assert!(g.lambda > 0.0, "GCV should pick λ > 0 on noisy data");
+            err_gcv += err(&g);
+        }
+        assert!(err_mod < 0.6 * err0, "moderate λ: {err_mod} vs OLS {err0}");
+        assert!(err_gcv < 0.8 * err0, "GCV λ: {err_gcv} vs OLS {err0}");
+    }
+
+    /// Reference: dense Kronecker solve in R 4.6.1 (independent implementation):
+    /// Zc <- scale(Z, scale=FALSE); K <- crossprod(diff(diag(m), differences=2))
+    /// A <- kronecker(diag(m), crossprod(Zc)) + lam*kronecker(K, diag(p))
+    /// B <- matrix(solve(A, as.vector(crossprod(Zc, Y))), p, m)
+    /// mu <- colMeans(Y) - colMeans(Z) %*% B
+    /// trH <- 1 + tr(solve(A, kronecker(diag(m), crossprod(Zc))))/m; gcv from trH
+    /// se: sqrt(diag(A^-1 (diag(s2) ⊗ Zc'Zc) A^-1)), s2 = colSums(R^2)/(n-p-1)
+    #[test]
+    fn test_fosr_matches_dense_kronecker_reference_r() {
+        let (n, m, p) = (8, 7, 2);
+        let t: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+        let mut z = FdMatrix::zeros(n, p);
+        let mut y = FdMatrix::zeros(n, m);
+        for i in 0..n {
+            z[(i, 0)] = ((i + 1) as f64).sin();
+            z[(i, 1)] = (2.0 * i as f64 + 0.5).cos();
+            for j in 0..m {
+                y[(i, j)] = ((i * 7 + j * 3) % 11) as f64 / 10.0
+                    + z[(i, 0)] * t[j]
+                    + z[(i, 1)] * t[j] * t[j];
+            }
+        }
+        let fit = fosr(&y, &z, 0.5).unwrap();
+        let beta0 = [
+            -9.048599010697612e-02,
+            1.621490102047284e-01,
+            3.056589625228932e-01,
+            5.561782182068431e-01,
+            7.516554261271946e-01,
+            7.419174122899533e-01,
+            9.063984121774961e-01,
+        ];
+        let beta1 = [
+            2.648098524017721e-02,
+            -2.132779105688132e-01,
+            1.675398918859882e-01,
+            4.53682033020983e-01,
+            3.672002286609011e-01,
+            5.645088352759288e-01,
+            1.074478833221207e+00,
+        ];
+        let mu = [
+            5.411044541831082e-01,
+            5.631518545161097e-01,
+            4.399632733550017e-01,
+            4.412875089891632e-01,
+            4.750419938154176e-01,
+            5.367523894913635e-01,
+            5.517601844386136e-01,
+        ];
+        let se0 = [
+            1.773277767409479e-01,
+            8.30910774490215e-02,
+            1.278708043760136e-01,
+            1.003167328671765e-01,
+            1.317833862457342e-01,
+            1.294660048924091e-01,
+            1.668286977955271e-01,
+        ];
+        let se1 = [
+            1.799873874088207e-01,
+            8.433045286843562e-02,
+            1.292342664711186e-01,
+            1.016710833269141e-01,
+            1.332831050092142e-01,
+            1.309490646359235e-01,
+            1.693771106465902e-01,
+        ];
+        for k in 0..m {
+            assert!((fit.beta[(0, k)] - beta0[k]).abs() < 1e-10);
+            assert!((fit.beta[(1, k)] - beta1[k]).abs() < 1e-10);
+            assert!((fit.intercept[k] - mu[k]).abs() < 1e-10);
+            assert!((fit.beta_se[(0, k)] - se0[k]).abs() < 1e-10);
+            assert!((fit.beta_se[(1, k)] - se1[k]).abs() < 1e-10);
+        }
+        assert!((fit.gcv - 1.543380860196601e-01).abs() < 1e-10);
+    }
+
+    #[test]
+    fn test_band_ldl_matches_dense() {
+        let m = 9;
+        let band = SecondDiffBand::new(m);
+        let k = penalty_matrix(m);
+        let (a, lam) = (2.5, 3.0);
+        let mut dense = k.iter().map(|v| lam * v).collect::<Vec<_>>();
+        for i in 0..m {
+            dense[i * m + i] += a;
+        }
+        let ldl = BandLdl::new(&band, a, lam).unwrap();
+        let l = cholesky_factor(&dense, m).unwrap();
+        let b: Vec<f64> = (0..m).map(|i| (i as f64 * 0.7).sin()).collect();
+        let x1 = ldl.solve(&b);
+        let x2 = cholesky_forward_back(&l, &b, m);
+        let mut tr = 0.0;
+        for i in 0..m {
+            assert!((x1[i] - x2[i]).abs() < 1e-12);
+            let mut e = vec![0.0; m];
+            e[i] = 1.0;
+            tr += cholesky_forward_back(&l, &e, m)[i];
+        }
+        assert!((ldl.inverse_trace() - tr).abs() < 1e-12);
+    }
+
+    #[test]
+    fn test_fosr_penalized_shift_equivariant() {
+        // μ(t) unpenalised ⇒ shifting a predictor leaves β unchanged.
+        let (y, z, _) = issue108_data(3, 0.3);
+        let mut zs = z.clone();
+        for i in 0..zs.nrows() {
+            zs[(i, 0)] += 5.0;
+        }
+        let a = fosr(&y, &z, 50.0).unwrap();
+        let b = fosr(&y, &zs, 50.0).unwrap();
+        for t in 0..y.ncols() {
+            for j in 0..2 {
+                assert!((a.beta[(j, t)] - b.beta[(j, t)]).abs() < 1e-10);
+            }
+            assert!((a.fitted[(0, t)] - b.fitted[(0, t)]).abs() < 1e-10);
+        }
+    }
+
+    #[test]
+    fn test_fosr_intercept_column_rejected_with_clear_error() {
+        let (y, z, _) = issue108_data(0, 0.3);
+        let n = y.nrows();
+        let mut z1 = FdMatrix::zeros(n, 3);
+        for i in 0..n {
+            z1[(i, 0)] = 1.0;
+            z1[(i, 1)] = z[(i, 0)];
+            z1[(i, 2)] = z[(i, 1)];
+        }
+        match fosr(&y, &z1, 0.0) {
+            Err(FdarError::InvalidParameter { message, .. }) => {
+                assert!(message.contains("intercept"), "{message}");
+            }
+            other => panic!("expected InvalidParameter, got {other:?}"),
+        }
+        // Collinear (non-constant) columns: fosr-specific rank message.
+        let mut zc = FdMatrix::zeros(n, 2);
+        for i in 0..n {
+            zc[(i, 0)] = z[(i, 0)];
+            zc[(i, 1)] = 2.0 * z[(i, 0)] + 1.0;
+        }
+        for lam in [0.0, 1.0] {
+            match fosr(&y, &zc, lam) {
+                Err(FdarError::ComputationFailed { detail, .. }) => {
+                    assert!(detail.contains("rank-deficient"), "{detail}");
+                }
+                other => panic!("expected ComputationFailed, got {other:?}"),
+            }
+        }
     }
 
     // ----- predict_fosr tests -----
