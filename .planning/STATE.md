@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-21T22:13:01.194Z"
+last_updated: "2026-12-21T22:23:17.042Z"
 last_activity: 2026-12-21
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: ed12cd16aa130e6d773730a8b290a35cd2f237aa
+state_head: 9f22fc658ffa809a35a6eb47b32cea04dfdcfeef
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-21 - Completed quick task 261221-w5k: GH #112 knn_gcv honest LOO (no self-leak on tied grids) + same fix in fregre_np LOO/CV underflow fallback
+Last activity: 2026-12-21 - Completed quick task 261221-wbc: GH #111 optim_bandwidth bracketing log grid + golden refinement, edge flag (BandwidthBoundary), AICc
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -243,6 +243,7 @@ Decisions relevant to current work (v0.47.0):
 | 261221-vkk | GH #108 fosr roughness penalty along t (joint penalized LS, mu unpenalised) | 2026-12-21 | dc855e8c | [261221-vkk-fosr-lambda-penalises-along-t-not-across](./quick/261221-vkk-fosr-lambda-penalises-along-t-not-across/) |
 | 261221-w0n | spline_interpolate true interpolant (not-a-knot knots, banded solve) #110 | 2026-12-21 | 219139b1 | [261221-w0n-spline-interpolate-true-interpolant-not-](./quick/261221-w0n-spline-interpolate-true-interpolant-not-/) |
 | 261221-w5k | GH #112 knn_gcv honest LOO (tie bandwidth, no y[i] fallback) + NW LOO/CV underflow siblings | 2026-12-21 | ed12cd16 | [261221-w5k-knn-gcv-loo-self-leak-fix-112](./quick/261221-w5k-knn-gcv-loo-self-leak-fix-112/) |
+| 261221-wbc | optim_bandwidth bracketing log grid + edge flag + AICc (#111) | 2026-12-21 | 9f22fc65 | [261221-wbc-optim-bandwidth-bracketing-log-grid-edge](./quick/261221-wbc-optim-bandwidth-bracketing-log-grid-edge/) |
 
 ## Deferred Items
 
