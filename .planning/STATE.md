@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-21T22:01:40.458Z"
+last_updated: "2026-12-21T22:07:12.280Z"
 last_activity: 2026-12-21
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: dc855e8c9c899b3f7d9c2bd9e27323dc996310e7
+state_head: 219139b1c0f6a27dc32ce7ef60fcf5388ecdab2a
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-21 - Completed quick task 261221-vkk: GH #108 fosr lambda now penalises second differences of beta_j along t (joint penalized LS, mu unpenalised; lambda=0 bit-identical)
+Last activity: 2026-12-21 - Completed quick task 261221-w0n: GH #110 spline_interpolate(_with_policy) now a true not-a-knot spline interpolant (SciPy make_interp_spline knots, banded LU)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -241,6 +241,7 @@ Decisions relevant to current work (v0.47.0):
 | 261219-lzc | CI Test matrix + Coverage runtime cut (#107) | 2026-12-19 | ce903001 | [261219-lzc-ci-test-matrix-and-coverage-runtime-cut-](./quick/261219-lzc-ci-test-matrix-and-coverage-runtime-cut-/) |
 | 261221-uvi | Fix phase_tolerance_band crossing bounds and undercoverage (#109) | 2026-12-21 | 01058016 | [261221-uvi-fix-phase-tolerance-band-crossing-bounds](./quick/261221-uvi-fix-phase-tolerance-band-crossing-bounds/) |
 | 261221-vkk | GH #108 fosr roughness penalty along t (joint penalized LS, mu unpenalised) | 2026-12-21 | dc855e8c | [261221-vkk-fosr-lambda-penalises-along-t-not-across](./quick/261221-vkk-fosr-lambda-penalises-along-t-not-across/) |
+| 261221-w0n | spline_interpolate true interpolant (not-a-knot knots, banded solve) #110 | 2026-12-21 | 219139b1 | [261221-w0n-spline-interpolate-true-interpolant-not-](./quick/261221-w0n-spline-interpolate-true-interpolant-not-/) |
 
 ## Deferred Items
 
