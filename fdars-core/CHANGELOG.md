@@ -8,6 +8,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **`knn_gcv`: honest leave-one-out error; k = 1 no longer wins on equally spaced x
+  (GH #112).** On a grid an interior point has two neighbours at the same distance, so the
+  bandwidth `(d_k + d_{k+1}) / 2` equalled `d_k` and the k-th neighbour got zero
+  Epanechnikov weight; for k = 1 all weights vanished and the fallback predicted the
+  held-out `y[i]` with itself (LOO error 0.0029 for noise of variance 0.043, `optimal_k = 1`
+  even for pure noise). The bandwidth now reaches the midpoint to the first distance
+  *strictly* greater than `d_k`, so every one of the k neighbours has positive weight; ties
+  are broken by ascending observation index (documented); a vanishing weight sum falls back
+  to the unweighted neighbour mean, never `y[i]`. The function is documented as exact LOO
+  (no GCV trace approximation). On the issue repro the selected k is 11 (oracle k = 12) and
+  every LOO error exceeds the noise variance. Results on tie-free designs are unchanged;
+  fewer than two observations now give `cv_errors = [NaN]`.
+- **Nadaraya–Watson LOO / CV in `fregre_np_mixed`, `fregre_np_from_distances` and
+  `fregre_np_cv` no longer predict a held-out response with itself (GH #112).** When all
+  Gaussian weights underflowed (an isolated curve, or a small bandwidth on the grid) the
+  fallback returned the held-out `y`, giving zero error and biasing bandwidth selection
+  toward tiny `h`. The prediction is now the exact NW mean computed with max-shifted
+  log-weights (the nearest-neighbour limit). Cases without underflow are unchanged.
 - **`spline_interpolate` / `spline_interpolate_with_policy` are now true interpolants (GH #110).**
   The knots were uniform and independent of the data sites, with the outer basis functions
   vanishing at every site: the `m × m` system had rank `m − 2` and the SVD pseudoinverse

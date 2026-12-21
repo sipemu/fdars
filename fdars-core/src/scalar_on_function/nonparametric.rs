@@ -46,6 +46,62 @@ pub(super) fn compute_scalar_distances(sc: &FdMatrix) -> Vec<f64> {
     dists
 }
 
+/// Nadaraya-Watson mean from `(log_weight, y)` pairs, stable against underflow.
+///
+/// Used when the plain Gaussian weights `exp(log_w)` underflow (their sum is
+/// below the caller's threshold): shifting every log-weight by the maximum
+/// gives the same weighted mean without underflow, i.e. the exact NW value
+/// (in the limit, the mean response of the nearest neighbours). This never
+/// uses the response of the point being predicted. Returns the unweighted
+/// mean when no log-weight is finite and NaN for an empty input.
+pub(super) fn nw_stable_mean(log_w_y: &[(f64, f64)]) -> f64 {
+    if log_w_y.is_empty() {
+        return f64::NAN;
+    }
+    let max_lw = log_w_y
+        .iter()
+        .map(|&(lw, _)| lw)
+        .fold(f64::NEG_INFINITY, f64::max);
+    if !max_lw.is_finite() {
+        return log_w_y.iter().map(|&(_, yj)| yj).sum::<f64>() / log_w_y.len() as f64;
+    }
+    let mut num = 0.0;
+    let mut den = 0.0;
+    for &(lw, yj) in log_w_y {
+        let w = (lw - max_lw).exp();
+        num += w * yj;
+        den += w;
+    }
+    num / den
+}
+
+/// Log of [`gaussian_kernel`]: `-d² / (2h²)`.
+pub(super) fn gaussian_log_kernel(d: f64, h: f64) -> f64 {
+    -d * d / (2.0 * h * h)
+}
+
+/// Underflow-safe NW LOO prediction for observation `i` (self excluded).
+fn nw_loo_stable(
+    i: usize,
+    n: usize,
+    y: &[f64],
+    func_dists: &[f64],
+    scalar_dists: Option<(&[f64], f64)>,
+    h_func: f64,
+) -> f64 {
+    let pairs: Vec<(f64, f64)> = (0..n)
+        .filter(|&j| j != i)
+        .map(|j| {
+            let mut lw = gaussian_log_kernel(func_dists[i * n + j], h_func);
+            if let Some((sd, hs)) = scalar_dists {
+                lw += gaussian_log_kernel(sd[i * n + j], hs);
+            }
+            (lw, y[j])
+        })
+        .collect();
+    nw_stable_mean(&pairs)
+}
+
 /// Nadaraya-Watson LOO prediction for one observation.
 fn nw_loo_predict(
     i: usize,
@@ -76,7 +132,8 @@ fn nw_loo_predict(
     if den > 1e-15 {
         num / den
     } else {
-        y[i]
+        let sd = has_scalar.then_some((scalar_dists, h_scalar));
+        nw_loo_stable(i, n, y, func_dists, sd, h_func)
     }
 }
 
@@ -94,7 +151,11 @@ fn loo_cv_error(dists: &[f64], y: &[f64], n: usize, h: f64) -> f64 {
                 num += w * y[j];
                 den += w;
             }
-            let yhat = if den > 1e-15 { num / den } else { y[i] };
+            let yhat = if den > 1e-15 {
+                num / den
+            } else {
+                nw_loo_stable(i, n, y, dists, None, h)
+            };
             (y[i] - yhat).powi(2)
         })
         .sum::<f64>()
@@ -442,6 +503,74 @@ mod tests {
         let result = fregre_np_from_distances(&dists, &y, None, 0.0, 0.0).unwrap();
         assert_eq!(result.fitted_values.len(), n);
         assert!(result.r_squared > 0.0);
+    }
+
+    #[test]
+    fn nw_stable_mean_matches_shifted_weights() {
+        // weights exp(-1000), exp(-1001) underflow-free after shifting:
+        // mean = (1*2 + e^-1*5) / (1 + e^-1)
+        let got = nw_stable_mean(&[(-1000.0, 2.0), (-1001.0, 5.0)]);
+        let w = (-1.0f64).exp();
+        assert!((got - (2.0 + 5.0 * w) / (1.0 + w)).abs() < 1e-14);
+        assert!(nw_stable_mean(&[]).is_nan());
+        assert_eq!(
+            nw_stable_mean(&[(f64::NEG_INFINITY, 1.0), (f64::NEG_INFINITY, 3.0)]),
+            2.0
+        );
+    }
+
+    #[test]
+    fn np_loo_isolated_point_does_not_use_own_response() {
+        // GH #112 sibling: observation 3 is far from the rest, so with h = 1
+        // its Gaussian weights underflow. The LOO fit must not fall back to
+        // y[3] (zero residual); the exact NW value is ~ y of its nearest
+        // neighbour (index 0, d = 100 vs 101, 102).
+        let n = 4;
+        let y = [1.0, 2.0, 3.0, 50.0];
+        let mut d = vec![0.0; n * n];
+        let set = |d: &mut Vec<f64>, i: usize, j: usize, v: f64| {
+            d[i * n + j] = v;
+            d[j * n + i] = v;
+        };
+        set(&mut d, 0, 1, 1.0);
+        set(&mut d, 0, 2, 1.0);
+        set(&mut d, 1, 2, 1.0);
+        set(&mut d, 3, 0, 100.0);
+        set(&mut d, 3, 1, 101.0);
+        set(&mut d, 3, 2, 102.0);
+        let r = fregre_np_from_distances(&d, &y, None, 1.0, 0.0).unwrap();
+        assert!(
+            (r.fitted_values[3] - 1.0).abs() < 1e-12,
+            "{:?}",
+            r.fitted_values
+        );
+        assert!((r.residuals[3] - 49.0).abs() < 1e-12);
+        // Bandwidth-selection path (loo_cv_error) agrees with the fit path.
+        let cv = loo_cv_error(&d, &y, n, 1.0);
+        assert!((cv - r.cv_error).abs() < 1e-12);
+    }
+
+    #[test]
+    fn np_cv_tiny_bandwidth_no_self_leak() {
+        // GH #112 sibling in fregre_np_cv: with a bandwidth so small that
+        // every Gaussian weight underflows, the old fallback predicted each
+        // held-out curve by its own response (CV error exactly 0).
+        let n = 10;
+        let m = 5;
+        let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+        let mut data = FdMatrix::zeros(n, m);
+        for i in 0..n {
+            for j in 0..m {
+                data[(i, j)] = i as f64;
+            }
+        }
+        let y: Vec<f64> = (0..n).map(|i| if i % 2 == 0 { 0.0 } else { 1.0 }).collect();
+        let r =
+            crate::scalar_on_function::fregre_np_cv(&data, &y, &argvals, 5, Some(&[0.01]), None)
+                .unwrap();
+        // Nearest curves are adjacent indices with the opposite label, so the
+        // honest error is large (the nearest-neighbour limit).
+        assert!(r.cv_errors[0] > 0.5, "{:?}", r.cv_errors);
     }
 
     #[test]

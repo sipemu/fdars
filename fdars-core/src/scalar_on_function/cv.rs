@@ -1,5 +1,6 @@
 use super::nonparametric::{
-    compute_pairwise_distances, compute_scalar_distances, gaussian_kernel, select_bandwidth_loo,
+    compute_pairwise_distances, compute_scalar_distances, gaussian_kernel, gaussian_log_kernel,
+    nw_stable_mean, select_bandwidth_loo,
 };
 use super::{FregreBasisCvResult, FregreNpCvResult};
 use crate::error::FdarError;
@@ -261,7 +262,6 @@ fn compute_nw_prediction(
     h: f64,
     h_scalar: f64,
     has_scalar: bool,
-    fallback_y: f64,
 ) -> f64 {
     let mut num = 0.0;
     let mut den = 0.0;
@@ -279,7 +279,20 @@ fn compute_nw_prediction(
     if den > 1e-15 {
         num / den
     } else {
-        fallback_y
+        // Weights underflowed: exact NW mean via shifted log-weights. The
+        // held-out response must never be used here (GH #112).
+        let pairs: Vec<(f64, f64)> = train_idx
+            .iter()
+            .enumerate()
+            .map(|(local_j, &tj)| {
+                let mut lw = gaussian_log_kernel(func_dists[ti * n + tj], h);
+                if has_scalar {
+                    lw += gaussian_log_kernel(scalar_dists[ti * n + tj], h_scalar);
+                }
+                (lw, train_y[local_j])
+            })
+            .collect();
+        nw_stable_mean(&pairs)
     }
 }
 
@@ -379,7 +392,6 @@ pub fn fregre_np_cv(
                     h,
                     h_scalar,
                     has_scalar,
-                    y[ti],
                 );
                 fold_mse += (y[ti] - y_hat).powi(2);
             }
