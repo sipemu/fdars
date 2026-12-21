@@ -29,6 +29,7 @@ pub(crate) mod fpca;
 pub(crate) mod helpers;
 mod mvtol;
 mod types;
+mod warp_envelope;
 
 #[cfg(test)]
 mod elastic_golden;
@@ -38,6 +39,8 @@ mod elastic_pca_region_tests;
 mod exceedance_adapter_tests;
 #[cfg(test)]
 mod exceedance_tests;
+#[cfg(test)]
+mod phase_band_tests;
 #[cfg(test)]
 mod tests;
 

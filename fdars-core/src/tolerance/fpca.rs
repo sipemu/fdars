@@ -34,7 +34,7 @@ pub(super) fn compute_score_stats(scores: &FdMatrix, n: usize) -> ScoreStats {
 }
 
 /// Sample a single bootstrap curve from FPCA model.
-fn sample_bootstrap_curve(
+pub(super) fn sample_bootstrap_curve(
     rng: &mut StdRng,
     mean: &[f64],
     rotation: &FdMatrix,
@@ -201,14 +201,42 @@ pub fn fpca_tolerance_band(
         });
     }
 
+    fpca_tolerance_band_with_model(data, ncomp, nb, coverage, band_type, seed)
+        .map(|(band, _model)| band)
+}
+
+/// Gaussian FPC-score model fitted by [`fpca_tolerance_band`].
+///
+/// Curves are drawn as `fpca.mean + Σ_k s_k φ_k` with independent
+/// `s_k ~ N(stats.means[k], stats.stds[k]²)` (see `sample_bootstrap_curve`).
+pub(super) struct FpcaScoreModel {
+    pub(super) fpca: crate::regression::FpcaResult,
+    pub(super) stats: ScoreStats,
+}
+
+/// [`fpca_tolerance_band`] that also returns the fitted score model.
+///
+/// The caller must have validated the inputs (`n >= 3`, `m >= 1`, `ncomp >= 1`,
+/// `nb >= 1`, `coverage` in (0, 1)). The band is bit-identical to
+/// [`fpca_tolerance_band`]'s.
+pub(super) fn fpca_tolerance_band_with_model(
+    data: &FdMatrix,
+    ncomp: usize,
+    nb: usize,
+    coverage: f64,
+    band_type: BandType,
+    seed: u64,
+) -> Result<(ToleranceBand, FpcaScoreModel), FdarError> {
+    let (n, m) = data.shape();
     let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1).max(1) as f64).collect();
     let fpca = fdata_to_pc(data, ncomp, &argvals)?;
     let stats = compute_score_stats(&fpca.scores, n);
 
-    Ok(match band_type {
+    let band = match band_type {
         BandType::Pointwise => fpca_pointwise_boot(&fpca, &stats, n, m, nb, coverage, seed),
         BandType::Simultaneous => {
             fpca_simultaneous_boot(data, &fpca, &stats, n, m, nb, coverage, seed)
         }
-    })
+    };
+    Ok((band, FpcaScoreModel { fpca, stats }))
 }

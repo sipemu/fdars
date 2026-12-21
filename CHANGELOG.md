@@ -13,6 +13,27 @@ Changed below).
 
 ## [Unreleased]
 
+### Fixed
+- **`phase_tolerance_band` and the phase part of `elastic_tolerance_band_with_config`
+  returned crossing, under-covering warp bounds (GH #109).** The band was built in the
+  tangent space of the ψ = √γ' sphere as `center ± half_width`, and those two tangent
+  vectors were mapped to warps. That map (exponential map + `γ = ∫ψ²`) is non-linear and
+  non-local, so the images crossed (`gamma_lower > gamma_upper` at 49 of 101 points in
+  the issue's repro) and did not bound the warps (0 % of the training warps inside the
+  95 % simultaneous band, 48-62 % of (warp, t) pairs covered). The warp bounds are now
+  formed in γ-space: warps are drawn from the same tangent-space FPCA model (with
+  parametric-bootstrap parameter uncertainty; `nb` replicates, at most 20 000 draws),
+  each mapped to γ, and the band is an envelope of pointwise order statistics of the
+  draws: per-t central quantiles for `BandType::Pointwise`, the extreme-rank global
+  envelope (Myllymäki et al. 2017) containing a `coverage` fraction of the draws entirely
+  for `BandType::Simultaneous`. Both bounds are warps (monotone, endpoints fixed) with
+  `gamma_lower <= gamma_upper` by construction. On the repro, 100 % of the training warps
+  lie inside the simultaneous band and the pointwise band covers ≥ 95 % at every t in
+  [0.05, 0.95];
+  with Gaussian tangent scores the pointwise coverage of new warps is 0.94 (nominal 0.95).
+  **Behaviour change:** `gamma_lower` / `gamma_upper` values change (and depend on the
+  new draws); `tangent_band`, `gamma_center` and the amplitude band are bit-identical.
+
 ### CI
 - Determinism Guardrail job (#106): builds the test profile once at `opt-level = 2`
   (debug assertions and overflow checks unchanged) and runs the lib + integration

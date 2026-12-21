@@ -137,14 +137,16 @@ impl Default for ElasticToleranceConfig {
 
 /// Phase tolerance band on warping functions.
 ///
-/// Provides bounds on acceptable timing variation by mapping FPCA tolerance
-/// bands from the tangent space of the Hilbert sphere back to warping functions.
+/// Provides bounds on acceptable timing variation: a γ-space envelope of
+/// warps drawn from an FPCA model in the tangent space of the Hilbert sphere
+/// (see [`phase_tolerance_band`](super::phase_tolerance_band)).
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PhaseToleranceBand {
-    /// Lower bound warping function (length m).
+    /// Lower bound warping function (length m). A warp (non-decreasing,
+    /// endpoints at the domain ends) with `gamma_lower[j] <= gamma_upper[j]`.
     pub gamma_lower: Vec<f64>,
-    /// Upper bound warping function (length m).
+    /// Upper bound warping function (length m), also a warp.
     pub gamma_upper: Vec<f64>,
     /// Center (identity) warping function (length m).
     pub gamma_center: Vec<f64>,

@@ -1,5 +1,6 @@
-use super::fpca::fpca_tolerance_band;
+use super::fpca::{fpca_tolerance_band, fpca_tolerance_band_with_model};
 use super::helpers::valid_band_params;
+use super::warp_envelope::{draw_model_warps, warp_envelope};
 use super::{
     BandType, ElasticToleranceBandResult, ElasticToleranceConfig, PhaseToleranceBand, ToleranceBand,
 };
@@ -9,7 +10,6 @@ use crate::elastic_fpca::{
 };
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
-use crate::warping::{exp_map_sphere, normalize_warp, psi_to_gam};
 
 // ─── Validation Helper ─────────────────────────────────────────────────────
 
@@ -148,7 +148,12 @@ pub fn elastic_tolerance_band(
 // ─── Phase Tolerance Band ──────────────────────────────────────────────────
 
 /// Compute phase band from pre-computed Karcher mean result.
-fn phase_band_from_karcher(
+///
+/// The tangent-space FPCA band is kept as `tangent_band`; the warp bounds are
+/// a γ-space envelope of warps drawn from the same tangent FPCA model (see
+/// [`super::warp_envelope`]), not the images of the tangent boundary vectors
+/// `c ± h`, which cross and do not bound the warps (GH #109).
+pub(super) fn phase_band_from_karcher(
     karcher: &KarcherMeanResult,
     argvals: &[f64],
     ncomp: usize,
@@ -158,6 +163,7 @@ fn phase_band_from_karcher(
     seed: u64,
 ) -> Result<PhaseToleranceBand, FdarError> {
     let m = argvals.len();
+    let n = karcher.gammas.nrows();
     let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
 
     // Step 1: Convert warps γ → ψ = √γ' (normalized to Hilbert sphere)
@@ -169,42 +175,14 @@ fn phase_band_from_karcher(
     // Step 3: Shooting vectors (tangent space at mu_psi)
     let shooting = shooting_vectors_from_psis(&psis, &mu_psi, &time);
 
-    // Step 4: FPCA tolerance band in tangent space
-    let tangent_band = fpca_tolerance_band(&shooting, ncomp, nb, coverage, band_type, seed)?;
+    // Step 4: FPCA tolerance band in tangent space (+ its Gaussian score model)
+    let (tangent_band, model) =
+        fpca_tolerance_band_with_model(&shooting, ncomp, nb, coverage, band_type, seed)?;
 
-    // Step 5: Map tangent-space bounds back to warping functions
-    //   lower tangent vector = center - half_width
-    //   upper tangent vector = center + half_width
-    let tangent_lower: Vec<f64> = tangent_band
-        .center
-        .iter()
-        .zip(tangent_band.half_width.iter())
-        .map(|(&c, &h)| c - h)
-        .collect();
-    let tangent_upper: Vec<f64> = tangent_band
-        .center
-        .iter()
-        .zip(tangent_band.half_width.iter())
-        .map(|(&c, &h)| c + h)
-        .collect();
-
-    // Map back through exponential map on the sphere
-    let psi_lower = exp_map_sphere(&mu_psi, &tangent_lower, &time);
-    let psi_upper = exp_map_sphere(&mu_psi, &tangent_upper, &time);
-
-    // Convert ψ → γ (cumulative integral of ψ²)
-    let mut gamma_lower = psi_to_gam(&psi_lower, &time);
-    let mut gamma_upper = psi_to_gam(&psi_upper, &time);
-
-    // Scale from [0,1] to original domain and ensure monotonicity
-    let t0 = argvals[0];
-    let domain = argvals[m - 1] - t0;
-    for j in 0..m {
-        gamma_lower[j] = t0 + gamma_lower[j] * domain;
-        gamma_upper[j] = t0 + gamma_upper[j] * domain;
-    }
-    normalize_warp(&mut gamma_lower, argvals);
-    normalize_warp(&mut gamma_upper, argvals);
+    // Step 5: Draw tangent vectors from the model, map each to a warp, and
+    // take the pointwise / simultaneous envelope of the warps in γ-space.
+    let draws = draw_model_warps(&model, &mu_psi, &time, argvals, n, nb, seed);
+    let (gamma_lower, gamma_upper) = warp_envelope(&draws, coverage, band_type);
 
     // Center gamma is the identity warp
     let gamma_center = argvals.to_vec();
@@ -219,10 +197,42 @@ fn phase_band_from_karcher(
 
 /// Compute a phase tolerance band on warping functions.
 ///
-/// Characterizes acceptable timing (phase) variation by projecting warping
-/// functions onto the tangent space of the Hilbert sphere via shooting vectors,
-/// computing FPCA tolerance bands in that space, and mapping the bounds back
-/// to warping functions.
+/// Characterizes acceptable timing (phase) variation. The warping functions
+/// γᵢ of a Karcher-mean alignment are mapped to the Hilbert sphere
+/// (ψ = √γ'), projected onto the tangent space at the sphere's Karcher mean
+/// (shooting vectors), and modelled there by FPCA with Gaussian scores
+/// (the same model as [`fpca_tolerance_band`], returned as `tangent_band`).
+///
+/// The warp bounds are formed **in γ-space**: warps are drawn from the
+/// tangent model in `nb` parametric-bootstrap replicates (each replicate
+/// re-estimates the score means/SDs from `n` simulated scores, then draws up
+/// to `n` warps; at most 20 000 in total), each mapped back through the
+/// exponential map and `γ = ∫ψ²`, and the band is an envelope of pointwise
+/// order statistics of these draws:
+///
+/// * [`BandType::Pointwise`] — per `t`, the central `coverage` fraction of the
+///   draws (empirical `(1 − coverage)/2` and `(1 + coverage)/2` quantiles);
+/// * [`BandType::Simultaneous`] — the extreme-rank global envelope
+///   (Myllymäki et al. 2017), the narrowest order-statistic envelope that
+///   contains at least a `coverage` fraction of the draws entirely.
+///
+/// Both bounds are therefore warps (non-decreasing, endpoints fixed at the
+/// domain ends) and `gamma_lower ≤ gamma_upper` everywhere. The coverage is
+/// predictive coverage under the fitted tangent model (truncated to `ncomp`
+/// components, Gaussian scores, score parameters estimated from `n` warps);
+/// it is not a `(content, confidence)` tolerance guarantee.
+///
+/// Up to fdars 0.49.1 the two tangent boundary vectors `center ± half_width`
+/// were mapped to γ directly. That map is non-linear and non-local, so the
+/// resulting curves crossed and covered the warps far below the nominal level
+/// (GH #109).
+///
+/// # Relation to fdasrvf
+///
+/// fdasrvf (2.5.0) has no γ-space phase tolerance band. Its phase boxplot
+/// (`boxplot(<fdawarp>, variability_type = "phase")`) reports individual
+/// observed warps chosen by geodesic distance to the median warp; the band
+/// here is instead an envelope of model draws, calibrated in γ-space.
 ///
 /// # Arguments
 /// * `data` — Functional data matrix (n x m)
@@ -235,7 +245,8 @@ fn phase_band_from_karcher(
 /// * `seed` — Random seed for reproducibility
 ///
 /// # Returns
-/// A [`PhaseToleranceBand`] with lower/upper warping function bounds and the
+/// A [`PhaseToleranceBand`] with lower/upper warping function bounds (a
+/// γ-space envelope, see above), the identity as centre, and the
 /// tangent-space band.
 ///
 /// # Errors
@@ -259,6 +270,9 @@ fn phase_band_from_karcher(
 /// // Phase bounds fix the domain endpoints
 /// assert!((phase.gamma_lower[0] - t[0]).abs() < 1e-10);
 /// assert!((phase.gamma_upper[49] - t[49]).abs() < 1e-10);
+/// // ... and are ordered, non-decreasing warps
+/// assert!(phase.gamma_lower.iter().zip(&phase.gamma_upper).all(|(l, u)| l <= u));
+/// assert!(phase.gamma_lower.windows(2).all(|w| w[0] <= w[1]));
 /// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn phase_tolerance_band(
@@ -283,7 +297,9 @@ pub fn phase_tolerance_band(
 ///
 /// Runs a single Karcher mean alignment and then computes both:
 /// - An **amplitude band** on the aligned curves (shape variation)
-/// - A **phase band** on the warping functions (timing variation)
+/// - A **phase band** on the warping functions (timing variation), built
+///   exactly as in [`phase_tolerance_band`] (γ-space envelope of warps drawn
+///   from the tangent-space FPCA model)
 ///
 /// This is more efficient than calling [`elastic_tolerance_band`] and
 /// [`phase_tolerance_band`] separately, since the Karcher mean is computed once.
