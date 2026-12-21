@@ -773,64 +773,117 @@ pub struct KnnCvResult {
     pub cv_errors: Vec<f64>,
 }
 
+/// Neighbours of observation `i` (excluding `i` itself), sorted by distance
+/// `|x[j] - x[i]|`; equal distances are ordered by ascending index `j`.
+fn sorted_loo_neighbors(x: &[f64], i: usize) -> Vec<(usize, f64)> {
+    let mut dists: Vec<(usize, f64)> = (0..x.len())
+        .filter(|&j| j != i)
+        .map(|j| (j, (x[j] - x[i]).abs()))
+        .collect();
+    dists.sort_by(|a, b| {
+        a.1.partial_cmp(&b.1)
+            .unwrap_or(std::cmp::Ordering::Equal)
+            .then(a.0.cmp(&b.0))
+    });
+    dists
+}
+
+/// Epanechnikov-weighted kNN prediction from the first `k` entries of a
+/// sorted neighbour list that does **not** contain the target observation.
+///
+/// The bandwidth is the midpoint between the k-th neighbour distance `d_k`
+/// and the first neighbour distance strictly greater than `d_k` (or `2 d_k`
+/// when no such neighbour exists), so all `k` neighbours have `u < 1` and a
+/// positive kernel weight even when several neighbours tie at `d_k`. If the
+/// weights still vanish numerically, the unweighted mean of the `k`
+/// neighbours is returned.
+fn knn_epan_predict(neighbors: &[(usize, f64)], y: &[f64], k: usize) -> f64 {
+    let k = k.min(neighbors.len());
+    if k == 0 {
+        return f64::NAN;
+    }
+    let d_k = neighbors[k - 1].1;
+    let d_next = neighbors[k..]
+        .iter()
+        .map(|&(_, d)| d)
+        .find(|&d| d > d_k)
+        .unwrap_or(d_k * 2.0);
+    let h = ((d_k + d_next) / 2.0).max(1e-10);
+
+    let mut num = 0.0;
+    let mut den = 0.0;
+    for &(j, dist) in &neighbors[..k] {
+        let w = epanechnikov_kernel(dist / h);
+        num += w * y[j];
+        den += w;
+    }
+    if den > 1e-10 {
+        num / den
+    } else {
+        neighbors[..k].iter().map(|&(j, _)| y[j]).sum::<f64>() / k as f64
+    }
+}
+
 /// Global LOO-CV for kNN k selection (R's `knn.gcv`).
 ///
-/// For each candidate k, computes LOO prediction error using a
-/// kernel-weighted kNN estimator with Epanechnikov kernel.
+/// For each candidate k, computes the exact leave-one-out prediction error
+/// of a kernel-weighted kNN estimator with Epanechnikov kernel:
+///
+/// ```text
+/// CV(k) = (1/n) Σ_i (y_i − ŷ_{−i,k}(x_i))²
+/// ```
+///
+/// where `ŷ_{−i,k}` is built from the k nearest neighbours of `x_i` among
+/// the *other* observations; `y_i` never enters its own prediction. Despite
+/// the name (kept for parity with R's `knn.gcv`, "global" as opposed to the
+/// per-point [`knn_lcv`]), this is exact LOO, not the generalised-CV trace
+/// approximation.
+///
+/// **Ties.** Neighbours at equal distance are ordered by ascending
+/// observation index, so on an equally spaced grid the k-th neighbour is
+/// chosen deterministically. The bandwidth extends past the tie (midpoint
+/// to the next strictly larger distance), so each of the k chosen
+/// neighbours receives positive weight.
+///
+/// With fewer than two observations LOO is undefined and `cv_errors` is
+/// `[NaN]` (`optimal_k = 1`).
 ///
 /// # Arguments
 /// * `x` — Predictor values
 /// * `y` — Response values
 /// * `max_k` — Maximum k to test (tests k = 1, 2, …, max_k)
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::knn_gcv;
+/// let x: Vec<f64> = (0..40).map(|i| i as f64 / 39.0).collect();
+/// let y: Vec<f64> = x.iter().map(|&t| (6.0 * t).sin()).collect();
+/// let r = knn_gcv(&x, &y, 8);
+/// assert_eq!(r.cv_errors.len(), 8);
+/// assert!(r.optimal_k >= 1 && r.optimal_k <= 8);
+/// ```
 pub fn knn_gcv(x: &[f64], y: &[f64], max_k: usize) -> KnnCvResult {
     let n = x.len();
-    let max_k = max_k.min(n.saturating_sub(1)).max(1);
-
-    // Precompute sorted distances from each point to all others
-    let mut sorted_neighbors: Vec<Vec<(usize, f64)>> = Vec::with_capacity(n);
-    for i in 0..n {
-        let mut dists: Vec<(usize, f64)> = (0..n)
-            .filter(|&j| j != i)
-            .map(|j| (j, (x[j] - x[i]).abs()))
-            .collect();
-        dists.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
-        sorted_neighbors.push(dists);
+    if n < 2 {
+        return KnnCvResult {
+            optimal_k: 1,
+            cv_errors: vec![f64::NAN],
+        };
     }
+    let max_k = max_k.min(n - 1).max(1);
 
-    let mut cv_errors = Vec::with_capacity(max_k);
+    let sorted_neighbors: Vec<Vec<(usize, f64)>> =
+        (0..n).map(|i| sorted_loo_neighbors(x, i)).collect();
 
-    for k in 1..=max_k {
-        let mut mse = 0.0;
-        for i in 0..n {
-            let neighbors = &sorted_neighbors[i];
-            // Bandwidth: midpoint between k-th and (k+1)-th NN distances
-            let d_k = if k <= neighbors.len() {
-                neighbors[k - 1].1
-            } else {
-                neighbors.last().map_or(1.0, |x| x.1)
-            };
-            let d_k1 = if k < neighbors.len() {
-                neighbors[k].1
-            } else {
-                d_k * 2.0
-            };
-            let h = (d_k + d_k1) / 2.0;
-            let h = h.max(1e-10);
-
-            // Epanechnikov kernel weighted prediction
-            let mut num = 0.0;
-            let mut den = 0.0;
-            for &(j, dist) in neighbors.iter().take(k) {
-                let u = dist / h;
-                let w = epanechnikov_kernel(u);
-                num += w * y[j];
-                den += w;
-            }
-            let y_hat = if den > 1e-10 { num / den } else { y[i] };
-            mse += (y[i] - y_hat).powi(2);
-        }
-        cv_errors.push(mse / n as f64);
-    }
+    let cv_errors: Vec<f64> = (1..=max_k)
+        .map(|k| {
+            let sse: f64 = (0..n)
+                .map(|i| (y[i] - knn_epan_predict(&sorted_neighbors[i], y, k)).powi(2))
+                .sum();
+            sse / n as f64
+        })
+        .collect();
 
     let optimal_k = cv_errors
         .iter()
@@ -863,12 +916,8 @@ pub fn knn_lcv(x: &[f64], y: &[f64], max_k: usize) -> Vec<usize> {
     let mut per_obs_k = vec![1usize; n];
 
     for i in 0..n {
-        // Sort neighbors by distance (excluding self)
-        let mut neighbors: Vec<(usize, f64)> = (0..n)
-            .filter(|&j| j != i)
-            .map(|j| (j, (x[j] - x[i]).abs()))
-            .collect();
-        neighbors.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal));
+        // Sort neighbors by distance (excluding self; ties by index)
+        let neighbors = sorted_loo_neighbors(x, i);
 
         let mut best_k = 1;
         let mut best_err = f64::INFINITY;
@@ -1395,6 +1444,187 @@ mod tests {
         for &e in &result.cv_errors {
             assert!(e < 0.01, "Constant data: CV error should be near zero");
         }
+    }
+
+    // ---- GH #112: knn_gcv LOO must not use the held-out y[i] ----
+
+    /// Deterministic stand-in for U(-0.5, 0.5) noise (from the issue repro).
+    fn issue112_noise(i: usize) -> f64 {
+        ((i as f64 * 12.9898).sin() * 43758.5453).rem_euclid(1.0) - 0.5
+    }
+
+    fn issue112_grid(n: usize) -> Vec<f64> {
+        (0..n).map(|i| i as f64 / (n - 1) as f64).collect()
+    }
+
+    fn var(v: &[f64]) -> f64 {
+        let m = v.iter().sum::<f64>() / v.len() as f64;
+        v.iter().map(|&a| (a - m).powi(2)).sum::<f64>() / v.len() as f64
+    }
+
+    #[test]
+    fn test_knn_gcv_hand_computed_loo() {
+        // x = 0..4, y = [1,3,2,5,4]. Ties are broken by lower index, so on
+        // the grid the k=1 neighbour of an interior point is its left one.
+        // k=1: preds [3,1,3,2,5] -> resid [-2,2,-1,3,-1] -> CV = 19/5.
+        // k=2: i=0 uses {1 (d=1), 2 (d=2)}, h=(2+3)/2=2.5, w=[0.63,0.27]
+        //      -> 2.7; i=1..3 use the two d=1 neighbours with equal weight
+        //      -> 1.5, 4, 3; i=4 -> (0.63*5+0.27*2)/0.9 = 4.1.
+        //      resid^2 = [2.89, 2.25, 4, 4, 0.01] -> CV = 13.15/5 = 2.63.
+        // (The pre-fix code gave CV(1) = 1.0: zero error at i = 1, 2, 3.)
+        let x = [0.0, 1.0, 2.0, 3.0, 4.0];
+        let y = [1.0, 3.0, 2.0, 5.0, 4.0];
+        let r = knn_gcv(&x, &y, 2);
+        assert!((r.cv_errors[0] - 3.8).abs() < 1e-12, "{:?}", r.cv_errors);
+        assert!((r.cv_errors[1] - 2.63).abs() < 1e-12, "{:?}", r.cv_errors);
+        assert_eq!(r.optimal_k, 2);
+    }
+
+    #[test]
+    fn test_knn_gcv_prediction_independent_of_held_out_y() {
+        // Honest LOO: changing y[i] must not change the prediction at x[i].
+        let x = issue112_grid(30);
+        let y: Vec<f64> = (0..30).map(|i| issue112_noise(i) + x[i]).collect();
+        for k in [1, 2, 3, 5] {
+            for i in 0..30 {
+                let nb = sorted_loo_neighbors(&x, i);
+                let p0 = knn_epan_predict(&nb, &y, k);
+                let mut y2 = y.clone();
+                y2[i] = 1e6;
+                let p1 = knn_epan_predict(&nb, &y2, k);
+                assert_eq!(p0.to_bits(), p1.to_bits(), "k={k}, i={i}");
+            }
+        }
+    }
+
+    #[test]
+    fn test_knn_gcv_pure_noise_uniform_grid() {
+        // Issue repro, pure-noise case: the LOO error of every k must be
+        // at least about the noise variance, and k = 1 must not win.
+        let n = 200;
+        let x = issue112_grid(n);
+        let e: Vec<f64> = (0..n).map(|i| 0.7 * issue112_noise(i)).collect();
+        let r = knn_gcv(&x, &e, 20);
+        let v = var(&e);
+        for (k, &cv) in r.cv_errors.iter().enumerate() {
+            assert!(cv > 0.5 * v, "k={}: cv={cv} vs var={v}", k + 1);
+        }
+        assert!(r.optimal_k > 1);
+    }
+
+    #[test]
+    fn test_knn_gcv_signal_uniform_grid_selects_near_oracle_k() {
+        // Issue repro, signal case. Oracle: the k minimising the true error
+        // of the same LOO predictions against the noiseless signal f. The
+        // selected k must be > 1, within 3 of the oracle k, and its oracle
+        // risk within 10% of the minimum. (Python port: k_sel = 11,
+        // k_oracle = 12, risk ratio 1.012.)
+        let n = 200;
+        let x = issue112_grid(n);
+        let f: Vec<f64> = x
+            .iter()
+            .map(|&t| (4.0 * std::f64::consts::PI * t).sin())
+            .collect();
+        let e: Vec<f64> = (0..n).map(|i| 0.7 * issue112_noise(i)).collect();
+        let y: Vec<f64> = f.iter().zip(&e).map(|(a, b)| a + b).collect();
+        let max_k = 20;
+        let r = knn_gcv(&x, &y, max_k);
+
+        let nbs: Vec<_> = (0..n).map(|i| sorted_loo_neighbors(&x, i)).collect();
+        let risk: Vec<f64> = (1..=max_k)
+            .map(|k| {
+                (0..n)
+                    .map(|i| (f[i] - knn_epan_predict(&nbs[i], &y, k)).powi(2))
+                    .sum::<f64>()
+                    / n as f64
+            })
+            .collect();
+        let (k_oracle, min_risk) = risk
+            .iter()
+            .enumerate()
+            .min_by(|a, b| a.1.partial_cmp(b.1).unwrap())
+            .map(|(i, &r)| (i + 1, r))
+            .unwrap();
+
+        assert!(r.optimal_k > 1);
+        assert!(
+            r.optimal_k.abs_diff(k_oracle) <= 3,
+            "k_sel={} k_oracle={k_oracle}",
+            r.optimal_k
+        );
+        assert!(risk[r.optimal_k - 1] <= 1.10 * min_risk);
+        // LOO error >= noise variance for every k (honest estimate).
+        let v = var(&e);
+        assert!(
+            r.cv_errors.iter().all(|&c| c > 0.9 * v),
+            "{:?}",
+            r.cv_errors
+        );
+    }
+
+    #[test]
+    fn test_knn_gcv_tie_free_design_unchanged() {
+        // Jittered x has no distance ties, so the fix must not change the
+        // result. Reference values: issue #112 output from fdars-core 0.49.1
+        // via pyfda (cv[0..5] = 0.0881, 0.0640, 0.0621, 0.0578, 0.0567; k=10).
+        let n = 200;
+        let x = issue112_grid(n);
+        let xj: Vec<f64> = x
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| t + 0.3 / (n - 1) as f64 * issue112_noise(i + 1000))
+            .collect();
+        let y: Vec<f64> = x
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| (4.0 * std::f64::consts::PI * t).sin() + 0.7 * issue112_noise(i))
+            .collect();
+        let r = knn_gcv(&xj, &y, 20);
+        assert_eq!(r.optimal_k, 10);
+        for (got, want) in r
+            .cv_errors
+            .iter()
+            .zip([0.0881, 0.0640, 0.0621, 0.0578, 0.0567])
+        {
+            assert!((got - want).abs() < 5e-5, "{got} vs {want}");
+        }
+    }
+
+    #[test]
+    fn test_knn_gcv_tie_handling_deterministic() {
+        // Interior grid point with two equidistant neighbours: the lower
+        // index is used for k=1, independent of call; all-tied (duplicate x)
+        // input still yields finite errors with no self-leak.
+        let x = [0.0, 1.0, 2.0];
+        let y = [10.0, 0.0, 20.0];
+        let nb = sorted_loo_neighbors(&x, 1);
+        assert_eq!(nb.iter().map(|t| t.0).collect::<Vec<_>>(), vec![0, 2]);
+        assert_eq!(knn_epan_predict(&nb, &y, 1), 10.0);
+        let a = knn_gcv(&x, &y, 2);
+        let b = knn_gcv(&x, &y, 2);
+        assert_eq!(a, b);
+
+        let xd = [1.0; 4];
+        let yd = [1.0, 2.0, 3.0, 4.0];
+        let r = knn_gcv(&xd, &yd, 3);
+        // k=3 at every point: mean of the other three values.
+        let want = (0..4)
+            .map(|i| {
+                let m = (10.0 - yd[i]) / 3.0;
+                (yd[i] - m).powi(2)
+            })
+            .sum::<f64>()
+            / 4.0;
+        assert!((r.cv_errors[2] - want).abs() < 1e-12);
+        assert!(r.cv_errors.iter().all(|&c| c > 0.0));
+    }
+
+    #[test]
+    fn test_knn_gcv_too_few_points() {
+        let r = knn_gcv(&[0.5], &[1.0], 3);
+        assert_eq!(r.optimal_k, 1);
+        assert_eq!(r.cv_errors.len(), 1);
+        assert!(r.cv_errors[0].is_nan());
     }
 
     #[test]
