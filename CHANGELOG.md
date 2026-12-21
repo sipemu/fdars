@@ -14,6 +14,24 @@ Changed below).
 ## [Unreleased]
 
 ### Fixed
+- **`optim_bandwidth`: the default search brackets the optimum, edge optima are flagged, and
+  AIC no longer always picks the smallest bandwidth (GH #111).** The default range was
+  `[h_d/5, 5·h_d]` with `h_d = range / n^0.2`, whose lower end already lay past the GCV/CV
+  optimum of ordinary signals (every criterion returned it: 0.0915 at n = 50 for a GCV optimum
+  of 0.0257), searched on a linear grid. The default is now data-driven: from the largest
+  nearest-neighbour distance divided by the kernel radius `u*` with `K(u*)/K(0) = e^-2` (every
+  point keeps a neighbour with non-negligible weight; Δ/2 for the Gaussian on an equispaced
+  grid) up to half the range of `x`. The grid is log-spaced (also for a user `h_range`) and an
+  interior grid minimum is refined by golden-section search in `ln h`.
+  `OptimBandwidthResult` gains `boundary: BandwidthBoundary` (`Interior` / `Lower` / `Upper`)
+  and `h_range` (the range actually searched, which also exposes the documented fallback to the
+  default for an invalid `h_range`). `aic_smoother` (and `CvCriterion::Aic`) now computes the
+  AICc of Hurvich, Simonoff & Tsai (1998), `ln(RSS/n) + 1 + 2(tr S + 1)/(n − tr S − 2)`
+  (`INFINITY` once `n − tr S − 2 ≤ 0`); the plain `n·ln(RSS/n) + 2·tr S` tends to −∞ as h → 0
+  and selected interpolation on any wide grid. On the issue repro GCV, CV and AICc agree with
+  R `fda.usc` 2.2.0 (`S.NW` + `GCV.S` / `CV.S`) to 1e-3 in h and 1e-9 in value. Bandwidths
+  that `fam`, `permutation_test_fam` and `history_index` select through `optim_bandwidth`
+  defaults change accordingly.
 - **`knn_gcv`: honest leave-one-out error; k = 1 no longer wins on equally spaced x
   (GH #112).** On a grid an interior point has two neighbours at the same distance, so the
   bandwidth `(d_k + d_{k+1}) / 2` equalled `d_k` and the k-th neighbour got zero

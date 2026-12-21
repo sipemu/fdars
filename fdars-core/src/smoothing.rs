@@ -533,10 +533,25 @@ pub enum CvCriterion {
     Cv,
     /// Generalized cross-validation (R's `GCV.S`).
     Gcv,
-    /// Akaike information criterion for the smoother:
-    /// `AIC = n·ln(RSS/n) + 2·tr(S)`, with the smoother-matrix trace `tr(S)` as
-    /// the effective degrees of freedom (the same trace GCV uses).
+    /// Corrected Akaike information criterion for the smoother (AICc of
+    /// Hurvich, Simonoff & Tsai 1998):
+    /// `ln(RSS/n) + 1 + 2·(tr(S) + 1) / (n − tr(S) − 2)`, with the smoother-matrix
+    /// trace `tr(S)` as the effective degrees of freedom (the same trace GCV
+    /// uses). See [`aic_smoother`].
     Aic,
+}
+
+/// Where the selected bandwidth lies relative to the searched range.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BandwidthBoundary {
+    /// The criterion minimum is bracketed by the grid (and refined).
+    Interior,
+    /// The minimum is at the lower end of the range: the true optimum may be
+    /// smaller — widen the range downwards before trusting `h_opt`.
+    Lower,
+    /// The minimum is at the upper end of the range: the true optimum may be
+    /// larger — widen the range upwards before trusting `h_opt`.
+    Upper,
 }
 
 /// Result of bandwidth optimization.
@@ -549,6 +564,11 @@ pub struct OptimBandwidthResult {
     pub criterion: CvCriterion,
     /// Criterion value at optimal h.
     pub value: f64,
+    /// Whether `h_opt` is interior or sits on an edge of the searched range.
+    pub boundary: BandwidthBoundary,
+    /// The `(h_min, h_max)` range actually searched (the data-driven default
+    /// when `h_range` was `None` or invalid).
+    pub h_range: (f64, f64),
 }
 
 /// LOO-CV score for a kernel smoother (R's `CV.S`).
@@ -643,14 +663,21 @@ pub fn gcv_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
     }
 }
 
-/// AIC score for a kernel smoother.
+/// AICc score for a kernel smoother (Hurvich, Simonoff & Tsai 1998).
 ///
-/// Computes `AIC = n·ln(RSS/n) + 2·tr(S)`, where `RSS` and `tr(S)` come from the
-/// same Nadaraya–Watson smoother matrix `S` that [`gcv_smoother`] uses. The
-/// effective degrees of freedom is the trace of the smoother matrix (the same
-/// hat-matrix trace GCV divides by), so AIC and GCV share their df definition
-/// but combine it differently: AIC applies an additive `2·tr(S)` penalty to the
-/// log residual variance instead of GCV's multiplicative `(1 − tr(S)/n)⁻²`.
+/// Computes the corrected AIC
+///
+/// `AICc = ln(RSS/n) + 1 + 2·(tr(S) + 1) / (n − tr(S) − 2)`
+///
+/// (Hurvich, Simonoff & Tsai 1998, *JRSS-B* 60:271–293, eq. 3), where `RSS` and
+/// `tr(S)` come from the same Nadaraya–Watson smoother matrix `S` that
+/// [`gcv_smoother`] uses; `tr(S)` is the effective degrees of freedom.
+///
+/// The plain smoother AIC `n·ln(RSS/n) + 2·tr(S)` is *not* usable for bandwidth
+/// selection: as `h → 0`, `S → I`, `RSS → 0` and `ln(RSS/n) → −∞` faster than the
+/// bounded penalty grows, so it always picks the smallest bandwidth searched.
+/// The AICc penalty diverges as `tr(S) → n − 2`, which keeps the minimiser
+/// away from interpolation.
 ///
 /// # Arguments
 /// * `x` — Predictor values
@@ -659,8 +686,21 @@ pub fn gcv_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
 /// * `kernel` — Kernel type ("gaussian", "epanechnikov", "tricube")
 ///
 /// # Returns
-/// AIC score, or `INFINITY` if inputs are invalid (n < 2, length mismatch, or
-/// non-positive bandwidth), matching [`gcv_smoother`]'s guards.
+/// AICc score, or `INFINITY` if inputs are invalid (n < 2, length mismatch, or
+/// non-positive bandwidth) or the smoother is too close to interpolation
+/// (`n − tr(S) − 2 ≤ 0`).
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::smoothing::aic_smoother;
+///
+/// let x: Vec<f64> = (0..30).map(|i| i as f64 / 29.0).collect();
+/// let y: Vec<f64> = x.iter().map(|&t| (6.0 * t).sin()).collect();
+/// assert!(aic_smoother(&x, &y, 0.1, "gaussian").is_finite());
+/// // A bandwidth far below the grid spacing interpolates: tr(S) ≈ n.
+/// assert_eq!(aic_smoother(&x, &y, 1e-4, "gaussian"), f64::INFINITY);
+/// ```
 pub fn aic_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
     let n = x.len();
     if n < 2 || y.len() != n || bandwidth <= 0.0 {
@@ -684,33 +724,154 @@ pub fn aic_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
     let trace_s: f64 = (0..n).map(|i| s[i + i * n]).sum();
 
     let n_f = n as f64;
-    // Standard smoother AIC: n·ln(RSS/n) + 2·tr(S).
-    n_f * (rss / n_f).max(1e-300).ln() + 2.0 * trace_s
+    let denom = n_f - trace_s - 2.0;
+    if denom <= 0.0 {
+        return f64::INFINITY;
+    }
+    (rss / n_f).max(1e-300).ln() + 1.0 + 2.0 * (trace_s + 1.0) / denom
+}
+
+/// Relative kernel weight `K(u)/K(0)` a neighbour must keep at the smallest
+/// default bandwidth (`e^-2`, i.e. two standard deviations for the Gaussian).
+const MIN_NEIGHBOUR_WEIGHT: f64 = 0.135_335_283_236_612_7;
+
+/// Scaled distance `u*` at which `K(u*)/K(0) = MIN_NEIGHBOUR_WEIGHT`
+/// (bisection; all supported kernels decrease monotonically on `[0, ∞)`).
+fn kernel_weight_radius(kernel: &str) -> f64 {
+    let k = get_kernel(kernel);
+    let k0 = k(0.0);
+    let (mut lo, mut hi) = (0.0_f64, 16.0_f64);
+    for _ in 0..80 {
+        let mid = 0.5 * (lo + hi);
+        if k(mid) >= MIN_NEIGHBOUR_WEIGHT * k0 {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    lo
+}
+
+/// Largest nearest-distinct-neighbour distance of the design, or `None` when
+/// there are fewer than two distinct finite `x` values.
+fn max_nearest_neighbour_distance(x: &[f64]) -> Option<f64> {
+    let mut xs: Vec<f64> = x.iter().copied().filter(|v| v.is_finite()).collect();
+    xs.sort_by(f64::total_cmp);
+    xs.dedup();
+    if xs.len() < 2 {
+        return None;
+    }
+    let gaps: Vec<f64> = xs.windows(2).map(|w| w[1] - w[0]).collect();
+    let last = gaps.len() - 1;
+    let nn = (0..xs.len()).map(|i| match i {
+        0 => gaps[0],
+        i if i > last => gaps[last],
+        i => gaps[i - 1].min(gaps[i]),
+    });
+    Some(nn.fold(0.0, f64::max))
+}
+
+/// Data-driven default bandwidth range `(h_lo, h_hi)`.
+///
+/// `h_lo` is the smallest bandwidth at which every observation still has a
+/// neighbour with relative kernel weight ≥ `e^-2` (largest nearest-neighbour
+/// distance divided by the kernel radius `u*`), so the smoother is not
+/// degenerate; `h_hi` is half the data range (at least `2·h_lo`).
+fn default_bandwidth_range(x: &[f64], kernel: &str) -> (f64, f64) {
+    let Some(nn_max) = max_nearest_neighbour_distance(x) else {
+        return (1e-10, 2e-10);
+    };
+    let x_min = x
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f64::INFINITY, f64::min);
+    let x_max = x
+        .iter()
+        .copied()
+        .filter(|v| v.is_finite())
+        .fold(f64::NEG_INFINITY, f64::max);
+    let h_lo = nn_max / kernel_weight_radius(kernel);
+    let h_hi = (0.5 * (x_max - x_min)).max(2.0 * h_lo);
+    (h_lo, h_hi)
+}
+
+/// Golden-section search for the minimum of `f(exp(t))` on `t ∈ [a, b]`;
+/// returns the best `(h, score)` evaluated.
+fn golden_section_log_h(f: impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> (f64, f64) {
+    const INV_PHI: f64 = 0.618_033_988_749_894_8;
+    let mut c = b - INV_PHI * (b - a);
+    let mut d = a + INV_PHI * (b - a);
+    let mut fc = f(c.exp());
+    let mut fd = f(d.exp());
+    let mut best = if fd < fc { (d, fd) } else { (c, fc) };
+    for _ in 0..100 {
+        if (b - a) < 1e-7 {
+            break;
+        }
+        if fc <= fd {
+            b = d;
+            d = c;
+            fd = fc;
+            c = b - INV_PHI * (b - a);
+            fc = f(c.exp());
+            if fc < best.1 {
+                best = (c, fc);
+            }
+        } else {
+            a = c;
+            c = d;
+            fc = fd;
+            d = a + INV_PHI * (b - a);
+            fd = f(d.exp());
+            if fd < best.1 {
+                best = (d, fd);
+            }
+        }
+    }
+    (best.0.exp(), best.1)
 }
 
 /// Bandwidth optimizer for kernel smoothers (R's `optim.np`).
 ///
-/// Grid search over evenly-spaced bandwidths, selecting the one that
-/// minimizes the specified criterion (CV, GCV, or AIC).
+/// Minimises the chosen criterion (CV, GCV or AICc) over a **log-spaced** grid
+/// of `n_grid` bandwidths in `[h_min, h_max]`, then refines an interior grid
+/// minimum by golden-section search (in `ln h`) on the bracket formed by its
+/// two grid neighbours. The returned
+/// [`boundary`](OptimBandwidthResult::boundary) says whether the minimum was
+/// bracketed ([`BandwidthBoundary::Interior`]) or landed on an end of the range
+/// (`Lower` / `Upper`, no refinement) — in the latter case the true optimum may
+/// lie outside the range and the search should be widened.
 ///
 /// # Arguments
 /// * `x` — Predictor values
 /// * `y` — Response values
-/// * `h_range` — Optional `(h_min, h_max)`. Defaults to `(h_default / 5, h_default * 5)`
-///   where `h_default = (x_max - x_min) / n^0.2`.
-/// * `criterion` — CV or GCV
+/// * `h_range` — Optional `(h_min, h_max)` with `0 < h_min < h_max` (both
+///   finite). `None` **or an invalid range** selects the data-driven default:
+///   `h_min` is the largest nearest-neighbour distance of `x` divided by the
+///   kernel radius `u*` with `K(u*)/K(0) = e^-2` (so every point keeps a
+///   neighbour with non-negligible weight: `u* = 2` for the Gaussian, ≈ 1.07
+///   Epanechnikov, ≈ 1.27 tricube), and `h_max` is half the range of `x`. The
+///   range actually searched is reported in
+///   [`h_range`](OptimBandwidthResult::h_range).
+/// * `criterion` — CV, GCV or AIC (AICc, see [`aic_smoother`])
 /// * `kernel` — Kernel type
-/// * `n_grid` — Number of grid points (default: 50)
+/// * `n_grid` — Number of grid points (at least 2; 50 is a good default)
 ///
 /// # Examples
 ///
 /// ```
-/// use fdars_core::smoothing::{optim_bandwidth, CvCriterion};
+/// use fdars_core::smoothing::{optim_bandwidth, BandwidthBoundary, CvCriterion};
 ///
-/// let x: Vec<f64> = (0..25).map(|i| i as f64 / 24.0).collect();
-/// let y: Vec<f64> = x.iter().map(|&xi| xi * xi).collect();
-/// let result = optim_bandwidth(&x, &y, None, CvCriterion::Gcv, "gaussian", 20);
-/// assert!(result.h_opt > 0.0);
+/// let x: Vec<f64> = (0..50).map(|i| i as f64 / 49.0).collect();
+/// let y: Vec<f64> = x
+///     .iter()
+///     .enumerate()
+///     .map(|(i, &t)| (4.0 * std::f64::consts::PI * t).sin() + 0.2 * ((i * 7 % 11) as f64 / 5.0 - 1.0))
+///     .collect();
+/// let result = optim_bandwidth(&x, &y, None, CvCriterion::Gcv, "gaussian", 50);
+/// assert_eq!(result.boundary, BandwidthBoundary::Interior);
+/// assert!(result.h_opt > result.h_range.0 && result.h_opt < result.h_range.1);
 /// assert!(result.value.is_finite());
 /// ```
 pub fn optim_bandwidth(
@@ -721,19 +882,11 @@ pub fn optim_bandwidth(
     kernel: &str,
     n_grid: usize,
 ) -> OptimBandwidthResult {
-    let n = x.len();
     let n_grid = n_grid.max(2);
 
-    // Determine search range
     let (h_min, h_max) = match h_range {
-        Some((lo, hi)) if lo > 0.0 && hi > lo => (lo, hi),
-        _ => {
-            let x_min = x.iter().copied().fold(f64::INFINITY, f64::min);
-            let x_max = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-            let h_default = (x_max - x_min) / (n as f64).powf(0.2);
-            let h_default = h_default.max(1e-10);
-            (h_default / 5.0, h_default * 5.0)
-        }
+        Some((lo, hi)) if lo > 0.0 && hi > lo && hi.is_finite() => (lo, hi),
+        _ => default_bandwidth_range(x, kernel),
     };
 
     let score_fn = match criterion {
@@ -741,23 +894,45 @@ pub fn optim_bandwidth(
         CvCriterion::Gcv => gcv_smoother,
         CvCriterion::Aic => aic_smoother,
     };
+    let score = |h: f64| score_fn(x, y, h, kernel);
 
-    let mut best_h = h_min;
+    let (t_min, t_max) = (h_min.ln(), h_max.ln());
+    let t_at = |i: usize| t_min + (t_max - t_min) * i as f64 / (n_grid - 1) as f64;
+    let grid_h = |i: usize| match i {
+        0 => h_min,
+        i if i == n_grid - 1 => h_max,
+        i => t_at(i).exp(),
+    };
+
+    let mut best_i = 0;
     let mut best_score = f64::INFINITY;
-
     for i in 0..n_grid {
-        let h = h_min + (h_max - h_min) * i as f64 / (n_grid - 1) as f64;
-        let score = score_fn(x, y, h, kernel);
-        if score < best_score {
-            best_score = score;
-            best_h = h;
+        let sc = score(grid_h(i));
+        if sc < best_score {
+            best_score = sc;
+            best_i = i;
         }
     }
 
+    let (boundary, h_opt, value) = if best_i == 0 {
+        (BandwidthBoundary::Lower, h_min, best_score)
+    } else if best_i == n_grid - 1 {
+        (BandwidthBoundary::Upper, h_max, best_score)
+    } else {
+        let (h_ref, s_ref) = golden_section_log_h(score, t_at(best_i - 1), t_at(best_i + 1));
+        if s_ref < best_score {
+            (BandwidthBoundary::Interior, h_ref, s_ref)
+        } else {
+            (BandwidthBoundary::Interior, grid_h(best_i), best_score)
+        }
+    };
+
     OptimBandwidthResult {
-        h_opt: best_h,
+        h_opt,
         criterion,
-        value: best_score,
+        value,
+        boundary,
+        h_range: (h_min, h_max),
     }
 }
 
@@ -1280,8 +1455,8 @@ mod tests {
 
     #[test]
     fn test_aic_smoother_matches_hand_computed() {
-        // Small fixture; recompute AIC = n·ln(RSS/n) + 2·tr(S) from the same
-        // smoother matrix and assert equality.
+        // Small fixture; recompute AICc = ln(RSS/n) + 1 + 2(tr+1)/(n−tr−2)
+        // (Hurvich, Simonoff & Tsai 1998) from the same smoother matrix.
         let x = vec![0.0, 0.25, 0.5, 0.75, 1.0];
         let y = vec![0.1, 0.4, 0.35, 0.8, 1.2];
         let bandwidth = 0.3;
@@ -1297,7 +1472,8 @@ mod tests {
         }
         let trace_s: f64 = (0..n).map(|i| s[i + i * n]).sum();
         let n_f = n as f64;
-        let expected = n_f * (rss / n_f).max(1e-300).ln() + 2.0 * trace_s;
+        assert!(n_f - trace_s - 2.0 > 0.0, "fixture must be non-degenerate");
+        let expected = (rss / n_f).ln() + 1.0 + 2.0 * (trace_s + 1.0) / (n_f - trace_s - 2.0);
 
         let got = aic_smoother(&x, &y, bandwidth, kernel);
         assert!(
@@ -1321,80 +1497,273 @@ mod tests {
     }
 
     #[test]
-    fn test_optim_bandwidth_aic_matches_brute_force_grid() {
-        // optim_bandwidth with AIC must return the argmin (first-minimum tie
-        // break) of the AIC over the exact same bandwidth grid it searches.
+    fn test_optim_bandwidth_aic_no_worse_than_log_grid() {
+        // optim_bandwidth with AIC must return a value no worse than the best
+        // point of the log-spaced grid it searches, and the reported value must
+        // be the criterion at the reported bandwidth.
         let x = uniform_grid(25);
         let y: Vec<f64> = x
             .iter()
-            .map(|&xi| (2.0 * std::f64::consts::PI * xi).sin())
+            .enumerate()
+            .map(|(i, &xi)| (2.0 * std::f64::consts::PI * xi).sin() + 0.3 * issue_noise(i))
             .collect();
         let kernel = "gaussian";
         let n_grid = 20;
 
-        // Replicate optim_bandwidth's default grid range.
-        let n = x.len();
-        let x_min = x.iter().copied().fold(f64::INFINITY, f64::min);
-        let x_max = x.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-        let h_default = ((x_max - x_min) / (n as f64).powf(0.2)).max(1e-10);
-        let (h_min, h_max) = (h_default / 5.0, h_default * 5.0);
-
-        let mut best_h = h_min;
-        let mut best_score = f64::INFINITY;
-        for i in 0..n_grid {
-            let h = h_min + (h_max - h_min) * i as f64 / (n_grid - 1) as f64;
-            let score = aic_smoother(&x, &y, h, kernel);
-            if score < best_score {
-                best_score = score;
-                best_h = h;
-            }
-        }
-
         let result = optim_bandwidth(&x, &y, None, CvCriterion::Aic, kernel, n_grid);
         assert_eq!(result.criterion, CvCriterion::Aic);
-        assert_eq!(result.h_opt, best_h);
-        assert_eq!(result.value, best_score);
+        let (h_lo, h_hi) = result.h_range;
+        let grid_best = (0..n_grid)
+            .map(|i| {
+                let t = h_lo.ln() + (h_hi / h_lo).ln() * i as f64 / (n_grid - 1) as f64;
+                aic_smoother(&x, &y, t.exp(), kernel)
+            })
+            .fold(f64::INFINITY, f64::min);
+        assert!(
+            result.value <= grid_best,
+            "{} > {}",
+            result.value,
+            grid_best
+        );
+        assert_eq!(result.value, aic_smoother(&x, &y, result.h_opt, kernel));
     }
 
     #[test]
-    fn test_optim_bandwidth_aic_diverges_from_gcv() {
-        // AIC and GCV share the same df (tr(S)) but combine it differently:
-        // GCV's multiplicative (1 − tr/n)⁻² penalty blows up as the bandwidth
-        // shrinks (df → n), whereas AIC's additive 2·tr penalty is far milder.
-        // On noisy data over a range that reaches small bandwidths, AIC
-        // under-smooths (picks a smaller h) while GCV bottoms out at a larger h
-        // — proving the AIC path is genuinely distinct, not a GCV alias.
+    fn test_optim_bandwidth_aic_distinct_from_gcv() {
+        // AIC(c) and GCV share the same df (tr(S)) but combine it differently,
+        // so on noisy data they select different bandwidths — the AIC path is
+        // genuinely distinct, not a GCV alias.
         let n = 50usize;
         let x: Vec<f64> = (0..n).map(|i| i as f64 / (n as f64 - 1.0)).collect();
-        // Deterministic LCG noise for a reproducible divergence.
-        let mut seed = 999u64;
-        let mut lcg = || {
-            seed = seed
-                .wrapping_mul(6364136223846793005)
-                .wrapping_add(1442695040888963407);
-            ((seed >> 11) as f64) / ((1u64 << 53) as f64) - 0.5
-        };
         let y: Vec<f64> = x
             .iter()
-            .map(|&xi| (2.0 * std::f64::consts::PI * xi).sin() + 0.5 * lcg())
+            .enumerate()
+            .map(|(i, &xi)| (2.0 * std::f64::consts::PI * xi).sin() + 0.5 * issue_noise(i))
             .collect();
         let kernel = "gaussian";
         let range = Some((0.01, 0.5));
 
         let aic = optim_bandwidth(&x, &y, range, CvCriterion::Aic, kernel, 60);
         let gcv = optim_bandwidth(&x, &y, range, CvCriterion::Gcv, kernel, 60);
-        assert!(aic.h_opt.is_finite() && gcv.h_opt.is_finite());
+        assert_eq!(aic.boundary, BandwidthBoundary::Interior);
+        assert_eq!(gcv.boundary, BandwidthBoundary::Interior);
         assert_ne!(
             aic.h_opt, gcv.h_opt,
             "AIC and GCV selected the same bandwidth; expected divergence"
         );
-        // AIC's weaker penalty under-smooths relative to GCV here.
-        assert!(
-            aic.h_opt < gcv.h_opt,
-            "expected AIC to pick a smaller bandwidth than GCV: aic={}, gcv={}",
-            aic.h_opt,
-            gcv.h_opt
+    }
+
+    // ============== GH #111: bracketing grid, edge flag, AICc ==============
+
+    /// Deterministic noise of the GH #111 repro: approx. uniform on [-0.5, 0.5).
+    fn issue_noise(i: usize) -> f64 {
+        ((i as f64 * 12.9898).sin() * 43758.5453).rem_euclid(1.0) - 0.5
+    }
+
+    /// GH #111 repro data: `sin(4πx) + 0.7·noise` on an equispaced grid of [0, 1].
+    fn issue_data(n: usize) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
+        let x: Vec<f64> = (0..n).map(|i| i as f64 / (n - 1) as f64).collect();
+        let truth: Vec<f64> = x
+            .iter()
+            .map(|&xi| (4.0 * std::f64::consts::PI * xi).sin())
+            .collect();
+        let y = truth
+            .iter()
+            .enumerate()
+            .map(|(i, &t)| t + 0.7 * issue_noise(i))
+            .collect();
+        (x, y, truth)
+    }
+
+    /// Bandwidth minimising the true MSE of the NW fit against `truth`
+    /// (fine log grid on [0.005, 0.5]).
+    fn oracle_h(x: &[f64], y: &[f64], truth: &[f64]) -> f64 {
+        let mut best = (f64::NAN, f64::INFINITY);
+        for k in 0..2001 {
+            let h = (0.005f64.ln() + (100.0f64).ln() * k as f64 / 2000.0).exp();
+            let fit = nadaraya_watson(x, y, x, h, "gaussian").unwrap();
+            let mse: f64 = fit.iter().zip(truth).map(|(f, t)| (f - t).powi(2)).sum();
+            if mse < best.1 {
+                best = (h, mse);
+            }
+        }
+        best.0
+    }
+
+    #[test]
+    fn test_optim_bandwidth_issue111_default_grid_brackets_optimum() {
+        // Before the fix every criterion returned the lower edge of the default
+        // grid (0.0915 at n = 50, 0.0693 at n = 200), 3-4× the true optimum, and
+        // AIC returned the smallest h of any wide grid.
+        // The default search must now bracket the optimum (interior, refined)
+        // and land close to the true-MSE-optimal bandwidth: within a factor of
+        // 1.6 (ratio h_opt / h_oracle ∈ [1/1.6, 1.6]; observed 0.89-1.53, the
+        // upper end being AICc at n = 50, which is known to over-smooth slightly).
+        for n in [50usize, 200] {
+            let (x, y, truth) = issue_data(n);
+            let h_oracle = oracle_h(&x, &y, &truth);
+            for c in [CvCriterion::Gcv, CvCriterion::Cv, CvCriterion::Aic] {
+                let r = optim_bandwidth(&x, &y, None, c, "gaussian", 50);
+                assert_eq!(r.boundary, BandwidthBoundary::Interior, "n={n} {c:?}");
+                assert!(
+                    r.h_opt > r.h_range.0 && r.h_opt < r.h_range.1,
+                    "n={n} {c:?}: h={} range={:?}",
+                    r.h_opt,
+                    r.h_range
+                );
+                let ratio = r.h_opt / h_oracle;
+                assert!(
+                    (1.0 / 1.6..=1.6).contains(&ratio),
+                    "n={n} {c:?}: h={} oracle={h_oracle} ratio={ratio}",
+                    r.h_opt
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_optim_bandwidth_issue111_aic_not_degenerate_on_wide_grid() {
+        // Plain n·ln(RSS/n) + 2·tr(S) picked h = 0.002 (interpolation) on the
+        // issue's wide grid; AICc must give an interior, sensible bandwidth.
+        for n in [50usize, 200] {
+            let (x, y, _) = issue_data(n);
+            let r = optim_bandwidth(
+                &x,
+                &y,
+                Some((0.002, 0.5)),
+                CvCriterion::Aic,
+                "gaussian",
+                200,
+            );
+            assert_eq!(r.boundary, BandwidthBoundary::Interior, "n={n}");
+            assert!(r.h_opt > 0.01 && r.h_opt < 0.05, "n={n}: h={}", r.h_opt);
+            // Interpolating bandwidths (h ≤ spacing / 10) are rejected outright.
+            assert_eq!(aic_smoother(&x, &y, 0.0005, "gaussian"), f64::INFINITY);
+        }
+    }
+
+    #[test]
+    fn test_optim_bandwidth_issue111_matches_fda_usc() {
+        // Reference: R fda.usc 2.2.0, S.NW(x, h) (Ker.norm) with GCV.S(y, S),
+        // CV.S(y, S) and AICc = log(RSS/n) + 1 + 2(tr S + 1)/(n − tr S − 2)
+        // hand-coded from S.NW; argmins via a 2001-point log grid on
+        // [0.005, 0.5] refined by optimize(tol = 1e-12) in log h.
+        // Data: the GH #111 repro (noise via (sin(12.9898 i)·43758.5453) %% 1 − 0.5).
+        #[rustfmt::skip]
+        let refs: [(usize, CvCriterion, f64, f64); 6] = [
+            (50, CvCriterion::Gcv, 0.025_708_279_8, 0.054_346_978_649_574_4),
+            (50, CvCriterion::Cv, 0.027_768_617_3, 0.059_544_148_936_425_9),
+            (50, CvCriterion::Aic, 0.034_205_979_0, -1.693_160_096_503_38),
+            (200, CvCriterion::Gcv, 0.018_949_015_9, 0.047_572_314_488_550_6),
+            (200, CvCriterion::Cv, 0.018_946_868_9, 0.047_839_867_743_759),
+            (200, CvCriterion::Aic, 0.020_212_450_9, -2.018_904_884_468_77),
+        ];
+        for (n, c, h_ref, v_ref) in refs {
+            let (x, y, _) = issue_data(n);
+            let r = optim_bandwidth(&x, &y, None, c, "gaussian", 50);
+            // The criterion is flat at its minimum, so h agrees to ~1e-4
+            // relative while the value agrees to ~1e-9.
+            assert!(
+                ((r.h_opt - h_ref) / h_ref).abs() < 1e-3,
+                "n={n} {c:?}: h={} ref={h_ref}",
+                r.h_opt
+            );
+            assert!(
+                ((r.value - v_ref) / v_ref).abs() < 1e-9,
+                "n={n} {c:?}: value={} ref={v_ref}",
+                r.value
+            );
+        }
+        // Criterion values at fixed bandwidths (same R session).
+        #[rustfmt::skip]
+        let pts: [(usize, f64, f64, f64, f64); 4] = [
+            (50, 0.02, 0.055_508_009_161_023_4, 0.062_044_607_051_764_2, -1.367_342_677_496_72),
+            (50, 0.05, 0.069_808_195_246_235_3, 0.073_407_911_720_294_6, -1.552_221_237_857_54),
+            (200, 0.02, 0.047_602_999_289_209_3, 0.047_871_618_587_154_4, -2.018_875_017_895_36),
+            (200, 0.05, 0.068_577_681_466_607, 0.069_045_095_062_834, -1.666_392_549_465_02),
+        ];
+        for (n, h, g, cv, aicc) in pts {
+            let (x, y, _) = issue_data(n);
+            for (got, want) in [
+                (gcv_smoother(&x, &y, h, "gaussian"), g),
+                (cv_smoother(&x, &y, h, "gaussian"), cv),
+                (aic_smoother(&x, &y, h, "gaussian"), aicc),
+            ] {
+                assert!(
+                    ((got - want) / want).abs() < 1e-9,
+                    "n={n} h={h}: {got} vs {want}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_optim_bandwidth_issue111_edge_flags() {
+        let (x, y, _) = issue_data(50);
+        // Range entirely above the optimum → minimum on the lower edge.
+        let r = optim_bandwidth(&x, &y, Some((0.1, 0.5)), CvCriterion::Gcv, "gaussian", 30);
+        assert_eq!(r.boundary, BandwidthBoundary::Lower);
+        assert_eq!(r.h_opt, 0.1);
+        assert_eq!(r.h_range, (0.1, 0.5));
+        assert_eq!(r.value, gcv_smoother(&x, &y, 0.1, "gaussian"));
+        // Range entirely below the optimum → minimum on the upper edge.
+        let r = optim_bandwidth(
+            &x,
+            &y,
+            Some((0.012, 0.018)),
+            CvCriterion::Cv,
+            "gaussian",
+            30,
         );
+        assert_eq!(r.boundary, BandwidthBoundary::Upper);
+        assert_eq!(r.h_opt, 0.018);
+        // Two-point grid can never bracket.
+        let r = optim_bandwidth(&x, &y, None, CvCriterion::Gcv, "gaussian", 2);
+        assert_ne!(r.boundary, BandwidthBoundary::Interior);
+    }
+
+    #[test]
+    fn test_optim_bandwidth_issue111_invalid_range_falls_back_visibly() {
+        let (x, y, _) = issue_data(50);
+        let default = optim_bandwidth(&x, &y, None, CvCriterion::Gcv, "gaussian", 30);
+        for bad in [(-1.0, 0.5), (0.0, 0.5), (0.5, 0.1), (0.1, f64::INFINITY)] {
+            let r = optim_bandwidth(&x, &y, Some(bad), CvCriterion::Gcv, "gaussian", 30);
+            assert_eq!(r.h_range, default.h_range, "{bad:?}");
+            assert_eq!(r.h_opt, default.h_opt, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn test_default_bandwidth_range_from_design() {
+        // Equispaced n = 50 on [0, 1]: spacing Δ = 1/49, range/2 = 0.5.
+        let x = uniform_grid(50);
+        let delta = 1.0 / 49.0;
+        // Gaussian: K(u)/K(0) = e^{-u²/2} = e^{-2} at u* = 2 → h_lo = Δ/2.
+        let (lo, hi) = default_bandwidth_range(&x, "gaussian");
+        assert!((lo - delta / 2.0).abs() < 1e-12, "{lo}");
+        assert!((hi - 0.5).abs() < 1e-15);
+        // Epanechnikov: 1 − u² = e^{-2} → u* = sqrt(1 − e^{-2}).
+        let (lo, _) = default_bandwidth_range(&x, "epanechnikov");
+        let u = (1.0 - (-2.0f64).exp()).sqrt();
+        assert!((lo - delta / u).abs() < 1e-12, "{lo}");
+        // Tricube: (1 − u³)³ = e^{-2} → u* = (1 − e^{-2/3})^{1/3}.
+        let (lo, _) = default_bandwidth_range(&x, "tricube");
+        let u = (1.0 - (-2.0f64 / 3.0).exp()).cbrt();
+        assert!((lo - delta / u).abs() < 1e-12, "{lo}");
+        // Irregular design with duplicates: the largest nearest-distinct-
+        // neighbour distance governs (isolated point 1.0 → 0.4).
+        let x = [0.0, 0.0, 0.1, 0.2, 0.6, 1.0];
+        let (lo, hi) = default_bandwidth_range(&x, "gaussian");
+        assert!((lo - 0.2).abs() < 1e-12, "{lo}");
+        assert!((hi - 0.5).abs() < 1e-15);
+        // Every observation keeps a neighbour with weight ≥ e^{-2}·K(0) at h_lo,
+        // for compact kernels too, so the LOO smoother is defined everywhere.
+        let x = uniform_grid(40);
+        for k in ["gaussian", "epanechnikov", "tricube"] {
+            let (lo, _) = default_bandwidth_range(&x, k);
+            assert!(cv_smoother(&x, &x, lo, k).is_finite(), "{k}");
+            assert!(aic_smoother(&x, &x, lo, k).is_finite(), "{k}");
+        }
     }
 
     #[test]

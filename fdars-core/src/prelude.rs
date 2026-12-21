@@ -68,7 +68,7 @@ pub use crate::optimal_design::{
 };
 
 // Smoothing
-pub use crate::smoothing::{CvCriterion, OptimBandwidthResult};
+pub use crate::smoothing::{BandwidthBoundary, CvCriterion, OptimBandwidthResult};
 
 // Basis types
 pub use crate::basis::BasisProjectionResult;

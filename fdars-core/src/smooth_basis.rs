@@ -390,7 +390,8 @@ pub fn smooth_basis_gcv(
 /// field of [`SmoothBasisResult`] (which `smooth_basis` computes as
 /// `total_points·ln(mse) + 2·total_edf`, using the hat-matrix trace as the
 /// degrees of freedom — the same df-as-trace convention as the kernel-path
-/// [`aic_smoother`](crate::smoothing::aic_smoother)). It searches the identical
+/// [`aic_smoother`](crate::smoothing::aic_smoother), which uses the corrected
+/// AICc form). It searches the identical
 /// log-lambda grid, so it is a drop-in AIC alternative that leaves
 /// [`smooth_basis_gcv`] untouched.
 ///

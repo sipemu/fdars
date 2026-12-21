@@ -2895,8 +2895,20 @@ mod tests {
             })
             .collect();
 
-        // Pure noise: y = noise (no relationship to predictor)
-        let y_null: Vec<f64> = (0..n).map(|i| (i as f64 * 0.37).sin() * 0.3).collect();
+        // Pure noise: y = noise (no relationship to predictor). Pseudo-random
+        // LCG noise, not a smooth function of the index: `sin(0.37·i)` has
+        // period ≈ 17, the same as the first FPC score of this fixture, so it
+        // is a genuine function of ξ₁ (R² = 0.80 once the bandwidth search
+        // can reach small h, GH #111) and not a null at all.
+        let mut seed = 7u64;
+        let y_null: Vec<f64> = (0..n)
+            .map(|_| {
+                seed = seed
+                    .wrapping_mul(6364136223846793005)
+                    .wrapping_add(1442695040888963407);
+                (((seed >> 11) as f64) / ((1u64 << 53) as f64) - 0.5) * 0.6
+            })
+            .collect();
 
         let fam_cfg = FamConfig {
             ncomp: 1,
