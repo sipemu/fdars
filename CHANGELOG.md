@@ -14,6 +14,19 @@ Changed below).
 ## [Unreleased]
 
 ### Fixed
+- **`spline_interpolate` / `spline_interpolate_with_policy` are now true interpolants (GH #110).**
+  The knots were uniform and independent of the data sites, with the outer basis functions
+  vanishing at every site: the `m × m` system had rank `m − 2` and the SVD pseudoinverse
+  returned a least-squares fit (errors ≈ 0.3 at the sites when interpolating unit vectors),
+  and on non-uniform grids Schoenberg–Whitney failures blew up between the sites (values in
+  `[−3061, 3725]` for data in `[98, 177]`). The knots are now the clamped "not-a-knot"
+  knots of SciPy's `make_interp_spline(argvals, y, k = order − 1)` (order 2 = piecewise
+  linear, order 4 = the not-a-knot cubic spline, equal to SciPy's `CubicSpline` default),
+  and the banded, totally positive collocation system is solved by banded LU instead of a
+  truncated pseudoinverse. `f(argvals[j]) = y_j` to rounding for every order; values match
+  SciPy 1.17.1 to 1e-10. Output values of both functions change. `argvals` must now be
+  strictly increasing and finite (`InvalidParameter`); the `order` docs are corrected
+  (order = degree + 1: 1 = piecewise constant, 2 = linear, 4 = cubic).
 - **`fosr`: the roughness penalty λ now smooths β_j(t) along t (GH #108).** The penalty
   was a second-difference matrix over the coefficient index `[μ, β_1, …, β_p]`, and one
   factorisation was reused at every t, so the fit at t never saw its neighbours: λ was a

@@ -428,36 +428,64 @@ pub fn fdata_interpolate(
     result
 }
 
-/// Fit an order-k B-spline interpolant per curve and evaluate at arbitrary query points.
+/// Fit an order-k spline interpolant per curve and evaluate at arbitrary query points.
 ///
-/// For each curve in `data` (sampled at `argvals`), fits a B-spline of the given `order`
-/// using least-squares via SVD pseudoinverse, then evaluates at `query_points` using the
-/// same knot vector. Returns a new `FdMatrix` with shape `(n, query_points.len())`.
+/// For each curve in `data` (sampled at `argvals`), builds the unique spline of the given
+/// `order` (degree `order − 1`) that passes through every data point, `f(argvals[j]) = y_j`,
+/// and evaluates it at `query_points`. Returns a new `FdMatrix` with shape
+/// `(n, query_points.len())`. This is interpolation, not smoothing.
 ///
-/// Uses the fit-then-evaluate pattern from the existing B-spline basis system
-/// (`basis::bspline`), without P-spline smoothing — this is interpolation, not smoothing.
+/// # Knots and end conditions
+/// The knot vector depends on the data sites and is the same as SciPy's
+/// `scipy.interpolate.make_interp_spline(argvals, y, k = order − 1)` default
+/// ("not-a-knot", de Boor, *A Practical Guide to Splines*, XIII(12)): `argvals[0]` and
+/// `argvals[m−1]` are each repeated `order` times, and the interior knots are the data
+/// sites `argvals[(d+1)/2 .. m−(d+1)/2]` for odd degree `d` and the midpoints of
+/// consecutive sites for even `d`. In particular:
+/// * `order = 1` — piecewise constant (each site's value holds until the next site),
+/// * `order = 2` — piecewise linear interpolation through the data,
+/// * `order = 4` — the classic not-a-knot cubic spline (identical to SciPy's
+///   `CubicSpline(argvals, y)` default; R's `spline(method = "fmm")` uses a different
+///   end condition and differs near the ends).
+///
+/// These knots satisfy the Schoenberg–Whitney conditions for every strictly increasing
+/// grid, so the collocation system is nonsingular. It is banded and totally positive and is
+/// solved once by banded Gaussian elimination; the factorisation is reused for all curves.
 ///
 /// # Arguments
 /// * `data`         — Functional data matrix (`n × m`)
-/// * `argvals`      — Original evaluation points (`length m`, must be sorted)
+/// * `argvals`      — Original evaluation points (`length m`, strictly increasing)
 /// * `query_points` — Points to evaluate at (must lie within `[argvals[0], argvals[m-1]]`)
-/// * `order`        — B-spline order (1 = linear, 2 = quadratic, 4 = cubic, …); must be in `[1, m)`
+/// * `order`        — Spline order = degree + 1 (1 = piecewise constant, 2 = linear,
+///   3 = quadratic, 4 = cubic, …); must be in `[1, m)`
 ///
 /// # Returns
 /// Interpolated `FdMatrix` of shape `(n, query_points.len())`
 ///
 /// # Errors
 /// * `FdarError::InvalidDimension` — `argvals.len() != data.ncols()` or `query_points` is empty
-/// * `FdarError::InvalidParameter` — `order` is 0 or ≥ `m`, or any query point is outside
-///   `[argvals[0], argvals[m-1]]`
-/// * `FdarError::ComputationFailed` — SVD pseudoinverse could not be computed
+/// * `FdarError::InvalidParameter` — `order` is 0 or ≥ `m`; `argvals` is not strictly
+///   increasing (or not finite); or any query point is outside `[argvals[0], argvals[m-1]]`
+/// * `FdarError::ComputationFailed` — the collocation system could not be factorised
+///
+/// # Examples
+/// ```
+/// use fdars_core::{spline_interpolate, FdMatrix};
+///
+/// // Non-uniform grid; cubic (order 4) interpolant of y = t^3 reproduces it exactly.
+/// let t = vec![0.0, 0.1, 0.15, 0.4, 0.7, 0.75, 1.0];
+/// let y: Vec<f64> = t.iter().map(|&x: &f64| x.powi(3)).collect();
+/// let data = FdMatrix::from_column_major(y, 1, t.len()).unwrap();
+/// let out = spline_interpolate(&data, &t, &[0.05, 0.5, 0.9], 4).unwrap();
+/// assert!((out[(0, 1)] - 0.125).abs() < 1e-12);
+/// ```
 pub fn spline_interpolate(
     data: &crate::matrix::FdMatrix,
     argvals: &[f64],
     query_points: &[f64],
     order: usize,
 ) -> Result<crate::matrix::FdMatrix, crate::FdarError> {
-    let (n, m) = data.shape();
+    let m = data.ncols();
 
     // --- Input validation ---
     if argvals.len() != m {
@@ -493,82 +521,268 @@ pub fn spline_interpolate(
         }
     }
 
-    // --- Build knot vector and basis matrix on argvals ---
-    // nknots chosen so nbasis = nknots + order ≈ m (interpolating system)
-    let nknots = m.saturating_sub(order).max(2);
-    let knots = crate::basis::bspline::construct_bspline_knots(t_min, t_max, nknots, order);
-
-    // basis_vals: column-major, length m * nbasis; layout: basis[ti + k*m] = B_k(argvals[ti])
-    let basis_vals = crate::basis::bspline::bspline_basis(argvals, nknots, order);
-    let nbasis = basis_vals.len() / m;
-
-    // Form B (m × nbasis) — same layout as pspline.rs:86-87
-    let b_mat = nalgebra::DMatrix::from_column_slice(m, nbasis, &basis_vals);
-
-    // Compute pseudoinverse of B once via SVD and reuse across all n curves.
-    // Mirrors the pattern in basis/helpers.rs:svd_pseudoinverse (which is pub(super)).
-    let tol = NUMERICAL_EPS * b_mat.nrows().max(b_mat.ncols()) as f64;
-    let svd = nalgebra::SVD::new(b_mat.clone(), true, true);
-    let pinv = svd
-        .pseudo_inverse(tol)
-        .map_err(|e| crate::FdarError::ComputationFailed {
-            operation: "spline_interpolate SVD pseudoinverse",
-            detail: e.to_string(),
-        })?;
-    // pinv: nbasis × m
-
-    // --- Build query basis on same knots ---
-    // basis_query: column-major, length m_q * nbasis; layout: basis_query[j + k*m_q] = B_k(query[j])
-    let m_q = query_points.len();
-    let basis_query = crate::basis::bspline::bspline_basis_from_knots(query_points, &knots, order);
-
-    // --- Evaluate per curve ---
-    let mut out = crate::matrix::FdMatrix::zeros(n, m_q);
-    for i in 0..n {
-        spline_eval_curve(data, i, m, &pinv, &basis_query, m_q, nbasis, &mut out);
-    }
-
-    Ok(out)
+    let interp = SplineInterpolator::new(argvals, order)?;
+    let mask = vec![false; query_points.len()];
+    Ok(interp.evaluate(data, query_points, &mask, None))
 }
 
-/// Evaluate a single curve through the B-spline system and store results in `out`.
+/// Order-k spline interpolant on fixed, strictly increasing data sites.
 ///
-/// Gathers curve `i`, computes spline coefficients via `pinv * y`, then
-/// accumulates `out[i, j] = sum_k coefs[k] * basis_query[j + k*m_q]`.
-/// FP-accumulation order is verbatim.
-fn spline_eval_curve(
-    data: &crate::matrix::FdMatrix,
-    i: usize,
-    m: usize,
-    pinv: &nalgebra::DMatrix<f64>,
-    basis_query: &[f64],
-    m_q: usize,
-    nbasis: usize,
-    out: &mut crate::matrix::FdMatrix,
-) {
-    let y_vec: Vec<f64> = (0..m).map(|j| data[(i, j)]).collect();
-    let y_col = nalgebra::DVector::from_vec(y_vec);
-    let coefs = pinv * y_col;
-    for j in 0..m_q {
-        let mut val = 0.0;
-        for k in 0..nbasis {
-            val += coefs[k] * basis_query[j + k * m_q];
+/// Holds the not-a-knot knot vector and the banded LU factorisation of the
+/// collocation matrix, so that coefficients for many curves cost `O(m · order)` each.
+struct SplineInterpolator {
+    knots: Vec<f64>,
+    order: usize,
+    lu: BandedLu,
+}
+
+impl SplineInterpolator {
+    /// Build knots and factorise the `m × m` collocation matrix on `argvals`.
+    fn new(argvals: &[f64], order: usize) -> Result<Self, crate::FdarError> {
+        validate_strictly_increasing(argvals)?;
+        let m = argvals.len();
+        let knots = interp_spline_knots(argvals, order);
+        let mut spans = Vec::with_capacity(m);
+        let mut vals = vec![0.0; m * order];
+        for (i, &x) in argvals.iter().enumerate() {
+            let span = spline_find_span(&knots, order, m, x);
+            spline_nonzero_basis(
+                &knots,
+                order,
+                span,
+                x,
+                &mut vals[i * order..(i + 1) * order],
+            );
+            spans.push(span);
         }
-        out[(i, j)] = val;
+        let lu = BandedLu::from_collocation(&spans, &vals, order)?;
+        Ok(Self { knots, order, lu })
+    }
+
+    /// Interpolate every curve of `data` and evaluate at `queries`.
+    ///
+    /// Columns with `fill_mask[j] == true` are set to `fill_val` (when given) instead.
+    fn evaluate(
+        &self,
+        data: &crate::matrix::FdMatrix,
+        queries: &[f64],
+        fill_mask: &[bool],
+        fill_val: Option<f64>,
+    ) -> crate::matrix::FdMatrix {
+        let (n, m) = data.shape();
+        let k = self.order;
+        let m_q = queries.len();
+        let mut spans = Vec::with_capacity(m_q);
+        let mut vals = vec![0.0; m_q * k];
+        for (j, &q) in queries.iter().enumerate() {
+            let span = spline_find_span(&self.knots, k, m, q);
+            spline_nonzero_basis(&self.knots, k, span, q, &mut vals[j * k..(j + 1) * k]);
+            spans.push(span);
+        }
+        let mut out = crate::matrix::FdMatrix::zeros(n, m_q);
+        let mut coefs = vec![0.0; m];
+        for i in 0..n {
+            for (j, c) in coefs.iter_mut().enumerate() {
+                *c = data[(i, j)];
+            }
+            self.lu.solve_in_place(&mut coefs);
+            for j in 0..m_q {
+                if fill_mask[j] {
+                    if let Some(v) = fill_val {
+                        out[(i, j)] = v;
+                    }
+                    continue;
+                }
+                let first = spans[j] + 1 - k;
+                out[(i, j)] = vals[j * k..(j + 1) * k]
+                    .iter()
+                    .zip(&coefs[first..first + k])
+                    .map(|(b, c)| b * c)
+                    .sum();
+            }
+        }
+        out
     }
 }
 
-/// Interpolate functional data to a new grid using B-splines with explicit extrapolation control.
+/// Require finite, strictly increasing interpolation sites.
+fn validate_strictly_increasing(argvals: &[f64]) -> Result<(), crate::FdarError> {
+    if argvals.iter().any(|v| !v.is_finite()) {
+        return Err(crate::FdarError::InvalidParameter {
+            parameter: "argvals",
+            message: "must be finite for spline interpolation".to_string(),
+        });
+    }
+    if let Some(w) = argvals.windows(2).find(|w| w[1] <= w[0]) {
+        return Err(crate::FdarError::InvalidParameter {
+            parameter: "argvals",
+            message: format!(
+                "must be strictly increasing for spline interpolation; found {} followed by {}",
+                w[0], w[1]
+            ),
+        });
+    }
+    Ok(())
+}
+
+/// Clamped not-a-knot knot vector for order-`order` interpolation at sites `x`.
 ///
-/// Like [`spline_interpolate`] but applies `policy` for any query point that falls outside the
-/// domain `[argvals[0], argvals[m-1]]` instead of always returning an error. In-range queries
+/// Matches SciPy's `make_interp_spline` default (`_not_a_knot`, with `k = order − 1`):
+/// interior knots are the sites `x[(d+1)/2 .. m−(d+1)/2]` for odd degree `d`, midpoints of
+/// consecutive sites for even `d ≥ 2`, and the sites themselves for `d = 0`. Length `m + order`.
+fn interp_spline_knots(x: &[f64], order: usize) -> Vec<f64> {
+    let m = x.len();
+    let d = order - 1;
+    if d == 0 {
+        let mut knots = x.to_vec();
+        knots.push(x[m - 1]);
+        return knots;
+    }
+    let mut knots = Vec::with_capacity(m + order);
+    knots.extend(std::iter::repeat(x[0]).take(order));
+    if d % 2 == 1 {
+        let h = d.div_ceil(2);
+        knots.extend_from_slice(&x[h..m - h]);
+    } else {
+        let h = d / 2;
+        knots.extend((h..m - 1 - h).map(|i| 0.5 * (x[i] + x[i + 1])));
+    }
+    knots.extend(std::iter::repeat(x[m - 1]).take(order));
+    knots
+}
+
+/// Knot span `μ ∈ [order−1, nbasis−1]` with `knots[μ] ≤ x < knots[μ+1]`
+/// (the right end point belongs to the last span).
+fn spline_find_span(knots: &[f64], order: usize, nbasis: usize, x: f64) -> usize {
+    let count = knots[..nbasis].partition_point(|&t| t <= x);
+    count.saturating_sub(1).clamp(order - 1, nbasis - 1)
+}
+
+/// The `order` B-splines that are non-zero on span `span`, evaluated at `x`
+/// (Cox–de Boor triangle; `out[r]` holds `B_{span−order+1+r}(x)`).
+fn spline_nonzero_basis(knots: &[f64], order: usize, span: usize, x: f64, out: &mut [f64]) {
+    let mut left = vec![0.0; order];
+    let mut right = vec![0.0; order];
+    out[0] = 1.0;
+    for j in 1..order {
+        left[j] = x - knots[span + 1 - j];
+        right[j] = knots[span + j] - x;
+        let mut saved = 0.0;
+        for r in 0..j {
+            let temp = out[r] / (right[r + 1] + left[j - r]);
+            out[r] = saved + right[r + 1] * temp;
+            saved = left[j - r] * temp;
+        }
+        out[j] = saved;
+    }
+}
+
+/// LU factorisation (no pivoting) of a square band matrix.
+///
+/// Gaussian elimination without pivoting is stable for totally positive matrices such as
+/// B-spline collocation matrices at increasing sites (de Boor & Pinkus, 1977), and creates
+/// no fill-in outside the band.
+struct BandedLu {
+    n: usize,
+    kl: usize,
+    ku: usize,
+    /// Row-major band storage: entry `(i, j)` at `i * (kl + ku + 1) + (j + kl − i)`.
+    band: Vec<f64>,
+}
+
+impl BandedLu {
+    /// Assemble the collocation matrix (row `i` has `order` entries starting at
+    /// column `spans[i] + 1 − order`) and factorise it.
+    fn from_collocation(
+        spans: &[usize],
+        vals: &[f64],
+        order: usize,
+    ) -> Result<Self, crate::FdarError> {
+        let n = spans.len();
+        let (mut kl, mut ku) = (0usize, 0usize);
+        for (i, &s) in spans.iter().enumerate() {
+            let first = s + 1 - order;
+            kl = kl.max(i.saturating_sub(first));
+            ku = ku.max(s.saturating_sub(i));
+        }
+        let w = kl + ku + 1;
+        let mut band = vec![0.0; n * w];
+        for (i, &s) in spans.iter().enumerate() {
+            let first = s + 1 - order;
+            for r in 0..order {
+                band[i * w + (first + r + kl - i)] = vals[i * order + r];
+            }
+        }
+        let mut lu = Self { n, kl, ku, band };
+        lu.factor()?;
+        Ok(lu)
+    }
+
+    #[inline]
+    fn idx(&self, i: usize, j: usize) -> usize {
+        i * (self.kl + self.ku + 1) + (j + self.kl - i)
+    }
+
+    fn factor(&mut self) -> Result<(), crate::FdarError> {
+        for p in 0..self.n {
+            let pivot = self.band[self.idx(p, p)];
+            if !pivot.is_finite() || pivot.abs() < f64::MIN_POSITIVE {
+                return Err(crate::FdarError::ComputationFailed {
+                    operation: "spline_interpolate collocation factorisation",
+                    detail: format!("zero pivot at row {p}"),
+                });
+            }
+            let col_end = (p + self.ku).min(self.n - 1);
+            for i in p + 1..=(p + self.kl).min(self.n - 1) {
+                let ip = self.idx(i, p);
+                let l = self.band[ip] / pivot;
+                self.band[ip] = l;
+                if l == 0.0 {
+                    continue;
+                }
+                for j in p + 1..=col_end {
+                    let upj = self.band[self.idx(p, j)];
+                    let ij = self.idx(i, j);
+                    self.band[ij] -= l * upj;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Solve `A x = b` in place using the stored factors.
+    fn solve_in_place(&self, b: &mut [f64]) {
+        let n = self.n;
+        for i in 0..n {
+            let mut s = b[i];
+            for j in i.saturating_sub(self.kl)..i {
+                s -= self.band[self.idx(i, j)] * b[j];
+            }
+            b[i] = s;
+        }
+        for i in (0..n).rev() {
+            let mut s = b[i];
+            for j in i + 1..=(i + self.ku).min(n - 1) {
+                s -= self.band[self.idx(i, j)] * b[j];
+            }
+            b[i] = s / self.band[self.idx(i, i)];
+        }
+    }
+}
+
+/// Interpolate functional data to a new grid using splines with explicit extrapolation control.
+///
+/// Like [`spline_interpolate`] (same not-a-knot spline interpolant through every data point)
+/// but applies `policy` for any query point that falls outside the domain
+/// `[argvals[0], argvals[m-1]]` instead of always returning an error. In-range queries
 /// produce identical values to the [`spline_interpolate`] path.
 ///
 /// # Arguments
 /// * `data`         — Functional data matrix (`n × m`)
-/// * `argvals`      — Original evaluation points (length `m`, must be sorted)
+/// * `argvals`      — Original evaluation points (length `m`, strictly increasing)
 /// * `query_points` — Points to evaluate at (may include out-of-range values)
-/// * `order`        — B-spline order (1 = linear, 2 = quadratic, 4 = cubic, …); must be in `[1, m)`
+/// * `order`        — Spline order = degree + 1 (1 = piecewise constant, 2 = linear,
+///   3 = quadratic, 4 = cubic, …); must be in `[1, m)`
 /// * `policy`       — Extrapolation policy for out-of-range query points
 ///
 /// # Returns
@@ -578,8 +792,8 @@ fn spline_eval_curve(
 /// * `FdarError::InvalidDimension` — `argvals.len() != data.ncols()` or `query_points` is empty
 /// * `FdarError::InvalidParameter` — `order` is 0 or ≥ `m`; or `policy == Exception` and any
 ///   query point is outside `[argvals[0], argvals[m-1]]`; or `policy == Periodic` and the domain
-///   length is zero
-/// * `FdarError::ComputationFailed` — SVD pseudoinverse could not be computed
+///   length is zero; or `argvals` is not strictly increasing (or not finite)
+/// * `FdarError::ComputationFailed` — the collocation system could not be factorised
 ///
 /// # Policy Semantics
 /// * `Boundary` — clamp OOB query to the nearest boundary (`t_min` or `t_max`) before spline eval
@@ -594,7 +808,7 @@ pub fn spline_interpolate_with_policy(
     order: usize,
     policy: ExtrapolationPolicy,
 ) -> Result<crate::matrix::FdMatrix, crate::FdarError> {
-    let (n, m) = data.shape();
+    let m = data.ncols();
 
     // --- Input validation (mirrors spline_interpolate) ---
     if argvals.len() != m {
@@ -632,51 +846,18 @@ pub fn spline_interpolate_with_policy(
         });
     }
 
-    let m_q = query_points.len();
-
     // --- Map each query point to an effective in-range point (or mark as Fill) ---
     let (effective, fill_mask) =
         spline_map_queries(query_points, t_min, t_max, domain_len, &policy)?;
 
     // --- Run the core spline logic on the effective (all in-range) query points ---
-    // Reuse the same SVD-based evaluation as spline_interpolate.
-    let nknots = m.saturating_sub(order).max(2);
-    let knots = crate::basis::bspline::construct_bspline_knots(t_min, t_max, nknots, order);
-    let basis_vals = crate::basis::bspline::bspline_basis(argvals, nknots, order);
-    let nbasis = basis_vals.len() / m;
-    let b_mat = nalgebra::DMatrix::from_column_slice(m, nbasis, &basis_vals);
-    let tol = NUMERICAL_EPS * b_mat.nrows().max(b_mat.ncols()) as f64;
-    let svd = nalgebra::SVD::new(b_mat.clone(), true, true);
-    let pinv = svd
-        .pseudo_inverse(tol)
-        .map_err(|e| crate::FdarError::ComputationFailed {
-            operation: "spline_interpolate_with_policy SVD pseudoinverse",
-            detail: e.to_string(),
-        })?;
-    let basis_query = crate::basis::bspline::bspline_basis_from_knots(&effective, &knots, order);
-
-    let mut out = crate::matrix::FdMatrix::zeros(n, m_q);
+    let interp = SplineInterpolator::new(argvals, order)?;
     let fill_val = if let ExtrapolationPolicy::Fill(v) = policy {
         Some(v)
     } else {
         None
     };
-    for i in 0..n {
-        spline_eval_curve_masked(
-            data,
-            i,
-            m,
-            &pinv,
-            &basis_query,
-            m_q,
-            nbasis,
-            &fill_mask,
-            fill_val,
-            &mut out,
-        );
-    }
-
-    Ok(out)
+    Ok(interp.evaluate(data, &effective, &fill_mask, fill_val))
 }
 
 /// Map each query point to an effective in-domain value according to the extrapolation policy.
@@ -719,41 +900,6 @@ fn spline_map_queries(
         }
     }
     Ok((effective, fill_mask))
-}
-
-/// Evaluate a single curve through the B-spline system with fill-mask support.
-///
-/// For positions where `fill_mask[j]` is true, writes `fill_val` (Fill policy constant).
-/// Otherwise accumulates `out[i, j] = sum_k coefs[k] * basis_query[j + k*m_q]`.
-/// FP-accumulation order verbatim.
-fn spline_eval_curve_masked(
-    data: &crate::matrix::FdMatrix,
-    i: usize,
-    m: usize,
-    pinv: &nalgebra::DMatrix<f64>,
-    basis_query: &[f64],
-    m_q: usize,
-    nbasis: usize,
-    fill_mask: &[bool],
-    fill_val: Option<f64>,
-    out: &mut crate::matrix::FdMatrix,
-) {
-    let y_vec: Vec<f64> = (0..m).map(|j| data[(i, j)]).collect();
-    let y_col = nalgebra::DVector::from_vec(y_vec);
-    let coefs = pinv * y_col;
-    for j in 0..m_q {
-        if fill_mask[j] {
-            if let Some(v) = fill_val {
-                out[(i, j)] = v;
-            }
-        } else {
-            let mut val = 0.0_f64;
-            for k in 0..nbasis {
-                val += coefs[k] * basis_query[j + k * m_q];
-            }
-            out[(i, j)] = val;
-        }
-    }
 }
 
 /// Cubic Hermite interpolation at a single point.
@@ -1823,6 +1969,202 @@ mod tests {
             ),
             "expected InvalidDimension for empty query_points, got {err2:?}"
         );
+    }
+
+    // ── spline_interpolate: true interpolant (GH #110) ──
+
+    /// Growth-curve ages from GH #110: 1, 1.25, …, 2, 3, 4, …, 18 (21 non-uniform sites).
+    fn gh110_ages() -> Vec<f64> {
+        (0..5)
+            .map(|i| 1.0 + 0.25 * f64::from(i))
+            .chain((3..=18).map(f64::from))
+            .collect()
+    }
+
+    fn identity_interp_max_err(t: &[f64], order: usize) -> f64 {
+        let m = t.len();
+        let mut eye = vec![0.0; m * m];
+        for i in 0..m {
+            eye[i + i * m] = 1.0;
+        }
+        let id = crate::matrix::FdMatrix::from_column_major(eye, m, m).unwrap();
+        let at = spline_interpolate(&id, t, t, order).unwrap();
+        let mut err = 0.0_f64;
+        for i in 0..m {
+            for j in 0..m {
+                let target = if i == j { 1.0 } else { 0.0 };
+                err = err.max((at[(i, j)] - target).abs());
+            }
+        }
+        err
+    }
+
+    #[test]
+    fn spline_interpolate_gh110_identity_is_interpolated_exactly() {
+        // Old code: rank m − 2 least-squares fit, max error 0.32–0.34 (issue repro (b)).
+        let uniform: Vec<f64> = (0..21).map(|j| f64::from(j) / 20.0).collect();
+        let nonuniform = gh110_ages();
+        for order in 1..=5 {
+            for (name, t) in [("uniform", &uniform), ("non-uniform", &nonuniform)] {
+                let err = identity_interp_max_err(t, order);
+                assert!(
+                    err < 1e-10,
+                    "{name} grid, order {order}: max |f(t_j) - y_j| = {err}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn spline_interpolate_gh110_no_blowup_on_nonuniform_grid() {
+        // Old code: order 2 gave values in [-3061, 3725] for data in [98.13, 177.27].
+        let age = gh110_ages();
+        let y: Vec<f64> = age
+            .iter()
+            .map(|&a| 180.0 - 100.0 * (-0.2 * a).exp())
+            .collect();
+        let (lo, hi) = (y[0], y[y.len() - 1]);
+        let data = crate::matrix::FdMatrix::from_column_major(y.clone(), 1, age.len()).unwrap();
+        let q: Vec<f64> = (0..200)
+            .map(|j| 1.0 + 17.0 * f64::from(j) / 199.0)
+            .collect();
+        for order in 1..=5 {
+            let out = spline_interpolate(&data, &age, &q, order).unwrap();
+            for j in 0..q.len() {
+                let v = out[(0, j)];
+                // Smooth monotone data: the interpolant stays inside the data range
+                // (up to a 1e-9 rounding margin).
+                assert!(
+                    v >= lo - 1e-9 && v <= hi + 1e-9,
+                    "order {order}: f({}) = {v} outside data range [{lo}, {hi}]",
+                    q[j]
+                );
+            }
+            let at_sites = spline_interpolate(&data, &age, &age, order).unwrap();
+            for (j, &yj) in y.iter().enumerate() {
+                assert!((at_sites[(0, j)] - yj).abs() < 1e-10 * yj.abs());
+            }
+        }
+    }
+
+    #[test]
+    fn spline_interpolate_reproduces_polynomials_up_to_degree() {
+        // An order-k interpolant reproduces every polynomial of degree ≤ k − 1 exactly,
+        // on any strictly increasing grid.
+        let t = vec![
+            0.0, 0.03, 0.1, 0.12, 0.3, 0.31, 0.5, 0.62, 0.8, 0.85, 0.97, 1.0,
+        ];
+        let q: Vec<f64> = (0..=50).map(|j| f64::from(j) / 50.0).collect();
+        for order in 1..=5 {
+            let deg = order - 1;
+            let poly = |x: f64| (0..=deg).fold(0.0, |acc, p| acc * x + (1.0 + p as f64) * 0.7);
+            let y: Vec<f64> = t.iter().map(|&x| poly(x)).collect();
+            let data = crate::matrix::FdMatrix::from_column_major(y, 1, t.len()).unwrap();
+            let out = spline_interpolate(&data, &t, &q, order).unwrap();
+            for (j, &qj) in q.iter().enumerate() {
+                assert!(
+                    (out[(0, j)] - poly(qj)).abs() < 1e-10,
+                    "order {order}: f({qj}) = {}, expected {}",
+                    out[(0, j)],
+                    poly(qj)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn spline_interpolate_matches_scipy_make_interp_spline() {
+        // Reference: SciPy 1.17.1 (NumPy 2.3.5),
+        //   age = np.r_[1 + 0.25*np.arange(5), np.arange(3, 19.)]
+        //   make_interp_spline(age, y, k=order-1)(q)       (default bc = not-a-knot)
+        // with q = [1.1, 1.6, 2.5, 3.7, 7.3, 12.5, 17.9, 18.0]. For order 4 this also equals
+        // CubicSpline(age, y)(q) to ≤ 3e-14.
+        let age = gh110_ages();
+        let q = [1.1, 1.6, 2.5, 3.7, 7.3, 12.5, 17.9, 18.0];
+        let growth: Vec<f64> = age
+            .iter()
+            .map(|&a| 180.0 - 100.0 * (-0.2 * a).exp())
+            .collect();
+        let wiggly: Vec<f64> = age
+            .iter()
+            .map(|&a| (1.3 * a).sin() + 0.05 * a * a)
+            .collect();
+        #[rustfmt::skip]
+        let growth_ref: [[f64; 8]; 5] = [
+            [98.12692469220181, 105.91817793182821, 112.96799539643607, 125.11883639059735, 155.34030360583935, 170.92820467105875, 176.6626730039674, 177.26762775527075],
+            [99.72412349246488, 107.36338317034838, 119.04341589351671, 132.0826234289737, 156.68131698424787, 171.75042342481268, 177.2071322801404, 177.26762775527075],
+            [99.74766207140975, 107.3851589521914, 119.34529478163614, 132.28612949804386, 156.77802124542956, 171.79160224318355, 177.2129702315264, 177.26762775527075],
+            [99.74810825489422, 107.3851005393267, 119.34727536027023, 132.2887431754532, 156.77643440598732, 171.79153420887258, 177.21235214476388, 177.26762775527075],
+            [99.74811974653485, 107.38509622963872, 119.34693937348442, 132.2886091443495, 156.7763707329453, 171.79149986007477, 177.21244225770343, 177.26762775527075],
+        ];
+        #[rustfmt::skip]
+        let wiggly_ref: [[f64; 8]; 5] = [
+            [1.013558185417193, 1.0414597150038691, 0.7155013718214642, -0.2377661591839741, 2.7690983623493524, 7.307753652299443, 14.34136340457592, 15.21308444187935],
+            [1.0387974474662485, 0.9909767717732023, 0.23886760631874507, -0.12974810675929938, 2.650020912918851, 7.414314819782537, 15.125912338149005, 15.21308444187935],
+            [1.0506997133933, 1.001248125429329, 0.1950415547289537, -0.29241815894019474, 2.62247769009583, 7.309737910340308, 15.102264688840153, 15.21308444187935],
+            [1.0509069318268578, 1.0011099819885632, 0.20168286632515428, -0.30212805614409355, 2.6033200976599336, 7.3023249985152985, 15.058800138041333, 15.21308444187935],
+            [1.0506148500613846, 1.0011325234046116, 0.20291780157868045, -0.3088651893592708, 2.60072158232342, 7.298003085460773, 15.030398536122988, 15.21308444187935],
+        ];
+        // Both curves in one matrix (row 0 = growth, row 1 = wiggly), column-major.
+        let m = age.len();
+        let mut vals = vec![0.0; 2 * m];
+        for j in 0..m {
+            vals[2 * j] = growth[j];
+            vals[2 * j + 1] = wiggly[j];
+        }
+        let data = crate::matrix::FdMatrix::from_column_major(vals, 2, m).unwrap();
+        for order in 1..=5 {
+            let out = spline_interpolate(&data, &age, &q, order).unwrap();
+            for j in 0..q.len() {
+                for (row, reference) in [(0, &growth_ref), (1, &wiggly_ref)] {
+                    let r = reference[order - 1][j];
+                    let got = out[(row, j)];
+                    assert!(
+                        (got - r).abs() <= 1e-10 * r.abs().max(1.0),
+                        "order {order}, row {row}, q={}: got {got}, scipy {r}",
+                        q[j]
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn spline_interpolate_rejects_non_increasing_argvals() {
+        let data =
+            crate::matrix::FdMatrix::from_column_major(vec![1.0, 2.0, 3.0, 4.0], 1, 4).unwrap();
+        for bad in [
+            vec![0.0, 0.5, 0.5, 1.0],
+            vec![0.0, 0.6, 0.5, 1.0],
+            vec![0.0, f64::NAN, 0.5, 1.0],
+        ] {
+            let err = spline_interpolate(&data, &bad, &[0.2], 2).unwrap_err();
+            assert!(
+                matches!(
+                    err,
+                    crate::FdarError::InvalidParameter {
+                        parameter: "argvals",
+                        ..
+                    }
+                ),
+                "expected InvalidParameter(argvals) for {bad:?}, got {err:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn spline_with_policy_nonuniform_matches_plain_and_interpolates() {
+        let age = gh110_ages();
+        let y: Vec<f64> = age.iter().map(|&a| (0.7 * a).cos() * a).collect();
+        let data = crate::matrix::FdMatrix::from_column_major(y.clone(), 1, age.len()).unwrap();
+        let plain = spline_interpolate(&data, &age, &age, 4).unwrap();
+        let pol =
+            spline_interpolate_with_policy(&data, &age, &age, 4, ExtrapolationPolicy::Exception)
+                .unwrap();
+        for j in 0..age.len() {
+            assert_eq!(plain[(0, j)].to_bits(), pol[(0, j)].to_bits());
+            assert!((pol[(0, j)] - y[j]).abs() < 1e-10 * y[j].abs().max(1.0));
+        }
     }
 
     // ── spline_interpolate_with_policy tests ──────────────────────────────
