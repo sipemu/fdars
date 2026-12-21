@@ -30,7 +30,10 @@ mod tests;
 // Re-export all public items
 pub use face::{face_covariance, face_trajectory, mface_covariance, MfaceCovResult};
 pub use kernels::{mean_irreg, KernelType};
-pub use smoothing::{cov_irreg, integrate_irreg, metric_lp_irreg, norm_lp_irreg, to_regular_grid};
+pub use smoothing::{
+    cov_irreg, integrate_irreg, metric_lp_irreg, norm_lp_irreg, to_regular_grid,
+    try_metric_lp_irreg, try_norm_lp_irreg,
+};
 
 /// Compressed storage for irregular functional data.
 ///

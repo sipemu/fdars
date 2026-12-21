@@ -621,3 +621,147 @@ fn test_nan_values_irreg() {
     // NaN should propagate
     assert!(integrals[0].is_nan());
 }
+
+// ========================================================================
+// GH #113: p = ∞ is the sup norm / distance, invalid p is rejected
+// ========================================================================
+
+fn issue_113_ifd() -> IrregFdata {
+    IrregFdata::from_lists(
+        &[vec![0.0, 0.5, 1.0], vec![0.0, 1.0], vec![0.2, 0.6, 0.9]],
+        &[vec![0.0, 2.0, 0.0], vec![0.0, 0.0], vec![1.0, -1.0, 4.0]],
+    )
+}
+
+#[test]
+fn test_irreg_lp_inf_hand_computed() {
+    let ifd = issue_113_ifd();
+    assert_eq!(norm_lp_irreg(&ifd, f64::INFINITY), vec![2.0, 0.0, 4.0]);
+    let d = metric_lp_irreg(&ifd, f64::INFINITY);
+    // A vs B on [0, 1]: max |A| = 2.
+    assert_eq!(d[(0, 1)], 2.0);
+    // A vs C on the common range [0.2, 0.9], union grid {0.2, 0.5, 0.6, 0.9}:
+    // A = (0.8, 2, 1.6, 0.4), C = (1, −0.5, −1, 4) → max |A − C| = 3.6 at t = 0.9.
+    assert!((d[(0, 2)] - 3.6).abs() < 1e-12, "{}", d[(0, 2)]);
+    // B vs C on [0.2, 0.9]: max |C| = 4.
+    assert_eq!(d[(1, 2)], 4.0);
+    for i in 0..3 {
+        assert_eq!(d[(i, i)], 0.0);
+        for j in 0..3 {
+            assert_eq!(d[(i, j)].to_bits(), d[(j, i)].to_bits());
+        }
+    }
+    // Independent check: dense evaluation of both interpolants over the overlap.
+    let (ta, xa) = ifd.get_obs(0);
+    let (tc, xc) = ifd.get_obs(2);
+    let dense = (0..=7000)
+        .map(|k| 0.2 + 0.7 * k as f64 / 7000.0)
+        .map(|t| (linear_interp(ta, xa, t) - linear_interp(tc, xc, t)).abs())
+        .fold(0.0, f64::max);
+    assert!((dense - d[(0, 2)]).abs() < 1e-12);
+    // A single observation has a sup norm (finite p keeps its 0 convention).
+    let one = IrregFdata::from_lists(&[vec![0.3]], &[vec![-5.0]]);
+    assert_eq!(norm_lp_irreg(&one, f64::INFINITY), vec![5.0]);
+    assert_eq!(norm_lp_irreg(&one, 2.0), vec![0.0]);
+}
+
+/// `lp_distance_pair` exactly as before GH #113.
+fn old_irreg_pair(t1: &[f64], x1: &[f64], t2: &[f64], x2: &[f64], p: f64) -> f64 {
+    let mut all_t: Vec<f64> = t1.iter().chain(t2.iter()).copied().collect();
+    all_t.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    all_t.dedup();
+    let (t_min, t_max) = (t1[0].max(t2[0]), t1[t1.len() - 1].min(t2[t2.len() - 1]));
+    let ct: Vec<f64> = all_t
+        .into_iter()
+        .filter(|&t| t >= t_min && t <= t_max)
+        .collect();
+    if ct.len() < 2 {
+        return f64::NAN;
+    }
+    let y1: Vec<f64> = ct.iter().map(|&t| linear_interp(t1, x1, t)).collect();
+    let y2: Vec<f64> = ct.iter().map(|&t| linear_interp(t2, x2, t)).collect();
+    let mut integral = 0.0;
+    if (p - 1.0).abs() < 1e-14 {
+        for j in 1..ct.len() {
+            let h = ct[j] - ct[j - 1];
+            integral += 0.5 * h * ((y1[j - 1] - y2[j - 1]).abs() + (y1[j] - y2[j]).abs());
+        }
+        integral
+    } else if (p - 2.0).abs() < 1e-14 {
+        for j in 1..ct.len() {
+            let h = ct[j] - ct[j - 1];
+            let dl = y1[j - 1] - y2[j - 1];
+            let dr = y1[j] - y2[j];
+            integral += 0.5 * h * (dl * dl + dr * dr);
+        }
+        integral.sqrt()
+    } else {
+        for j in 1..ct.len() {
+            let h = ct[j] - ct[j - 1];
+            let vl = (y1[j - 1] - y2[j - 1]).abs().powf(p);
+            let vr = (y1[j] - y2[j]).abs().powf(p);
+            integral += 0.5 * h * (vl + vr);
+        }
+        integral.powf(1.0 / p)
+    }
+}
+
+#[test]
+fn test_irreg_lp_finite_p_bit_identical_to_pre_issue_113() {
+    let ifd = issue_113_ifd();
+    for &p in &[0.5, 1.0, 1.5, 2.0, 3.0, 7.3] {
+        let norms = norm_lp_irreg(&ifd, p);
+        assert_eq!(try_norm_lp_irreg(&ifd, p).unwrap(), norms);
+        for (i, &nv) in norms.iter().enumerate() {
+            let (t, x) = ifd.get_obs(i);
+            let mut s = 0.0;
+            let old = if (p - 1.0).abs() < 1e-14 {
+                for j in 1..t.len() {
+                    s += 0.5 * (t[j] - t[j - 1]) * (x[j - 1].abs() + x[j].abs());
+                }
+                s
+            } else if (p - 2.0).abs() < 1e-14 {
+                for j in 1..t.len() {
+                    s += 0.5 * (t[j] - t[j - 1]) * (x[j - 1] * x[j - 1] + x[j] * x[j]);
+                }
+                s.sqrt()
+            } else {
+                for j in 1..t.len() {
+                    s += 0.5 * (t[j] - t[j - 1]) * (x[j - 1].abs().powf(p) + x[j].abs().powf(p));
+                }
+                s.powf(1.0 / p)
+            };
+            assert_eq!(nv.to_bits(), old.to_bits(), "p={p} i={i}");
+        }
+        let d = metric_lp_irreg(&ifd, p);
+        let dt = try_metric_lp_irreg(&ifd, p).unwrap();
+        for i in 0..3 {
+            for j in (i + 1)..3 {
+                let (ti, xi) = ifd.get_obs(i);
+                let (tj, xj) = ifd.get_obs(j);
+                let old = old_irreg_pair(ti, xi, tj, xj, p);
+                assert_eq!(d[(i, j)].to_bits(), old.to_bits(), "p={p}");
+                assert_eq!(dt[(i, j)].to_bits(), old.to_bits());
+            }
+        }
+    }
+}
+
+#[test]
+fn test_irreg_lp_invalid_p_nan_and_try_errors() {
+    let ifd = issue_113_ifd();
+    for &p in &[0.0, -2.0, f64::NEG_INFINITY, f64::NAN] {
+        assert!(norm_lp_irreg(&ifd, p).iter().all(|v| v.is_nan()), "p={p}");
+        let d = metric_lp_irreg(&ifd, p);
+        assert_eq!(d.shape(), (3, 3));
+        assert!(d.as_slice().iter().all(|v| v.is_nan()), "p={p}");
+        assert!(matches!(
+            try_norm_lp_irreg(&ifd, p),
+            Err(crate::FdarError::InvalidParameter { parameter: "p", .. })
+        ));
+        assert!(matches!(
+            try_metric_lp_irreg(&ifd, p),
+            Err(crate::FdarError::InvalidParameter { parameter: "p", .. })
+        ));
+    }
+}

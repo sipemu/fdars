@@ -1,6 +1,8 @@
 //! Integration, norms, covariance estimation, distances, and grid conversion
 //! for irregular functional data.
 
+use crate::error::FdarError;
+use crate::helpers::{lp_order_is_valid, max_abs_nan, validate_lp_order};
 use crate::matrix::FdMatrix;
 use crate::{iter_maybe_parallel, slice_maybe_parallel};
 #[cfg(feature = "parallel")]
@@ -51,14 +53,33 @@ pub fn integrate_irreg(ifd: &IrregFdata) -> Vec<f64> {
 ///
 /// Uses trapezoidal rule for integration.
 ///
+/// # The order `p`
+/// * `p ≥ 1` — the Lp norm; `0 < p < 1` is allowed but a quasi-norm (as in R `fda.usc`).
+/// * `p = f64::INFINITY` — the sup norm of the piecewise-linear interpolant of the
+///   observations, i.e. `max_j |x_ij|` over the observed values (no integration
+///   weights). Unlike the finite-p norms it is defined for a curve with a single
+///   observation; a curve without observations has norm 0.
+/// * `p ≤ 0`, `-∞` or NaN — invalid: every norm is NaN. Use [`try_norm_lp_irreg`]
+///   for an [`FdarError::InvalidParameter`] instead.
+///
+/// Finite p: curves with fewer than two observations have norm 0.
+///
 /// # Arguments
 /// * `ifd` - Irregular functional data
-/// * `p` - Norm order (p >= 1)
+/// * `p` - Norm order (see above)
 ///
 /// # Returns
 /// Vector of norms, one per curve
 pub fn norm_lp_irreg(ifd: &IrregFdata, p: f64) -> Vec<f64> {
     let n = ifd.n_obs();
+    if p == f64::INFINITY {
+        return iter_maybe_parallel!(0..n)
+            .map(|i| max_abs_nan(ifd.get_obs(i).1.iter().copied()))
+            .collect();
+    }
+    if !lp_order_is_valid(p) {
+        return vec![f64::NAN; n];
+    }
 
     iter_maybe_parallel!(0..n)
         .map(|i| {
@@ -266,6 +287,12 @@ fn lp_distance_pair(t1: &[f64], x1: &[f64], t2: &[f64], x2: &[f64], p: f64) -> f
     let y1: Vec<f64> = common_t.iter().map(|&t| linear_interp(t1, x1, t)).collect();
     let y2: Vec<f64> = common_t.iter().map(|&t| linear_interp(t2, x2, t)).collect();
 
+    // The difference of two piecewise-linear interpolants is piecewise linear with
+    // breakpoints in `common_t`, so its sup over the common range is attained there.
+    if p == f64::INFINITY {
+        return max_abs_nan(y1.iter().zip(&y2).map(|(a, b)| a - b));
+    }
+
     // Compute integral of |y1 - y2|^p
     let mut integral = 0.0;
     if (p - 1.0).abs() < 1e-14 {
@@ -295,14 +322,32 @@ fn lp_distance_pair(t1: &[f64], x1: &[f64], t2: &[f64], x2: &[f64], p: f64) -> f
 
 /// Compute pairwise Lp distances for irregular functional data.
 ///
+/// Each pair is compared on the union of both observation grids restricted to the
+/// common observation range, with both curves linearly interpolated there and
+/// `|y1 − y2|^p` integrated by the trapezoidal rule. Pairs with fewer than two common
+/// points get NaN.
+///
+/// # The order `p`
+/// * `p ≥ 1` — the Lp distance; `0 < p < 1` is allowed but a quasi-metric (as in R
+///   `fda.usc`).
+/// * `p = f64::INFINITY` — the sup distance `max |y1 − y2|` over that union grid,
+///   which is the exact sup over the common range of the two piecewise-linear
+///   interpolants (no integration weights).
+/// * `p ≤ 0`, `-∞` or NaN — invalid: every entry (diagonal included) is NaN. Use
+///   [`try_metric_lp_irreg`] for an [`FdarError::InvalidParameter`] instead.
+///
 /// # Arguments
 /// * `ifd` - Irregular functional data
-/// * `p` - Norm order
+/// * `p` - Norm order (see above)
 ///
 /// # Returns
 /// Distance matrix (n x n) as `FdMatrix`
 pub fn metric_lp_irreg(ifd: &IrregFdata, p: f64) -> FdMatrix {
     let n = ifd.n_obs();
+    if !lp_order_is_valid(p) {
+        return FdMatrix::from_column_major(vec![f64::NAN; n * n], n, n)
+            .expect("dimension invariant: n * n");
+    }
     let mut dist = vec![0.0; n * n];
 
     // Compute upper triangle in parallel
@@ -325,6 +370,52 @@ pub fn metric_lp_irreg(ifd: &IrregFdata, p: f64) -> FdMatrix {
     }
 
     FdMatrix::from_column_major(dist, n, n).expect("dimension invariant: data.len() == n * m")
+}
+
+/// Fallible counterpart of [`norm_lp_irreg`].
+///
+/// On valid `p` it returns exactly the same norms as [`norm_lp_irreg`] (bit for bit).
+///
+/// # Errors
+/// [`FdarError::InvalidParameter`] — `p ≤ 0`, `p = -∞` or `p` is NaN.
+///
+/// # Examples
+/// ```
+/// use fdars_core::irreg_fdata::{try_norm_lp_irreg, IrregFdata};
+///
+/// let ifd = IrregFdata::from_lists(&[vec![0.0, 0.4, 1.0]], &[vec![1.0, -3.0, 2.0]]);
+/// assert_eq!(try_norm_lp_irreg(&ifd, f64::INFINITY).unwrap(), vec![3.0]);
+/// assert!(try_norm_lp_irreg(&ifd, 0.0).is_err());
+/// ```
+#[must_use = "norms should not be discarded"]
+pub fn try_norm_lp_irreg(ifd: &IrregFdata, p: f64) -> Result<Vec<f64>, FdarError> {
+    validate_lp_order(p)?;
+    Ok(norm_lp_irreg(ifd, p))
+}
+
+/// Fallible counterpart of [`metric_lp_irreg`].
+///
+/// On valid `p` it returns exactly the same matrix as [`metric_lp_irreg`] (bit for bit).
+///
+/// # Errors
+/// [`FdarError::InvalidParameter`] — `p ≤ 0`, `p = -∞` or `p` is NaN.
+///
+/// # Examples
+/// ```
+/// use fdars_core::irreg_fdata::{try_metric_lp_irreg, IrregFdata};
+///
+/// let ifd = IrregFdata::from_lists(
+///     &[vec![0.0, 0.5, 1.0], vec![0.0, 1.0]],
+///     &[vec![0.0, 2.0, 0.0], vec![0.0, 0.0]],
+/// );
+/// let d = try_metric_lp_irreg(&ifd, f64::INFINITY).unwrap();
+/// assert_eq!(d[(0, 1)], 2.0);
+/// assert!(try_metric_lp_irreg(&ifd, f64::NAN).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_metric_lp_irreg(ifd: &IrregFdata, p: f64) -> Result<FdMatrix, FdarError> {
+    validate_lp_order(p)?;
+    Ok(metric_lp_irreg(ifd, p))
 }
 
 // =============================================================================

@@ -2,7 +2,10 @@
 
 use crate::dim::Dim;
 use crate::error::FdarError;
-use crate::helpers::{simpsons_weights, simpsons_weights_2d, NUMERICAL_EPS};
+use crate::helpers::{
+    lp_order_is_valid, max_abs_nan, simpsons_weights, simpsons_weights_2d, validate_lp_order,
+    NUMERICAL_EPS,
+};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
@@ -803,6 +806,13 @@ pub(crate) fn norm_lp_1d(data: &FdMatrix, argvals: &[f64], p: f64) -> Vec<f64> {
                 integral
             })
             .collect()
+    } else if p == f64::INFINITY {
+        // Sup norm over the grid; integration weights do not enter (GH #113).
+        iter_maybe_parallel!(0..n)
+            .map(|i| max_abs_nan((0..m).map(|j| data[(i, j)])))
+            .collect()
+    } else if !lp_order_is_valid(p) {
+        vec![f64::NAN; n]
     } else {
         iter_maybe_parallel!(0..n)
             .map(|i| {
@@ -822,15 +832,81 @@ pub(crate) fn norm_lp_1d(data: &FdMatrix, argvals: &[f64], p: f64) -> Vec<f64> {
 /// `norm_lp_1d`. The `dim` argument makes caller intent explicit and provides a
 /// single future seam should a real 2D specialization ever be needed.
 ///
+/// `‖f‖_p = (∫ |f|^p)^(1/p)` with Simpson integration weights on `argvals`.
+///
+/// # The order `p`
+/// * `p ≥ 1` — the Lp norm.
+/// * `0 < p < 1` — allowed, but a quasi-norm (the triangle inequality fails); this
+///   follows R `fda.usc` (`norm.fdata` computes it without a check).
+/// * `p = f64::INFINITY` — the sup norm `max_j |f(t_j)|` over the grid; the
+///   integration weights do **not** enter. This equals
+///   `fda.usc::norm.fdata(lp = 0)`; fdars does not use `p = 0` as a sentinel for it.
+/// * `p ≤ 0`, `-∞` or NaN — invalid: every returned norm is NaN. Use
+///   [`try_norm_lp`] to get an [`FdarError::InvalidParameter`] instead.
+///
+/// Inconsistent dimensions give an empty vector ([`try_norm_lp`] errors).
+///
 /// # Arguments
 /// * `data` - Functional data matrix (n x m)
 /// * `argvals` - Evaluation points for integration
-/// * `p` - Order of the norm (e.g., 2.0 for L2)
+/// * `p` - Order of the norm (e.g., 2.0 for L2; see above)
 /// * `dim` - Dimensionality selector ([`Dim::One`] or [`Dim::Two`])
+///
+/// # Examples
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::fdata::norm_lp;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let t = [0.0, 0.5, 1.0];
+/// let data = FdMatrix::from_column_major(vec![0.0, 1.0, 0.0, -2.0, 0.0, 1.0], 2, 3).unwrap();
+/// assert_eq!(norm_lp(&data, &t, f64::INFINITY, Dim::One), vec![0.0, 2.0]);
+/// assert!(norm_lp(&data, &t, 0.0, Dim::One).iter().all(|v| v.is_nan()));
+/// ```
 pub fn norm_lp(data: &FdMatrix, argvals: &[f64], p: f64, dim: Dim) -> Vec<f64> {
     match dim {
         Dim::One | Dim::Two => norm_lp_1d(data, argvals, p),
     }
+}
+
+/// Fallible counterpart of [`norm_lp`].
+///
+/// On valid input it returns exactly the same norms as [`norm_lp`] (bit for bit).
+/// See [`norm_lp`] for the meaning of `p` (`f64::INFINITY` = sup norm,
+/// `0 < p < 1` = quasi-norm).
+///
+/// # Errors
+/// * [`FdarError::InvalidParameter`] — `p ≤ 0`, `p = -∞` or `p` is NaN.
+/// * [`FdarError::InvalidDimension`] — `argvals.len() != data.ncols()`.
+///
+/// # Examples
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::fdata::try_norm_lp;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let t = [0.0, 0.5, 1.0];
+/// let data = FdMatrix::from_column_major(vec![3.0, 3.0, 3.0], 1, 3).unwrap();
+/// assert_eq!(try_norm_lp(&data, &t, f64::INFINITY, Dim::One).unwrap(), vec![3.0]);
+/// assert!(try_norm_lp(&data, &t, f64::NAN, Dim::One).is_err());
+/// assert!(try_norm_lp(&data, &t[..2], 2.0, Dim::One).is_err());
+/// ```
+#[must_use = "norms should not be discarded"]
+pub fn try_norm_lp(
+    data: &FdMatrix,
+    argvals: &[f64],
+    p: f64,
+    dim: Dim,
+) -> Result<Vec<f64>, FdarError> {
+    validate_lp_order(p)?;
+    if argvals.len() != data.ncols() {
+        return Err(FdarError::InvalidDimension {
+            parameter: "argvals",
+            expected: format!("{} (number of columns of data)", data.ncols()),
+            actual: argvals.len().to_string(),
+        });
+    }
+    Ok(norm_lp(data, argvals, p, dim))
 }
 
 /// Compute one derivative step: forward/central/backward differences written column-wise.
@@ -2068,5 +2144,114 @@ mod tests {
         assert!((result[(0, 1)]).abs() < 1e-15);
         // Curve 1 should be normalized
         assert!(result[(1, 0)].abs() > 0.0);
+    }
+
+    // ── GH #113: p = ∞ is the sup norm, invalid p is rejected ──
+
+    fn issue_113_norm_data() -> (FdMatrix, Vec<f64>) {
+        let m = 101;
+        let t: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+        let mut v = vec![0.0; 3 * m];
+        for j in 0..m {
+            v[1 + 3 * j] = 3.0;
+            v[2 + 3 * j] = 0.5 * (2.0 * std::f64::consts::PI * t[j]).sin();
+        }
+        (FdMatrix::from_column_major(v, 3, m).unwrap(), t)
+    }
+
+    #[test]
+    fn test_norm_lp_inf_is_sup_norm() {
+        let (data, t) = issue_113_norm_data();
+        // Hand-computed sup norms 0, 3, 0.5 (sin(2π·0.25) = 1); R fda.usc 2.2.0
+        // `norm.fdata(fdata(X, t), lp = 0)` gives the same [0, 3, 0.5].
+        for dim in [Dim::One, Dim::Two] {
+            let norms = norm_lp(&data, &t, f64::INFINITY, dim);
+            assert_eq!(norms, vec![0.0, 3.0, 0.5]);
+            assert_eq!(try_norm_lp(&data, &t, f64::INFINITY, dim).unwrap(), norms);
+        }
+        // Weights do not enter: a non-uniform grid gives the same sup norm.
+        let tn: Vec<f64> = t.iter().map(|x| x * x).collect();
+        assert_eq!(
+            norm_lp(&data, &tn, f64::INFINITY, Dim::One),
+            vec![0.0, 3.0, 0.5]
+        );
+        // Matches the per-curve sup used by CurveLp(∞) normalization.
+        let normalized =
+            normalize_with_argvals(&data, &t, NormalizationMethod::CurveLp(f64::INFINITY));
+        let nn = norm_lp(&normalized, &t, f64::INFINITY, Dim::One);
+        assert_eq!(nn, vec![0.0, 1.0, 1.0]);
+    }
+
+    #[test]
+    fn test_norm_lp_zero_curve_is_zero_for_every_valid_p() {
+        let t = uniform_grid(11);
+        let zero = FdMatrix::zeros(2, 11);
+        for &p in &[0.5, 1.0, 1.5, 2.0, 3.0, f64::INFINITY] {
+            assert_eq!(norm_lp(&zero, &t, p, Dim::One), vec![0.0, 0.0], "p={p}");
+        }
+    }
+
+    #[test]
+    fn test_norm_lp_finite_p_bit_identical_to_pre_issue_113() {
+        let m = 37;
+        let t: Vec<f64> = (0..m)
+            .map(|j| (j as f64 / (m - 1) as f64).powf(1.4))
+            .collect();
+        let data = FdMatrix::from_column_major(
+            (0..4 * m)
+                .map(|k| ((k as f64) * 0.731).sin() * 2.5)
+                .collect(),
+            4,
+            m,
+        )
+        .unwrap();
+        let w = simpsons_weights(&t);
+        for &p in &[0.5, 1.0, 1.5, 2.0, 3.0, 7.3] {
+            let got = norm_lp(&data, &t, p, Dim::One);
+            let got_try = try_norm_lp(&data, &t, p, Dim::Two).unwrap();
+            for i in 0..4 {
+                // The pre-GH-#113 branches, verbatim.
+                let old = if (p - 2.0).abs() < 1e-14 {
+                    let mut s = 0.0;
+                    for j in 0..m {
+                        let v = data[(i, j)];
+                        s += v * v * w[j];
+                    }
+                    s.sqrt()
+                } else if (p - 1.0).abs() < 1e-14 {
+                    let mut s = 0.0;
+                    for j in 0..m {
+                        s += data[(i, j)].abs() * w[j];
+                    }
+                    s
+                } else {
+                    let mut s = 0.0;
+                    for j in 0..m {
+                        s += data[(i, j)].abs().powf(p) * w[j];
+                    }
+                    s.powf(1.0 / p)
+                };
+                assert_eq!(got[i].to_bits(), old.to_bits(), "p={p} i={i}");
+                assert_eq!(got_try[i].to_bits(), old.to_bits());
+            }
+        }
+    }
+
+    #[test]
+    fn test_norm_lp_invalid_p_nan_and_try_errors() {
+        let (data, t) = issue_113_norm_data();
+        for &p in &[0.0, -1.0, f64::NEG_INFINITY, f64::NAN] {
+            let norms = norm_lp(&data, &t, p, Dim::One);
+            assert_eq!(norms.len(), 3);
+            assert!(norms.iter().all(|v| v.is_nan()), "p={p}");
+            assert!(matches!(
+                try_norm_lp(&data, &t, p, Dim::One),
+                Err(FdarError::InvalidParameter { parameter: "p", .. })
+            ));
+        }
+        assert!(matches!(
+            try_norm_lp(&data, &t[..10], 2.0, Dim::One),
+            Err(FdarError::InvalidDimension { .. })
+        ));
     }
 }

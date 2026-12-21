@@ -32,6 +32,42 @@ pub(crate) fn seed_for_thread(seed: u64, k: usize) -> rand::rngs::StdRng {
     rand::rngs::StdRng::seed_from_u64(seed.wrapping_add(k as u64))
 }
 
+/// Whether `p` is a valid order for the Lp norm / distance family: `p > 0`
+/// (finite or `+∞`). Rejects `p ≤ 0`, `-∞` and NaN.
+#[inline]
+pub(crate) fn lp_order_is_valid(p: f64) -> bool {
+    p > 0.0
+}
+
+/// Validate the order `p` of an Lp norm / distance, see [`lp_order_is_valid`].
+pub(crate) fn validate_lp_order(p: f64) -> Result<(), crate::error::FdarError> {
+    if lp_order_is_valid(p) {
+        Ok(())
+    } else {
+        Err(crate::error::FdarError::InvalidParameter {
+            parameter: "p",
+            message: format!("Lp order must be > 0 (use f64::INFINITY for the sup norm), got {p}"),
+        })
+    }
+}
+
+/// `max_k |v_k|` that propagates NaN (unlike `f64::max`), so the sup norm
+/// treats missing values the same way as the finite-p sums do. Empty → 0.
+#[inline]
+pub(crate) fn max_abs_nan(values: impl Iterator<Item = f64>) -> f64 {
+    let mut acc = 0.0_f64;
+    for v in values {
+        let a = v.abs();
+        if a.is_nan() {
+            return f64::NAN;
+        }
+        if a > acc {
+            acc = a;
+        }
+    }
+    acc
+}
+
 /// Extract curves from column-major data matrix.
 ///
 /// Converts a flat column-major matrix into a vector of curve vectors,

@@ -1645,3 +1645,229 @@ fn test_basis_coef_empty() {
     )
     .is_empty());
 }
+
+// ── GH #113: p = ∞ is the sup distance, invalid p is rejected ──
+
+/// Rows 0, constant 3 and 0.5·sin(2πt) on a 101-point grid (the issue repro).
+fn issue_113_data() -> (FdMatrix, Vec<f64>) {
+    let m = 101;
+    let t: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+    let mut v = vec![0.0; 3 * m];
+    for j in 0..m {
+        v[1 + 3 * j] = 3.0;
+        v[2 + 3 * j] = 0.5 * (2.0 * PI * t[j]).sin();
+    }
+    (FdMatrix::from_column_major(v, 3, m).unwrap(), t)
+}
+
+/// Pseudo-random, non-degenerate data (n × m) for the bit-identity checks.
+fn issue_113_rand(n: usize, m: usize, seed: f64) -> FdMatrix {
+    FdMatrix::from_column_major(
+        (0..n * m)
+            .map(|k| ((k as f64 + seed) * 12.9898).sin() * 43.758_545_3 % 2.0)
+            .collect(),
+        n,
+        m,
+    )
+    .unwrap()
+}
+
+/// The generic-p branch of `lp_weighted_distance` exactly as it was before GH #113
+/// (p = 2 and p = 1 have their own unchanged branches).
+fn old_lp_distance(a: &FdMatrix, i: usize, b: &FdMatrix, j: usize, w: &[f64], p: f64) -> f64 {
+    let m = a.ncols();
+    if (p - 2.0).abs() < 1e-14 {
+        let mut sum = 0.0;
+        for k in 0..m {
+            let diff = a[(i, k)] - b[(j, k)];
+            sum += diff * diff * w[k];
+        }
+        sum.sqrt()
+    } else if (p - 1.0).abs() < 1e-14 {
+        let mut sum = 0.0;
+        for k in 0..m {
+            sum += (a[(i, k)] - b[(j, k)]).abs() * w[k];
+        }
+        sum
+    } else {
+        let mut sum = 0.0;
+        for k in 0..m {
+            sum += (a[(i, k)] - b[(j, k)]).abs().powf(p) * w[k];
+        }
+        sum.powf(1.0 / p)
+    }
+}
+
+fn hand_sup(a: &FdMatrix, i: usize, b: &FdMatrix, j: usize) -> f64 {
+    (0..a.ncols())
+        .map(|k| (a[(i, k)] - b[(j, k)]).abs())
+        .fold(0.0, f64::max)
+}
+
+#[test]
+fn test_lp_inf_is_sup_distance_issue_repro() {
+    let (data, t) = issue_113_data();
+    let d = lp_self(&data, LpDomain::OneD { argvals: &t }, f64::INFINITY, &[]);
+    // Hand-computed: |0 − 3| = 3, max |0.5 sin(2πt)| = 0.5 (attained at t = 0.25),
+    // 3 − (−0.5) = 3.5. R fda.usc 2.2.0 `metric.lp(fdata(X, t), lp = 0)` (its sup
+    // metric) gives the same matrix [[0, 3, 0.5], [3, 0, 3.5], [0.5, 3.5, 0]].
+    let expected = [[0.0, 3.0, 0.5], [3.0, 0.0, 3.5], [0.5, 3.5, 0.0]];
+    for i in 0..3 {
+        for j in 0..3 {
+            assert_eq!(d[(i, j)], expected[i][j], "({i},{j})");
+            assert_eq!(d[(i, j)], hand_sup(&data, i, &data, j));
+        }
+    }
+}
+
+#[test]
+fn test_lp_inf_matches_max_abs_1d_2d_cross_and_ignores_weights() {
+    let m1 = 6;
+    let m2 = 7;
+    let s = uniform_grid(m1);
+    let t = uniform_grid(m2);
+    let a = issue_113_rand(5, m1 * m2, 0.3);
+    let b = issue_113_rand(4, m1 * m2, 9.1);
+    let uw: Vec<f64> = (0..m1 * m2).map(|k| 0.5 + k as f64).collect();
+    let d2 = LpDomain::TwoD {
+        argvals_s: &s,
+        argvals_t: &t,
+    };
+    let g1 = uniform_grid(m1 * m2);
+    let d1 = LpDomain::OneD { argvals: &g1 };
+    for dom in [d1, d2] {
+        let selfd = lp_self(&a, dom.clone(), f64::INFINITY, &[]);
+        let selfw = lp_self(&a, dom.clone(), f64::INFINITY, &uw);
+        let cross = lp_cross(&a, &b, dom.clone(), f64::INFINITY, &uw);
+        for i in 0..5 {
+            assert_eq!(selfd[(i, i)], 0.0);
+            for j in 0..5 {
+                assert_eq!(selfd[(i, j)], hand_sup(&a, i, &a, j));
+                assert_eq!(selfd[(i, j)].to_bits(), selfd[(j, i)].to_bits());
+                assert_eq!(selfw[(i, j)].to_bits(), selfd[(i, j)].to_bits());
+            }
+            for j in 0..4 {
+                assert_eq!(cross[(i, j)], hand_sup(&a, i, &b, j));
+            }
+        }
+        // Triangle inequality holds for the sup metric.
+        for i in 0..5 {
+            for j in 0..5 {
+                for k in 0..5 {
+                    assert!(selfd[(i, j)] <= selfd[(i, k)] + selfd[(k, j)] + 1e-15);
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_lp_inf_propagates_nan() {
+    let m = 5;
+    let t = uniform_grid(m);
+    let mut v = vec![1.0; 2 * m];
+    v[4] = f64::NAN; // row 0, column 2
+    let data = FdMatrix::from_column_major(v, 2, m).unwrap();
+    let d = lp_self(&data, LpDomain::OneD { argvals: &t }, f64::INFINITY, &[]);
+    assert!(d[(0, 1)].is_nan());
+}
+
+#[test]
+fn test_lp_finite_p_bit_identical_to_pre_issue_113() {
+    let m1 = 5;
+    let m2 = 6;
+    let s = uniform_grid(m1);
+    let tt = uniform_grid(m2);
+    let t: Vec<f64> = (0..m1 * m2)
+        .map(|k| (k as f64 / (m1 * m2 - 1) as f64).powf(1.3))
+        .collect();
+    let a = issue_113_rand(6, m1 * m2, 1.7);
+    let b = issue_113_rand(3, m1 * m2, 4.2);
+    let uw: Vec<f64> = (0..m1 * m2).map(|k| 1.0 + 0.1 * k as f64).collect();
+    for &p in &[0.5, 1.0, 1.5, 2.0, 3.0, 7.3] {
+        for user in [&[][..], &uw[..]] {
+            let w1 = merge_weights(crate::helpers::simpsons_weights(&t), user);
+            let w2 = merge_weights(crate::helpers::simpsons_weights_2d(&s, &tt), user);
+            let doms = [
+                (LpDomain::OneD { argvals: &t }, &w1),
+                (
+                    LpDomain::TwoD {
+                        argvals_s: &s,
+                        argvals_t: &tt,
+                    },
+                    &w2,
+                ),
+            ];
+            for (dom, w) in doms {
+                let selfd = lp_self(&a, dom.clone(), p, user);
+                let cross = lp_cross(&a, &b, dom.clone(), p, user);
+                let try_self = try_lp_self(&a, dom.clone(), p, user).unwrap();
+                let try_cross = try_lp_cross(&a, &b, dom, p, user).unwrap();
+                for i in 0..6 {
+                    assert_eq!(selfd[(i, i)], 0.0);
+                    for j in 0..6 {
+                        if i != j {
+                            let old = old_lp_distance(&a, i.min(j), &a, i.max(j), w, p);
+                            assert_eq!(selfd[(i, j)].to_bits(), old.to_bits(), "p={p}");
+                        }
+                        assert_eq!(try_self[(i, j)].to_bits(), selfd[(i, j)].to_bits());
+                    }
+                    for j in 0..3 {
+                        let old = old_lp_distance(&a, i, &b, j, w, p);
+                        assert_eq!(cross[(i, j)].to_bits(), old.to_bits(), "p={p}");
+                        assert_eq!(try_cross[(i, j)].to_bits(), cross[(i, j)].to_bits());
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn test_lp_invalid_p_nan_and_try_errors() {
+    let (data, t) = issue_113_data();
+    let s = uniform_grid(1);
+    for &p in &[0.0, -0.0, -1.0, f64::NEG_INFINITY, f64::NAN] {
+        let d = lp_self(&data, LpDomain::OneD { argvals: &t }, p, &[]);
+        assert_eq!(d.shape(), (3, 3));
+        assert!(d.as_slice().iter().all(|v| v.is_nan()), "p={p}");
+        let c = lp_cross(&data, &data, LpDomain::OneD { argvals: &t }, p, &[]);
+        assert_eq!(c.shape(), (3, 3));
+        assert!(c.as_slice().iter().all(|v| v.is_nan()), "p={p}");
+        let d2 = lp_self(
+            &data,
+            LpDomain::TwoD {
+                argvals_s: &t,
+                argvals_t: &s,
+            },
+            p,
+            &[],
+        );
+        assert!(d2.as_slice().iter().all(|v| v.is_nan()), "p={p}");
+        for r in [
+            try_lp_self(&data, LpDomain::OneD { argvals: &t }, p, &[]),
+            try_lp_cross(&data, &data, LpDomain::OneD { argvals: &t }, p, &[]),
+        ] {
+            assert!(
+                matches!(
+                    r,
+                    Err(crate::FdarError::InvalidParameter { parameter: "p", .. })
+                ),
+                "p={p}"
+            );
+        }
+    }
+    // Grid mismatch is a dimension error in the fallible variants.
+    assert!(matches!(
+        try_lp_self(&data, LpDomain::OneD { argvals: &t[..50] }, 2.0, &[]),
+        Err(crate::FdarError::InvalidDimension { .. })
+    ));
+    let narrow = FdMatrix::zeros(2, 50);
+    assert!(matches!(
+        try_lp_cross(&data, &narrow, LpDomain::OneD { argvals: &t }, 2.0, &[]),
+        Err(crate::FdarError::InvalidDimension { .. })
+    ));
+    // p = ∞ through the fallible variant equals the infallible one.
+    let ok = try_lp_self(&data, LpDomain::OneD { argvals: &t }, f64::INFINITY, &[]).unwrap();
+    assert_eq!(ok[(1, 2)], 3.5);
+}

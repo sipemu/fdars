@@ -56,6 +56,10 @@ mod tests;
 /// Compute weighted Lp distance between two rows of an FdMatrix, branching on p.
 ///
 /// Avoids `powf(p)` in the inner loop for p=1 and p=2, which are ~50-100× faster.
+///
+/// `p = +∞` is the sup distance `max_k |d_k|` (weights do not enter); an invalid
+/// order (`p ≤ 0`, `-∞`, NaN) gives NaN (GH #113). The finite-p branches are
+/// unchanged.
 #[inline(always)]
 pub(super) fn lp_weighted_distance(
     data1: &FdMatrix,
@@ -79,6 +83,10 @@ pub(super) fn lp_weighted_distance(
             sum += (data1[(i, k)] - data2[(j, k)]).abs() * weights[k];
         }
         sum
+    } else if p == f64::INFINITY {
+        crate::helpers::max_abs_nan((0..n_points).map(|k| data1[(i, k)] - data2[(j, k)]))
+    } else if !crate::helpers::lp_order_is_valid(p) {
+        f64::NAN
     } else {
         let mut sum = 0.0;
         for k in 0..n_points {
@@ -232,7 +240,7 @@ pub use gak::{
 pub use hausdorff::{hausdorff_3d, hausdorff_cross, hausdorff_self};
 pub use hshift::{hshift_cross, hshift_self};
 pub use kl::{kl_cross, kl_self};
-pub use lp::{lp_cross, lp_self, LpDomain};
+pub use lp::{lp_cross, lp_self, try_lp_cross, try_lp_self, LpDomain};
 pub use pca::{pca_cross, pca_self};
 pub use sbd::{sbd, sbd_distance_matrix, SbdResult};
 pub use soft_dtw::{

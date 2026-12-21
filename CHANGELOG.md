@@ -14,6 +14,22 @@ Changed below).
 ## [Unreleased]
 
 ### Fixed
+- **Lp family: `p = ∞` is the sup norm / distance; invalid `p` no longer gives silent
+  garbage (GH #113).** `lp_self`, `lp_cross` (1-D and 2-D), `norm_lp` (both `Dim` arms),
+  `norm_lp_irreg` and `metric_lp_irreg` computed `(Σ|d|^p w)^(1/p)` for every `p`, so
+  `p = f64::INFINITY` returned exactly 1.0 for every distance and norm (even the zero curve),
+  and `p ≤ 0` / NaN returned meaningless numbers. `p = ∞` now gives `max |f − g|` / `max |f|`
+  over the grid (integration and user weights do not enter); for irregular data it is the
+  exact sup of the piecewise-linear interpolants (max over the observations, resp. over the
+  union grid on the common range). This equals R `fda.usc` 2.2.0 `metric.lp(lp = 0)` /
+  `norm.fdata(lp = 0)` (fda.usc's sentinel for the sup metric, which fdars does not adopt;
+  fda.usc's own `lp = Inf` has the same 1.0 bug). `p ≤ 0`, `−∞` and NaN now return NaN
+  (all entries, shape unchanged), and new fallible variants `try_lp_self`, `try_lp_cross`,
+  `try_norm_lp`, `try_norm_lp_irreg`, `try_metric_lp_irreg` return
+  `FdarError::InvalidParameter` instead (plus `InvalidDimension` for grid mismatches in the
+  regular-grid ones); they are bit-identical to the infallible functions on valid input.
+  `0 < p < 1` stays allowed and is documented as a quasi-norm, as in fda.usc. Results for
+  every finite `p > 0` are bit-identical to before.
 - **`optim_bandwidth`: the default search brackets the optimum, edge optima are flagged, and
   AIC no longer always picks the smallest bandwidth (GH #111).** The default range was
   `[h_d/5, 5·h_d]` with `h_d = range / n^0.2`, whose lower end already lay past the GCV/CV

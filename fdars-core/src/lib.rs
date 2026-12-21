@@ -716,9 +716,9 @@ pub use metric::{
     kl_cross, kl_self, lp_cross, lp_self, pca_cross, pca_self, sbd, sbd_distance_matrix, sigma_gak,
     soft_dtw_alignment, soft_dtw_barycenter, soft_dtw_barycenter_with_config, soft_dtw_cross,
     soft_dtw_distance, soft_dtw_distance_generic, soft_dtw_distance_windowed, soft_dtw_div_cross,
-    soft_dtw_div_self, soft_dtw_divergence, soft_dtw_self, DbaConfig, DbaInit,
-    DbaMultivariateResult, DbaResult, DtwPath, DtwWindow, GakConfig, GakGramTrain, LpDomain,
-    SbdResult, SoftDtwAlignment, SoftDtwBarycenterConfig, SoftDtwBarycenterResult,
+    soft_dtw_div_self, soft_dtw_divergence, soft_dtw_self, try_lp_cross, try_lp_self, DbaConfig,
+    DbaInit, DbaMultivariateResult, DbaResult, DtwPath, DtwWindow, GakConfig, GakGramTrain,
+    LpDomain, SbdResult, SoftDtwAlignment, SoftDtwBarycenterConfig, SoftDtwBarycenterResult,
 };
 // Re-export DTW lower bounds, EAPrunedDTW and exact 1-NN search (GH #58)
 pub use metric::{
@@ -787,8 +787,8 @@ pub use utility::{
 // Re-export functional data operation types and functions.
 pub use fdata::{
     center, depth_based_median, deriv, functional_covariance, functional_std, functional_variance,
-    geometric_median, mean, norm_lp, normalize, normalize_with_argvals, trim_mean, Deriv2DResult,
-    DerivDomain, DerivResult, NormalizationMethod,
+    geometric_median, mean, norm_lp, normalize, normalize_with_argvals, trim_mean, try_norm_lp,
+    Deriv2DResult, DerivDomain, DerivResult, NormalizationMethod,
 };
 
 // Re-export basis representation types and functions
