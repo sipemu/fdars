@@ -27,13 +27,36 @@ pub struct AlignmentQuality {
     /// `MSE_phase` only when `C_R = 1`; see [`alignment_quality`] and
     /// [`amplitude_phase_decomposition`](super::amplitude_phase_decomposition).
     pub phase_variance: f64,
-    /// Phase-to-total variance ratio. Not scikit-fda's `R²` unless `C_R = 1`;
-    /// see [`alignment_quality`].
+    /// Phase **fraction** of the total variance, `phase_variance / total_variance`
+    /// (in `[0, 1]`) — *not* a phase-to-amplitude ratio despite the name. Not
+    /// scikit-fda's `R²` unless `C_R = 1`; see [`alignment_quality`].
+    ///
+    /// Deprecated in favour of the identically valued
+    /// [`phase_fraction`](Self::phase_fraction), whose name says what it is
+    /// (GH #114). The field stays populated for compatibility.
+    #[deprecated(
+        note = "this is phase / total, not phase / amplitude; use `phase_fraction()` (same value)"
+    )]
     pub phase_amplitude_ratio: f64,
     /// Pointwise ratio: aligned_var / orig_var per time point.
     pub pointwise_variance_ratio: Vec<f64>,
     /// Mean variance reduction.
     pub mean_variance_reduction: f64,
+}
+
+impl AlignmentQuality {
+    /// Share of the total variance that is due to phase:
+    /// `phase_variance / total_variance` (`0` when `total_variance ≤ 1e-10`).
+    ///
+    /// Same value as the deprecated field `phase_amplitude_ratio`, which despite its
+    /// name is not `phase / amplitude`. For the phase-to-amplitude ratio compute
+    /// `phase_variance / amplitude_variance`. Not scikit-fda's `R²` unless `C_R = 1`
+    /// (see [`alignment_quality`]).
+    #[must_use]
+    pub fn phase_fraction(&self) -> f64 {
+        #[allow(deprecated)]
+        self.phase_amplitude_ratio
+    }
 }
 
 /// Compute warp complexity: geodesic distance from a warp to the identity.
@@ -73,7 +96,8 @@ pub fn warp_smoothness(gamma: &[f64], argvals: &[f64]) -> f64 {
 ///   `C_R = Σ‖fᵢ‖² / Σ‖yᵢ‖²` that corrects for warps changing the curves' L2
 ///   energy;
 /// * `phase_variance` = `max(total − amplitude, 0)` and
-///   `phase_amplitude_ratio` = `phase / total` — equal to scikit-fda's
+///   `phase_fraction()` (deprecated field `phase_amplitude_ratio`) =
+///   `phase / total` — equal to scikit-fda's
 ///   `MSE_phase` and `R²` **only when `C_R = 1`**. On elastically registered
 ///   data `C_R ≠ 1` in general and the two ratios can differ by several
 ///   percentage points.
@@ -92,6 +116,7 @@ pub fn warp_smoothness(gamma: &[f64], argvals: &[f64]) -> f64 {
 /// * `data` — Original functional data (n × m)
 /// * `karcher` — Pre-computed Karcher mean result
 /// * `argvals` — Evaluation points (length m)
+#[allow(deprecated)] // populates the deprecated `phase_amplitude_ratio` field
 pub fn alignment_quality(
     data: &FdMatrix,
     karcher: &KarcherMeanResult,

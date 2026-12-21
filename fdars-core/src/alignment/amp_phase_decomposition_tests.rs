@@ -151,14 +151,9 @@ fn alignment_quality_relation_to_kneip_ramsay() {
         "amplitude_variance",
     );
     let unscaled_ratio = (SKFDA_MSE_TOTAL - SKFDA_MSE_AMPLITUDE / SKFDA_C_R) / SKFDA_MSE_TOTAL;
-    assert_rel(
-        q.phase_amplitude_ratio,
-        unscaled_ratio,
-        1e-12,
-        "phase_amplitude_ratio",
-    );
+    assert_rel(q.phase_fraction(), unscaled_ratio, 1e-12, "phase_fraction");
     // The two estimands genuinely differ on this data (C_R ≈ 0.857).
-    assert!((q.phase_amplitude_ratio - SKFDA_R_SQUARED).abs() > 0.05);
+    assert!((q.phase_fraction() - SKFDA_R_SQUARED).abs() > 0.05);
 }
 
 #[test]

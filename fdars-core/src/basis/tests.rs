@@ -972,3 +972,113 @@ fn pspline_fit_gcv_beats_extremes() {
     assert!(gcv_result.gcv <= low_lambda.gcv + 1e-10);
     assert!(gcv_result.gcv <= high_lambda.gcv + 1e-10);
 }
+
+// ============== Explicit projection domain (GH #114) ==============
+
+fn issue114_curve(t: &[f64]) -> Vec<f64> {
+    t.iter().map(|&s| (2.0 * PI * s).sin() + s).collect()
+}
+
+#[test]
+fn test_with_range_none_is_bit_identical() {
+    // Non-uniform grid on [0.2, 1.7] with 3 curves.
+    let t: Vec<f64> = (0..60)
+        .map(|j| {
+            let u = j as f64 / 59.0;
+            0.2 + 1.5 * u * u
+        })
+        .collect();
+    let mut data = FdMatrix::zeros(3, 60);
+    for i in 0..3 {
+        for j in 0..60 {
+            data[(i, j)] = (3.0 * t[j] + i as f64).sin() + 0.1 * i as f64 * t[j];
+        }
+    }
+    for bt in [ProjectionBasisType::Bspline, ProjectionBasisType::Fourier] {
+        for nbasis in [3, 7, 12] {
+            let a = fdata_to_basis(&data, &t, nbasis, bt).unwrap();
+            let b = fdata_to_basis_with_range(&data, &t, nbasis, bt, None).unwrap();
+            let c = fdata_to_basis_with_range(&data, &t, nbasis, bt, Some((0.2, t[59]))).unwrap();
+            assert_eq!(a.coefficients, b.coefficients);
+            assert_eq!(a.coefficients, c.coefficients);
+            assert_eq!(a.domain, (0.2, t[59]));
+            assert_eq!(b.domain, a.domain);
+            let ra = basis_to_fdata(&a.coefficients, &t, nbasis, bt);
+            let rb = basis_to_fdata_with_range(&a.coefficients, &t, nbasis, bt, None);
+            let rc = basis_to_fdata_with_range(&a.coefficients, &t, nbasis, bt, Some(a.domain));
+            assert_eq!(ra, rb);
+            assert_eq!(ra, rc);
+        }
+    }
+}
+
+/// The issue's reproducer: fitting on [0, 1] and reconstructing on [0, 0.5] with the
+/// grid-span convention returns x(2s); with the recorded domain it returns x(s).
+#[test]
+fn test_with_range_reconstructs_on_sub_grid() {
+    let t = uniform_grid(101);
+    let x = issue114_curve(&t);
+    let data = FdMatrix::from_column_major(x.clone(), 1, 101).unwrap();
+    let sub = &t[..51];
+
+    let fit = fdata_to_basis(&data, &t, 12, ProjectionBasisType::Bspline).unwrap();
+    let stretched = basis_to_fdata(&fit.coefficients, sub, 12, ProjectionBasisType::Bspline);
+    let x2s = issue114_curve(&sub.iter().map(|&s| 2.0 * s).collect::<Vec<_>>());
+    let err_2s = (0..51)
+        .map(|j| (stretched[(0, j)] - x2s[j]).abs())
+        .fold(0.0, f64::max);
+    assert!(
+        err_2s < 1e-2,
+        "grid-span convention reconstructs x(2s): {err_2s}"
+    );
+
+    let rec = basis_to_fdata_with_range(
+        &fit.coefficients,
+        sub,
+        12,
+        ProjectionBasisType::Bspline,
+        Some(fit.domain),
+    );
+    let err = (0..51)
+        .map(|j| (rec[(0, j)] - x[j]).abs())
+        .fold(0.0, f64::max);
+    assert!(err < 1e-2, "explicit domain reconstructs x(s): {err}");
+
+    // Fourier: a periodic signal on [0, 1], reconstructed on [0.25, 0.75].
+    let xf: Vec<f64> = t
+        .iter()
+        .map(|&s| (2.0 * PI * s).sin() + 0.5 * (4.0 * PI * s).cos())
+        .collect();
+    let dataf = FdMatrix::from_column_major(xf.clone(), 1, 101).unwrap();
+    let fitf =
+        fdata_to_basis_with_range(&dataf, &t, 5, ProjectionBasisType::Fourier, None).unwrap();
+    let mid = &t[25..76];
+    let recf = basis_to_fdata_with_range(
+        &fitf.coefficients,
+        mid,
+        5,
+        ProjectionBasisType::Fourier,
+        Some(fitf.domain),
+    );
+    let errf = (0..51)
+        .map(|j| (recf[(0, j)] - xf[25 + j]).abs())
+        .fold(0.0, f64::max);
+    assert!(
+        errf < 1e-10,
+        "Fourier with explicit domain is exact: {errf}"
+    );
+}
+
+#[test]
+fn test_with_range_rejects_invalid_range() {
+    let t = uniform_grid(20);
+    let data = FdMatrix::from_column_major(sine_wave(&t, 1.0), 1, 20).unwrap();
+    let bt = ProjectionBasisType::Bspline;
+    assert!(fdata_to_basis_with_range(&data, &t, 8, bt, Some((0.1, 1.0))).is_none());
+    assert!(fdata_to_basis_with_range(&data, &t, 8, bt, Some((1.0, 0.0))).is_none());
+    assert!(fdata_to_basis_with_range(&data, &t, 8, bt, Some((0.0, f64::NAN))).is_none());
+    let fit = fdata_to_basis_with_range(&data, &t, 8, bt, Some((-1.0, 2.0))).unwrap();
+    assert_eq!(fit.domain, (-1.0, 2.0));
+    let out = basis_to_fdata_with_range(&fit.coefficients, &[2.5], 8, bt, Some(fit.domain));
+    assert_eq!(out.shape(), (0, 0));
+}

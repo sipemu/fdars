@@ -7,6 +7,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **`ms_outlyingness`: the Dai & Genton (2018) magnitude–shape plot (GH #114).** Directional
+  outlyingness `O(t) = (X(t) − med(t)) / MAD(t)` (pointwise median, normal-consistent MAD),
+  mean `MO` and variation `VO` per curve, the squared robust Mahalanobis distance of
+  `(MO, VO)` from the raw minimum covariance determinant estimate, and the Hardin–Rocke
+  F-approximation cutoff (quantile 0.993 by default) with flagged rows, in
+  `MsOutlyingnessResult` (`MsOutlyingnessConfig`: `quantile`, `n_starts`, `seed`). The MCD is a
+  new in-crate FAST-MCD (concentration steps; all 3-point starts for `n ≤ 32`, seeded random
+  starts above) with the exact consistency factor. Validated against R `fdaoutlier` 0.2.1
+  `dir_out` (MO, VO), `robustbase::covMcd` (MCD subset) and the Hardin–Rocke formulas in R.
+  `fdaoutlier::msplot` uses a reweighted MCD and simulated cutoff tables, so its distances and
+  flags differ from the paper's rule implemented here.
+- **`KarcherMeanResult::aligned_mean` / `ShapeMeanResult::aligned_mean` (GH #114):** pointwise
+  mean of `aligned_data`, the level-faithful mean to plot over the aligned curves.
+- **`AlignmentQuality::phase_fraction()` (GH #114):** `phase_variance / total_variance`, the
+  value of the field `phase_amplitude_ratio` under a name that says what it is.
+- **`fdata_to_basis_with_range` / `basis_to_fdata_with_range` and
+  `BasisProjectionResult::domain` (GH #114):** basis projection and reconstruction on an
+  explicit domain `(a, b)`, so coefficients fitted on `[0, 1]` can be evaluated on a sub-grid
+  or another grid without the basis stretching to the new grid's span. `None` gives the old
+  grid-span behaviour bit for bit.
+- **`try_elastic_align_pair` (GH #114):** validating counterpart of `elastic_align_pair`
+  (bit-identical on valid input), matching the existing `try_*` constrained / penalized
+  variants.
+
 ### Fixed
 - **Lp family: `p = ∞` is the sup norm / distance; invalid `p` no longer gives silent
   garbage (GH #113).** `lp_self`, `lp_cross` (1-D and 2-D), `norm_lp` (both `Dim` arms),
@@ -111,6 +136,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   with Gaussian tangent scores the pointwise coverage of new warps is 0.94 (nominal 0.95).
   **Behaviour change:** `gamma_lower` / `gamma_upper` values change (and depend on the
   new draws); `tangent_band`, `gamma_center` and the amplitude band are bit-identical.
+- **Infallible `elastic_align_pair*` no longer panic on mismatched lengths (GH #114).**
+  `elastic_align_pair`, `elastic_align_pair_banded`, `elastic_align_pair_penalized`,
+  `elastic_align_pair_constrained` (and through them `elastic_distance`,
+  `elastic_distance_banded`, `elastic_align_pair_with_landmarks`) panicked deep inside the DP
+  (index out of bounds / dimension invariant) when `f1`, `f2` and `argvals` differed in
+  length, and the constrained variant also for a grid of fewer than 2 points with landmarks.
+  They now return a NaN-flagged result (identity `gamma`, all-NaN `f_aligned`, NaN
+  `distance`). This also applies to the one mismatch that did not panic (`f2` longer than
+  `argvals`, which silently aligned a prefix of `f2`). Results on valid input are unchanged;
+  use the `try_*` variants for a contextual `FdarError`.
+
+### Deprecated
+- **`AlignmentQuality::phase_amplitude_ratio` (GH #114):** it is `phase / total`, not
+  `phase / amplitude`; use `phase_fraction()` (same value). The field stays populated.
+
+### Documentation
+- **GH #114 naming clarifications.** `magnitude_shape_outlyingness` now states that it is not
+  the Dai–Genton MS-plot (a pure shift also scores high in its `shape`, an oscillating curve
+  can be missed) and points to `ms_outlyingness`. `KarcherMeanResult::mean`,
+  `ShapeMeanResult::mean` and `karcher_mean` document the level drift of the SRSF-based mean
+  on noisy data (Jensen bias of averaging SRSFs, the fdasrsf convention) and recommend
+  pre-smoothing / `aligned_mean`. `fdata_to_basis`, `basis_to_fdata`, `bspline_basis` and
+  `fourier_basis` document that the basis domain is the span of the grid passed in.
 
 ### CI
 - Determinism Guardrail job (#106): builds the test profile once at `opt-level = 2`

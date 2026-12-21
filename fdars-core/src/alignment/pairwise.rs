@@ -33,6 +33,13 @@ use rayon::iter::ParallelIterator;
 /// # Returns
 /// [`AlignmentResult`] with warping function, aligned curve, and elastic distance.
 ///
+/// # Invalid input
+/// This function does not return errors. If `f1`, `f2` and `argvals` differ in
+/// length it no longer panics (GH #114) but returns a NaN-flagged result: `gamma`
+/// is the identity (`argvals`), `f_aligned` is all NaN (length `argvals.len()`)
+/// and `distance` is NaN. Use [`try_elastic_align_pair`] to get a contextual
+/// [`FdarError`] instead.
+///
 /// # Examples
 ///
 /// ```
@@ -47,6 +54,9 @@ use rayon::iter::ParallelIterator;
 /// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_align_pair(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) -> AlignmentResult {
+    if let Some(r) = mismatched_pair_result(f1, f2, argvals) {
+        return r;
+    }
     let q1 = srsf_single(f1, argvals);
     let q2 = srsf_single(f2, argvals);
     elastic_align_pair_from_srsf(
@@ -68,6 +78,9 @@ pub fn elastic_align_pair(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) 
 /// at the cost of disallowing warps larger than the band. `band_frac ≤ 0` or
 /// `≥ 1` falls back to the full unbanded search.
 ///
+/// Curves whose length differs from `argvals.len()` give the NaN-flagged result
+/// described in [`elastic_align_pair`] instead of a panic.
+///
 /// # Examples
 ///
 /// ```
@@ -88,6 +101,9 @@ pub fn elastic_align_pair_banded(
     lambda: f64,
     band_frac: f64,
 ) -> AlignmentResult {
+    if let Some(r) = mismatched_pair_result(f1, f2, argvals) {
+        return r;
+    }
     let q1 = srsf_single(f1, argvals);
     let q2 = srsf_single(f2, argvals);
     let band = band_radius(band_frac, argvals.len());
@@ -99,6 +115,68 @@ pub fn elastic_align_pair_banded(
         band,
         &WarpOptimConfig::classic_dp(lambda),
     )
+}
+
+/// NaN-flagged result of the infallible pairwise functions for curves whose
+/// length differs from `argvals.len()` (they used to panic deep inside the DP,
+/// GH #114): identity warp, all-NaN aligned curve, NaN distance.
+pub(super) fn mismatched_pair_result(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+) -> Option<AlignmentResult> {
+    let m = argvals.len();
+    if f1.len() == m && f2.len() == m {
+        return None;
+    }
+    Some(AlignmentResult {
+        gamma: argvals.to_vec(),
+        f_aligned: vec![f64::NAN; m],
+        distance: f64::NAN,
+    })
+}
+
+/// [`elastic_align_pair`] with input validation.
+///
+/// Fallible counterpart of [`elastic_align_pair`]: on valid input it returns
+/// exactly the same [`AlignmentResult`] (bit for bit); invalid input is reported
+/// as an error instead of a NaN-flagged or silently wrong result.
+///
+/// # Arguments
+/// * `f1` — Target curve (length m), finite
+/// * `f2` — Curve to align (length m), finite
+/// * `argvals` — Evaluation points (length m ≥ 2), finite and strictly increasing
+/// * `lambda` — Penalty weight, finite and `>= 0`
+///
+/// # Errors
+/// * [`FdarError::InvalidDimension`] — `f1` or `f2` does not have
+///   `argvals.len()` values, or `m < 2`.
+/// * [`FdarError::InvalidParameter`] — `argvals` is not finite or not strictly
+///   increasing, `f1` / `f2` contains a non-finite value, or `lambda` is negative
+///   or not finite.
+///
+/// # Examples
+/// ```
+/// use fdars_core::alignment::{elastic_align_pair, try_elastic_align_pair};
+///
+/// let t: Vec<f64> = (0..30).map(|i| i as f64 / 29.0).collect();
+/// let f1: Vec<f64> = t.iter().map(|&s| (s * 6.0).sin()).collect();
+/// let f2: Vec<f64> = t.iter().map(|&s| ((s + 0.1) * 6.0).sin()).collect();
+/// let r = try_elastic_align_pair(&f1, &f2, &t, 0.0).unwrap();
+/// assert_eq!(r, elastic_align_pair(&f1, &f2, &t, 0.0));
+///
+/// // A curve of the wrong length is an error instead of a NaN-flagged result.
+/// assert!(try_elastic_align_pair(&f1[..20], &f2, &t, 0.0).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_align_pair(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    lambda: f64,
+) -> Result<AlignmentResult, FdarError> {
+    super::constrained::validate_pair_inputs(f1, f2, argvals, lambda)?;
+    Ok(elastic_align_pair(f1, f2, argvals, lambda))
 }
 
 /// Compute the elastic distance between two curves.
@@ -737,8 +815,10 @@ fn tikhonov_smooth_gamma(gamma: &[f64], argvals: &[f64], alpha: f64, n_iter: usi
 /// [`elastic_align_pair_with_config`] (`WarpOptimMethod::Rbfgs` +
 /// `WarpObjectivePenalty::Roughness`); see [`WarpPenaltyType`].
 ///
-/// This function does not validate its input (mismatched lengths, non-finite
-/// values or a negative `second_order_weight` are not reported). Prefer
+/// This function does not validate its input (non-finite values or a negative
+/// `second_order_weight` are not reported; curves whose length differs from
+/// `argvals.len()` give the NaN-flagged result described in
+/// [`elastic_align_pair`] — they used to panic, GH #114). Prefer
 /// [`try_elastic_align_pair_penalized`], which returns a contextual
 /// [`FdarError`] instead and gives the same result on valid input; it is the
 /// candidate to replace this function at 1.0.
@@ -778,6 +858,9 @@ pub fn elastic_align_pair_penalized(
     lambda: f64,
     penalty_type: WarpPenaltyType,
 ) -> AlignmentResult {
+    if let Some(r) = mismatched_pair_result(f1, f2, argvals) {
+        return r;
+    }
     // Step 1: Run standard first-order DP alignment.
     let initial = elastic_align_pair(f1, f2, argvals, lambda);
 

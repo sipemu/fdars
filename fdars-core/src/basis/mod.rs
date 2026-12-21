@@ -35,8 +35,8 @@ pub use monomial::monomial_basis;
 pub use polygonal::polygonal_basis;
 pub use power::power_basis;
 pub use projection::{
-    basis_to_fdata, basis_to_fdata_1d, fdata_to_basis, fdata_to_basis_1d, BasisProjectionResult,
-    ProjectionBasisType,
+    basis_to_fdata, basis_to_fdata_1d, basis_to_fdata_with_range, fdata_to_basis,
+    fdata_to_basis_1d, fdata_to_basis_with_range, BasisProjectionResult, ProjectionBasisType,
 };
 pub use pspline::{
     difference_matrix, pspline_evaluate, pspline_fit, pspline_fit_gcv, PsplineFitResult,

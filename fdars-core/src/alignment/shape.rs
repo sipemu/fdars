@@ -61,7 +61,13 @@ pub struct ShapeDistanceResult {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ShapeMeanResult {
-    /// Shape mean curve.
+    /// Shape mean curve (the Karcher mean of the pre-processed curves, rebuilt
+    /// from the mean SRSF). Like
+    /// [`KarcherMeanResult::mean`](super::KarcherMeanResult::mean) it can drift
+    /// below the level of `aligned_data` on noisy curves (averaging SRSFs is
+    /// biased low by Jensen's inequality); see there, and use
+    /// [`aligned_mean`](Self::aligned_mean) for the pointwise mean of
+    /// `aligned_data`.
     pub mean: Vec<f64>,
     /// SRSF of the shape mean.
     pub mean_srsf: Vec<f64>,
@@ -73,6 +79,18 @@ pub struct ShapeMeanResult {
     pub n_iter: usize,
     /// Whether the algorithm converged.
     pub converged: bool,
+}
+
+impl ShapeMeanResult {
+    /// Pointwise (cross-sectional) mean of [`aligned_data`](Self::aligned_data).
+    ///
+    /// Level-faithful mean of the aligned (pre-processed) curves, free of the
+    /// SRSF-averaging level drift of [`mean`](Self::mean); not the elastic
+    /// Karcher mean.
+    #[must_use]
+    pub fn aligned_mean(&self) -> Vec<f64> {
+        crate::fdata::mean_1d(&self.aligned_data)
+    }
 }
 
 // ─── Pre-processing Helpers ─────────────────────────────────────────────────

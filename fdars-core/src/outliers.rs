@@ -15,6 +15,9 @@ use rand_distr::StandardNormal;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
+mod ms_plot;
+pub use ms_plot::{ms_outlyingness, MsOutlyingnessConfig, MsOutlyingnessResult};
+
 /// Compute trimmed mean and variance from data using depth-based trimming.
 ///
 /// Returns (trimmed_mean, trimmed_var) each of length m.
@@ -348,6 +351,15 @@ pub struct MagnitudeShapeResult {
 /// Magnitude measures how far a curve is from the center (1 - modified band depth).
 /// Shape measures how different the curve's direction is from the mean direction
 /// (L2 distance of normalized centered curves).
+///
+/// **This is not the magnitude–shape (MS) plot of Dai & Genton (2018).** Despite
+/// the name, neither component is the Dai–Genton mean directional outlyingness
+/// `MO` or its variation `VO`, and the two rank outliers very differently: here
+/// a pure level shift also scores high in `shape` (centring by the mean does not
+/// remove it, and normalising turns it into a constant direction), while an
+/// oscillating curve can be missed. For the Dai–Genton MS-plot (`MO`, `VO`,
+/// robust MCD distance and F-approximation cutoff, as in R `fdaoutlier::msplot`)
+/// use [`ms_outlyingness`].
 ///
 /// # Arguments
 /// * `data` - Functional data matrix (n x m)

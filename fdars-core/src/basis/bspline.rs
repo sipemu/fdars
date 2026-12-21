@@ -99,6 +99,11 @@ pub fn bspline_basis_from_knots<T: Scalar>(t: &[T], knots: &[f64], order: usize)
 /// Creates a B-spline basis with uniformly spaced knots extended beyond the data range.
 /// For order k and nknots interior knots, produces nknots + order basis functions.
 ///
+/// The knots are placed over `[min(t), max(t)]` of the grid passed in, so the same
+/// `nknots` on a sub-grid gives a different (stretched) basis. To evaluate a basis
+/// built on a fixed domain at arbitrary points, use [`construct_bspline_knots`] +
+/// [`bspline_basis_from_knots`].
+///
 /// # Examples
 ///
 /// ```

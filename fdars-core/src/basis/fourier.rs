@@ -5,8 +5,10 @@ use std::f64::consts::PI;
 
 /// Compute Fourier basis matrix.
 ///
-/// The period is automatically set to the range of evaluation points (t_max - t_min).
-/// For explicit period control, use `fourier_basis_with_period`.
+/// The period is automatically set to the range of evaluation points (t_max - t_min)
+/// and the phase origin to t_min, so evaluating on a sub-grid gives a different
+/// (compressed) basis. For explicit period control, use `fourier_basis_with_period`;
+/// for a fixed period *and* origin, [`fourier_basis_eval`].
 ///
 /// # Examples
 ///

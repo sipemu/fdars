@@ -297,6 +297,11 @@ fn upsample_to_fine(coarse: &[f64], argvals_coarse: &[f64], argvals_fine: &[f64]
 /// # Returns
 /// [`KarcherMeanResult`] with mean curve, warping functions, aligned data, and convergence info.
 ///
+/// The returned `mean` is rebuilt from the mean SRSF (fdasrsf convention) and can
+/// sit below the level of the aligned curves on noisy data; use
+/// [`KarcherMeanResult::aligned_mean`] for the pointwise mean of `aligned_data`
+/// (see [`KarcherMeanResult::mean`]).
+///
 /// # Examples
 ///
 /// ```

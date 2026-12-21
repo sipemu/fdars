@@ -1,7 +1,7 @@
 //! Basis projection and reconstruction for functional data.
 
-use super::bspline::bspline_basis;
-use super::fourier::fourier_basis;
+use super::bspline::{bspline_basis, bspline_basis_from_knots, construct_bspline_knots};
+use super::fourier::{fourier_basis, fourier_basis_eval};
 use super::helpers::svd_pseudoinverse;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
@@ -56,6 +56,11 @@ pub struct BasisProjectionResult {
     pub coefficients: FdMatrix,
     /// Number of basis functions used
     pub n_basis: usize,
+    /// Domain `[a, b]` the basis was built on: the span `[min, max]` of the
+    /// projection grid for [`fdata_to_basis`], the explicit range for
+    /// [`fdata_to_basis_with_range`]. Pass it as `range` to
+    /// [`basis_to_fdata_with_range`] to reconstruct on a different grid.
+    pub domain: (f64, f64),
 }
 
 /// Evaluate the appropriate basis on `argvals`.
@@ -74,6 +79,15 @@ fn evaluate_projection_basis(
 }
 
 /// Project functional data to basis coefficients.
+///
+/// # Domain
+/// The basis domain is the span `[min(argvals), max(argvals)]` of the grid passed
+/// in: the B-spline knots are spread over it and the Fourier period equals its
+/// length. Coefficients therefore only make sense together with that domain —
+/// reconstructing with [`basis_to_fdata`] on a sub-grid (e.g. `[0, 0.5]` after
+/// fitting on `[0, 1]`) silently stretches the basis to the sub-grid. Use
+/// [`fdata_to_basis_with_range`] / [`basis_to_fdata_with_range`] with the
+/// recorded [`BasisProjectionResult::domain`] to fix the domain explicitly.
 ///
 /// # Arguments
 /// * `data` - Column-major FdMatrix (n x m)
@@ -109,9 +123,110 @@ pub fn fdata_to_basis(
     }
 
     let basis = evaluate_projection_basis(argvals, nbasis, basis_type);
+    project_onto_basis(data, &basis, grid_span(argvals))
+}
 
+/// Span `[min, max]` of a grid (the implicit basis domain).
+fn grid_span(argvals: &[f64]) -> (f64, f64) {
+    let lo = argvals.iter().copied().fold(f64::INFINITY, f64::min);
+    let hi = argvals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    (lo, hi)
+}
+
+/// Evaluate the projection basis on `argvals` over an explicit `domain`.
+///
+/// With `domain = grid_span(argvals)` this equals [`evaluate_projection_basis`]
+/// bit for bit (same knots / period / origin).
+fn evaluate_projection_basis_on(
+    argvals: &[f64],
+    nbasis: usize,
+    basis_type: ProjectionBasisType,
+    domain: (f64, f64),
+) -> Vec<f64> {
+    match basis_type {
+        ProjectionBasisType::Fourier => {
+            fourier_basis_eval(argvals, nbasis, domain.1 - domain.0, domain.0)
+        }
+        ProjectionBasisType::Bspline => {
+            let nknots = nbasis.saturating_sub(4).max(2);
+            let knots = construct_bspline_knots(domain.0, domain.1, nknots, 4);
+            bspline_basis_from_knots(argvals, &knots, 4)
+        }
+    }
+}
+
+/// `Some(domain)` if `range` (default: the grid span) is a finite, non-empty
+/// interval containing every grid point.
+fn resolve_domain(argvals: &[f64], range: Option<(f64, f64)>) -> Option<(f64, f64)> {
+    let (a, b) = range.unwrap_or_else(|| grid_span(argvals));
+    let ok = a.is_finite()
+        && b.is_finite()
+        && a < b
+        && argvals.iter().all(|&t| t.is_finite() && t >= a && t <= b);
+    ok.then_some((a, b))
+}
+
+/// Project functional data onto basis coefficients over an explicit domain.
+///
+/// Like [`fdata_to_basis`], but the basis is built on `range = (a, b)` instead of
+/// the span of `argvals`: B-spline knots are spread over `[a, b]` and the Fourier
+/// period is `b − a` with origin `a`. `range = None` uses the grid span and gives
+/// exactly the result of [`fdata_to_basis`]. The domain used is stored in
+/// [`BasisProjectionResult::domain`].
+///
+/// Returns `None` for empty data, `argvals.len() != m`, `nbasis < 2`, a range that
+/// is not finite with `a < b`, or grid points outside the range.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::basis::projection::{
+///     basis_to_fdata_with_range, fdata_to_basis_with_range, ProjectionBasisType,
+/// };
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let t: Vec<f64> = (0..101).map(|i| i as f64 / 100.0).collect();
+/// let x: Vec<f64> = t.iter().map(|&s| (2.0 * std::f64::consts::PI * s).sin() + s).collect();
+/// let data = FdMatrix::from_column_major(x.clone(), 1, 101).unwrap();
+/// let fit = fdata_to_basis_with_range(&data, &t, 12, ProjectionBasisType::Bspline, None)
+///     .unwrap();
+/// assert_eq!(fit.domain, (0.0, 1.0));
+///
+/// // Reconstruct on the first half of the grid, keeping the fitted domain.
+/// let sub = &t[..51];
+/// let rec = basis_to_fdata_with_range(
+///     &fit.coefficients, sub, 12, ProjectionBasisType::Bspline, Some(fit.domain),
+/// );
+/// let err = (0..51).map(|j| (rec[(0, j)] - x[j]).abs()).fold(0.0, f64::max);
+/// assert!(err < 1e-2);
+/// ```
+#[must_use]
+pub fn fdata_to_basis_with_range(
+    data: &FdMatrix,
+    argvals: &[f64],
+    nbasis: usize,
+    basis_type: ProjectionBasisType,
+    range: Option<(f64, f64)>,
+) -> Option<BasisProjectionResult> {
+    let m = data.ncols();
+    if data.nrows() == 0 || m == 0 || argvals.len() != m || nbasis < 2 {
+        return None;
+    }
+    let domain = resolve_domain(argvals, range)?;
+    let basis = evaluate_projection_basis_on(argvals, nbasis, basis_type, domain);
+    project_onto_basis(data, &basis, domain)
+}
+
+/// Least-squares coefficients of every curve of `data` on the evaluated `basis`
+/// (column-major `m × K`).
+fn project_onto_basis(
+    data: &FdMatrix,
+    basis: &[f64],
+    domain: (f64, f64),
+) -> Option<BasisProjectionResult> {
+    let (n, m) = data.shape();
     let actual_nbasis = basis.len() / m;
-    let b_mat = DMatrix::from_column_slice(m, actual_nbasis, &basis);
+    let b_mat = DMatrix::from_column_slice(m, actual_nbasis, basis);
 
     let btb = &b_mat.transpose() * &b_mat;
     let btb_inv = svd_pseudoinverse(&btb)?;
@@ -147,6 +262,7 @@ pub fn fdata_to_basis(
     Some(BasisProjectionResult {
         coefficients,
         n_basis: actual_nbasis,
+        domain,
     })
 }
 
@@ -173,6 +289,12 @@ pub fn fdata_to_basis_1d(
 
 /// Reconstruct functional data from basis coefficients.
 ///
+/// The basis is rebuilt on the span `[min(argvals), max(argvals)]` of the grid
+/// passed here (see [`fdata_to_basis`], *Domain*). Reconstructing on a grid with a
+/// different span than the projection grid therefore stretches the basis; use
+/// [`basis_to_fdata_with_range`] with the projection's
+/// [`BasisProjectionResult::domain`] instead.
+///
 /// # Arguments
 /// * `coefs` - Coefficient matrix (n x n_basis)
 /// * `argvals` - Evaluation points
@@ -185,14 +307,48 @@ pub fn basis_to_fdata(
     basis_type: ProjectionBasisType,
 ) -> FdMatrix {
     let n = coefs.nrows();
-    let coefs_ncols = coefs.ncols();
     let m = argvals.len();
     if n == 0 || m == 0 || nbasis < 2 {
         return FdMatrix::zeros(0, 0);
     }
 
     let basis = evaluate_projection_basis(argvals, nbasis, basis_type);
+    reconstruct_from_basis(coefs, &basis, m)
+}
 
+/// Reconstruct functional data from basis coefficients over an explicit domain.
+///
+/// Like [`basis_to_fdata`], but the basis is built on `range = (a, b)` (typically
+/// the [`BasisProjectionResult::domain`] of the projection) and evaluated at
+/// `argvals`, which may be any grid inside `[a, b]` — e.g. a sub-grid or a finer
+/// grid. `range = None` uses the span of `argvals` and gives exactly
+/// [`basis_to_fdata`].
+///
+/// Returns an empty `0 × 0` matrix for empty input, `nbasis < 2`, a range that is
+/// not finite with `a < b`, or grid points outside the range.
+#[must_use]
+pub fn basis_to_fdata_with_range(
+    coefs: &FdMatrix,
+    argvals: &[f64],
+    nbasis: usize,
+    basis_type: ProjectionBasisType,
+    range: Option<(f64, f64)>,
+) -> FdMatrix {
+    let m = argvals.len();
+    if coefs.nrows() == 0 || m == 0 || nbasis < 2 {
+        return FdMatrix::zeros(0, 0);
+    }
+    let Some(domain) = resolve_domain(argvals, range) else {
+        return FdMatrix::zeros(0, 0);
+    };
+    let basis = evaluate_projection_basis_on(argvals, nbasis, basis_type, domain);
+    reconstruct_from_basis(coefs, &basis, m)
+}
+
+/// `coefs · Bᵀ` for the evaluated `basis` (column-major `m × K`).
+fn reconstruct_from_basis(coefs: &FdMatrix, basis: &[f64], m: usize) -> FdMatrix {
+    let n = coefs.nrows();
+    let coefs_ncols = coefs.ncols();
     let actual_nbasis = basis.len() / m;
 
     // Per-curve reconstruction rows, scattered into the column-major FdMatrix

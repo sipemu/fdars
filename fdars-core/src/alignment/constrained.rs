@@ -8,7 +8,7 @@ use super::{
     coprime_nbhd, dp_edge_rslope_span, dp_edge_weight_core, dp_edge_weight_linear_core,
     dp_grid_solve_moves, dp_l2psi_penalty, dp_lambda_penalty,
     dp_linear::{dp_path_linear_channels, EdgeSlopes, LinearGrid},
-    dp_linear_fast, dp_prune_is_exact, refine_srsf_linear, DpEdgeCost, DpMoves,
+    dp_linear_fast, dp_prune_is_exact, refine_srsf_linear, AlignmentResult, DpEdgeCost, DpMoves,
     WarpObjectivePenalty,
 };
 use crate::error::FdarError;
@@ -313,7 +313,10 @@ impl SegmentRbfgs<'_> {
 ///
 /// This function does not validate its input: landmark pairs that are out of
 /// order, outside the domain or snap onto an already used grid point are
-/// silently dropped, and mismatched lengths are not reported. Prefer
+/// silently dropped. Curves whose length differs from `argvals.len()` (and,
+/// with landmarks, a grid of fewer than 2 points) no longer panic (GH #114) but
+/// give a NaN-flagged result: identity `gamma` (`argvals`), all-NaN
+/// `f_aligned`, NaN `distance` and no `enforced_landmarks`. Prefer
 /// [`try_elastic_align_pair_constrained`], which returns a contextual
 /// [`FdarError`] instead and gives the same result on valid input.
 /// `try_elastic_align_pair_constrained` is the candidate to replace this
@@ -326,6 +329,17 @@ pub fn elastic_align_pair_constrained(
     lambda: f64,
 ) -> ConstrainedAlignmentResult {
     let m = f1.len();
+    let degenerate_grid = !landmark_pairs.is_empty() && argvals.len() < 2;
+    if let Some(r) = super::pairwise::mismatched_pair_result(f1, f2, argvals)
+        .or_else(|| degenerate_grid.then(|| nan_pair_result(argvals)))
+    {
+        return ConstrainedAlignmentResult {
+            gamma: r.gamma,
+            f_aligned: r.f_aligned,
+            distance: r.distance,
+            enforced_landmarks: Vec::new(),
+        };
+    }
 
     if landmark_pairs.is_empty() {
         let r = elastic_align_pair(f1, f2, argvals, lambda);
@@ -342,6 +356,15 @@ pub fn elastic_align_pair_constrained(
     let waypoints = build_constrained_waypoints(landmark_pairs, argvals, m);
     let gamma = segmented_dp_gamma(&q1n, &q2n, argvals, &waypoints, lambda);
     finish_constrained(f2, argvals, &q1, gamma, &waypoints)
+}
+
+/// NaN-flagged pair result (identity warp, all-NaN curve, NaN distance).
+fn nan_pair_result(argvals: &[f64]) -> AlignmentResult {
+    AlignmentResult {
+        gamma: argvals.to_vec(),
+        f_aligned: vec![f64::NAN; argvals.len()],
+        distance: f64::NAN,
+    }
 }
 
 /// Warped curve, distance and enforced landmarks of a constrained warp.

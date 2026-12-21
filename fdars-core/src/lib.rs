@@ -340,7 +340,7 @@ pub use alignment::{
     align_to_target_with_config, elastic_align_pair_constrained_with_config,
     elastic_align_pair_nd_with_config, elastic_distance_nd_with_config,
     karcher_mean_closed_with_config, karcher_mean_nd_with_config, karcher_median_with_config,
-    robust_karcher_mean_with_config, try_elastic_align_pair_constrained,
+    robust_karcher_mean_with_config, try_elastic_align_pair, try_elastic_align_pair_constrained,
     try_elastic_align_pair_constrained_with_config, try_elastic_align_pair_penalized,
     try_elastic_align_pair_with_landmarks, WarpLambdaScale,
 };
@@ -771,11 +771,11 @@ pub use depth::{
 
 // Re-export outlier detection functions
 pub use outliers::{
-    depthgram, detect_outliers_lrt, magnitude_shape_outlyingness, muod, outliergram,
-    outliers_threshold_lrt, outliers_threshold_lrt_with_dist, sequential_transform_outliers,
-    tvdmss, DepthgramConfig, DepthgramResult, MagnitudeShapeResult, MuodConfig, MuodResult,
-    OutligramResult, SeqTransform, SeqTransformConfig, SeqTransformOutliers, TvdMssConfig,
-    TvdMssOutliers,
+    depthgram, detect_outliers_lrt, magnitude_shape_outlyingness, ms_outlyingness, muod,
+    outliergram, outliers_threshold_lrt, outliers_threshold_lrt_with_dist,
+    sequential_transform_outliers, tvdmss, DepthgramConfig, DepthgramResult, MagnitudeShapeResult,
+    MsOutlyingnessConfig, MsOutlyingnessResult, MuodConfig, MuodResult, OutligramResult,
+    SeqTransform, SeqTransformConfig, SeqTransformOutliers, TvdMssConfig, TvdMssOutliers,
 };
 
 // Re-export utility functions
@@ -793,12 +793,13 @@ pub use fdata::{
 
 // Re-export basis representation types and functions
 pub use basis::{
-    basis_to_fdata, basis_to_fdata_1d, bspline_basis, bspline_basis_from_knots, constant_basis,
-    construct_bspline_knots, difference_matrix, exponential_basis, fdata_to_basis,
-    fdata_to_basis_1d, fourier_basis, fourier_basis_eval, fourier_basis_with_period, fourier_fit,
-    monomial_basis, polygonal_basis, power_basis, pspline_evaluate, pspline_fit, pspline_fit_gcv,
-    select_basis_auto, select_fourier_nbasis_gcv, BasisAutoSelectionResult, BasisProjectionResult,
-    BasisSystem, FourierFitResult, ProjectionBasisType, PsplineFitResult, SingleCurveSelection,
+    basis_to_fdata, basis_to_fdata_1d, basis_to_fdata_with_range, bspline_basis,
+    bspline_basis_from_knots, constant_basis, construct_bspline_knots, difference_matrix,
+    exponential_basis, fdata_to_basis, fdata_to_basis_1d, fdata_to_basis_with_range, fourier_basis,
+    fourier_basis_eval, fourier_basis_with_period, fourier_fit, monomial_basis, polygonal_basis,
+    power_basis, pspline_evaluate, pspline_fit, pspline_fit_gcv, select_basis_auto,
+    select_fourier_nbasis_gcv, BasisAutoSelectionResult, BasisProjectionResult, BasisSystem,
+    FourierFitResult, ProjectionBasisType, PsplineFitResult, SingleCurveSelection,
 };
 
 // Re-export functional scoring metrics

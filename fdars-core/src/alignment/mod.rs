@@ -101,6 +101,8 @@ mod dp_linear_tests;
 #[cfg(test)]
 mod hygiene_tests;
 #[cfg(test)]
+mod issue114_tests;
+#[cfg(test)]
 mod legacy_dp_tests;
 #[cfg(test)]
 mod prune_default_tests;
@@ -212,8 +214,8 @@ pub use pairwise::{
     elastic_distance, elastic_distance_banded, elastic_distance_with_config,
     elastic_self_distance_matrix, elastic_self_distance_matrix_banded,
     elastic_self_distance_matrix_with_band, elastic_self_distance_matrix_with_config,
-    phase_distance_pair, phase_self_distance_matrix, try_elastic_align_pair_penalized,
-    WarpPenaltyType,
+    phase_distance_pair, phase_self_distance_matrix, try_elastic_align_pair,
+    try_elastic_align_pair_penalized, WarpPenaltyType,
 };
 pub use partial_match::{elastic_partial_match, PartialMatchConfig, PartialMatchResult};
 pub use persistence::{peak_persistence, PersistenceDiagramResult};
@@ -301,7 +303,20 @@ pub struct AlignmentSetResult {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct KarcherMeanResult {
-    /// Karcher mean curve.
+    /// Karcher mean curve: the inverse SRSF of `mean_srsf`, started at the
+    /// cross-sectional mean of the *original* curves at `argvals[0]`
+    /// (`mean(t) = mean_i f_i(t_0) + ∫_{t_0}^t q̄(s)|q̄(s)| ds`, the fdasrsf
+    /// convention `fmean = mean(f0) + cumtrapz(mq·|mq|)`).
+    ///
+    /// **Level drift.** This curve does not in general follow the level of
+    /// `aligned_data`: the SRSF `q = sign(f')√|f'|` is averaged, and averaging
+    /// noisy SRSFs cancels energy (Jensen), so the integrated rise `∫ q̄|q̄|`
+    /// is biased low. On smooth data the gap is negligible; on noisy curves it
+    /// can be large (e.g. a 30-curve bump sample with noise sd 0.8 ends ≈ 5
+    /// units below the aligned curves). This is not a coding bug — fdasrsf
+    /// does the same. Pre-smooth noisy data before aligning, and use
+    /// [`aligned_mean`](Self::aligned_mean) (the pointwise mean of
+    /// `aligned_data`) when you want a mean to plot over the aligned curves.
     pub mean: Vec<f64>,
     /// SRSF of the Karcher mean.
     pub mean_srsf: Vec<f64>,
@@ -338,6 +353,37 @@ impl KarcherMeanResult {
             converged,
             aligned_srsfs,
         }
+    }
+
+    /// Pointwise (cross-sectional) mean of [`aligned_data`](Self::aligned_data).
+    ///
+    /// This is the level-faithful mean of the registered curves — what most users
+    /// want to overlay on `aligned_data`. Unlike [`mean`](Self::mean) it is not
+    /// rebuilt from the mean SRSF, so it does not suffer the Jensen level drift
+    /// described there; it is, however, not the Karcher mean in the elastic metric.
+    ///
+    /// # Examples
+    /// ```
+    /// use fdars_core::alignment::karcher_mean;
+    /// use fdars_core::matrix::FdMatrix;
+    ///
+    /// let t: Vec<f64> = (0..60).map(|i| i as f64 / 59.0).collect();
+    /// let mut data = FdMatrix::zeros(8, 60);
+    /// for i in 0..8 {
+    ///     let c = 0.4 + 0.025 * i as f64;
+    ///     for (j, &s) in t.iter().enumerate() {
+    ///         data[(i, j)] = 12.0 + 10.0 * (-((s - c) / 0.08).powi(2)).exp();
+    ///     }
+    /// }
+    /// let res = karcher_mean(&data, &t, 10, 1e-3, 0.0);
+    /// let am = res.aligned_mean();
+    /// assert_eq!(am.len(), 60);
+    /// // Endpoints are fixed by the warps, so the aligned mean starts at the data mean.
+    /// assert!((am[0] - 12.0).abs() < 1e-6);
+    /// ```
+    #[must_use]
+    pub fn aligned_mean(&self) -> Vec<f64> {
+        crate::fdata::mean_1d(&self.aligned_data)
     }
 }
 

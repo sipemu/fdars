@@ -60,8 +60,9 @@ pub struct AmplitudePhaseDecomposition {
 /// [`AlignmentQuality`](super::AlignmentQuality) reports the *unscaled*
 /// split: its `total_variance` equals `mse_total`, but its
 /// `amplitude_variance` equals `mse_amplitude / c_r`, its `phase_variance`
-/// is `max(total − amplitude_variance, 0)`, and its `phase_amplitude_ratio`
-/// equals `r_squared` only when `c_r == 1`. Use this function when a
+/// is `max(total − amplitude_variance, 0)`, and its
+/// [`phase_fraction`](super::AlignmentQuality::phase_fraction) (deprecated field
+/// `phase_amplitude_ratio`) equals `r_squared` only when `c_r == 1`. Use this function when a
 /// Kneip–Ramsay / scikit-fda compatible `R²` is required.
 ///
 /// Unlike scikit-fda, `MSE_phase` can be slightly negative here exactly as in
