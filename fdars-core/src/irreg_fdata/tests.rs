@@ -706,6 +706,43 @@ fn old_irreg_pair(t1: &[f64], x1: &[f64], t2: &[f64], x2: &[f64], p: f64) -> f64
     }
 }
 
+/// Pre-#113 trapezoidal Lp norm of one irregular curve (reference copy).
+fn old_irreg_norm(t: &[f64], x: &[f64], p: f64) -> f64 {
+    let mut s = 0.0;
+    if (p - 1.0).abs() < 1e-14 {
+        for j in 1..t.len() {
+            s += 0.5 * (t[j] - t[j - 1]) * (x[j - 1].abs() + x[j].abs());
+        }
+        s
+    } else if (p - 2.0).abs() < 1e-14 {
+        for j in 1..t.len() {
+            s += 0.5 * (t[j] - t[j - 1]) * (x[j - 1] * x[j - 1] + x[j] * x[j]);
+        }
+        s.sqrt()
+    } else {
+        for j in 1..t.len() {
+            s += 0.5 * (t[j] - t[j - 1]) * (x[j - 1].abs().powf(p) + x[j].abs().powf(p));
+        }
+        s.powf(1.0 / p)
+    }
+}
+
+/// Asserts `metric_lp_irreg` / `try_metric_lp_irreg` are bit-identical to the
+/// pre-#113 pairwise computation for every pair of the 3 issue curves.
+fn assert_irreg_metric_matches_old(ifd: &IrregFdata, p: f64) {
+    let d = metric_lp_irreg(ifd, p);
+    let dt = try_metric_lp_irreg(ifd, p).unwrap();
+    for i in 0..3 {
+        for j in (i + 1)..3 {
+            let (ti, xi) = ifd.get_obs(i);
+            let (tj, xj) = ifd.get_obs(j);
+            let old = old_irreg_pair(ti, xi, tj, xj, p);
+            assert_eq!(d[(i, j)].to_bits(), old.to_bits(), "p={p}");
+            assert_eq!(dt[(i, j)].to_bits(), old.to_bits());
+        }
+    }
+}
+
 #[test]
 fn test_irreg_lp_finite_p_bit_identical_to_pre_issue_113() {
     let ifd = issue_113_ifd();
@@ -714,36 +751,10 @@ fn test_irreg_lp_finite_p_bit_identical_to_pre_issue_113() {
         assert_eq!(try_norm_lp_irreg(&ifd, p).unwrap(), norms);
         for (i, &nv) in norms.iter().enumerate() {
             let (t, x) = ifd.get_obs(i);
-            let mut s = 0.0;
-            let old = if (p - 1.0).abs() < 1e-14 {
-                for j in 1..t.len() {
-                    s += 0.5 * (t[j] - t[j - 1]) * (x[j - 1].abs() + x[j].abs());
-                }
-                s
-            } else if (p - 2.0).abs() < 1e-14 {
-                for j in 1..t.len() {
-                    s += 0.5 * (t[j] - t[j - 1]) * (x[j - 1] * x[j - 1] + x[j] * x[j]);
-                }
-                s.sqrt()
-            } else {
-                for j in 1..t.len() {
-                    s += 0.5 * (t[j] - t[j - 1]) * (x[j - 1].abs().powf(p) + x[j].abs().powf(p));
-                }
-                s.powf(1.0 / p)
-            };
+            let old = old_irreg_norm(t, x, p);
             assert_eq!(nv.to_bits(), old.to_bits(), "p={p} i={i}");
         }
-        let d = metric_lp_irreg(&ifd, p);
-        let dt = try_metric_lp_irreg(&ifd, p).unwrap();
-        for i in 0..3 {
-            for j in (i + 1)..3 {
-                let (ti, xi) = ifd.get_obs(i);
-                let (tj, xj) = ifd.get_obs(j);
-                let old = old_irreg_pair(ti, xi, tj, xj, p);
-                assert_eq!(d[(i, j)].to_bits(), old.to_bits(), "p={p}");
-                assert_eq!(dt[(i, j)].to_bits(), old.to_bits());
-            }
-        }
+        assert_irreg_metric_matches_old(&ifd, p);
     }
 }
 

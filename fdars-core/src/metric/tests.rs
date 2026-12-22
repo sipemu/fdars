@@ -1772,6 +1772,37 @@ fn test_lp_inf_propagates_nan() {
     assert!(d[(0, 1)].is_nan());
 }
 
+/// Asserts `lp_self` / `lp_cross` and their `try_*` variants are bit-identical
+/// to the pre-#113 reference distance for 6 self curves and 3 cross curves.
+fn assert_lp_matches_old(
+    a: &FdMatrix,
+    b: &FdMatrix,
+    dom: LpDomain<'_>,
+    w: &[f64],
+    p: f64,
+    user: &[f64],
+) {
+    let selfd = lp_self(a, dom.clone(), p, user);
+    let cross = lp_cross(a, b, dom.clone(), p, user);
+    let try_self = try_lp_self(a, dom.clone(), p, user).unwrap();
+    let try_cross = try_lp_cross(a, b, dom, p, user).unwrap();
+    for i in 0..6 {
+        assert_eq!(selfd[(i, i)], 0.0);
+        for j in 0..6 {
+            if i != j {
+                let old = old_lp_distance(a, i.min(j), a, i.max(j), w, p);
+                assert_eq!(selfd[(i, j)].to_bits(), old.to_bits(), "p={p}");
+            }
+            assert_eq!(try_self[(i, j)].to_bits(), selfd[(i, j)].to_bits());
+        }
+        for j in 0..3 {
+            let old = old_lp_distance(a, i, b, j, w, p);
+            assert_eq!(cross[(i, j)].to_bits(), old.to_bits(), "p={p}");
+            assert_eq!(try_cross[(i, j)].to_bits(), cross[(i, j)].to_bits());
+        }
+    }
+}
+
 #[test]
 fn test_lp_finite_p_bit_identical_to_pre_issue_113() {
     let m1 = 5;
@@ -1799,25 +1830,7 @@ fn test_lp_finite_p_bit_identical_to_pre_issue_113() {
                 ),
             ];
             for (dom, w) in doms {
-                let selfd = lp_self(&a, dom.clone(), p, user);
-                let cross = lp_cross(&a, &b, dom.clone(), p, user);
-                let try_self = try_lp_self(&a, dom.clone(), p, user).unwrap();
-                let try_cross = try_lp_cross(&a, &b, dom, p, user).unwrap();
-                for i in 0..6 {
-                    assert_eq!(selfd[(i, i)], 0.0);
-                    for j in 0..6 {
-                        if i != j {
-                            let old = old_lp_distance(&a, i.min(j), &a, i.max(j), w, p);
-                            assert_eq!(selfd[(i, j)].to_bits(), old.to_bits(), "p={p}");
-                        }
-                        assert_eq!(try_self[(i, j)].to_bits(), selfd[(i, j)].to_bits());
-                    }
-                    for j in 0..3 {
-                        let old = old_lp_distance(&a, i, &b, j, w, p);
-                        assert_eq!(cross[(i, j)].to_bits(), old.to_bits(), "p={p}");
-                        assert_eq!(try_cross[(i, j)].to_bits(), cross[(i, j)].to_bits());
-                    }
-                }
+                assert_lp_matches_old(&a, &b, dom, w, p, user);
             }
         }
     }
