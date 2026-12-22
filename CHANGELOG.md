@@ -13,6 +13,8 @@ Changed below).
 
 ## [Unreleased]
 
+## [0.49.2] - 2026-12-22
+
 ### Added
 - **`ms_outlyingness`: the Dai & Genton (2018) magnitude–shape plot (GH #114).** Directional
   outlyingness `O(t) = (X(t) − med(t)) / MAD(t)` (pointwise median, normal-consistent MAD),
