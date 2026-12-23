@@ -11,6 +11,7 @@
 
 use crate::alignment::{srsf_inverse, srsf_transform, KarcherMeanResult};
 use crate::iter_maybe_parallel;
+use crate::linalg::{check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use crate::warping::{exp_map_sphere, inv_exp_map_sphere, invert_gamma, l2_norm_l2, psi_to_gam};
 use nalgebra::SVD;
@@ -152,7 +153,7 @@ pub fn vert_fpca(
     let (_, mean_q) = center_matrix(&q_aug, n, m_aug);
     let k_mat = build_symmetric_covariance(&q_aug, &mean_q, n, m_aug);
 
-    let svd = SVD::new(k_mat, true, true);
+    let svd = svd_checked(k_mat, true, true, "vertical FPCA SVD")?;
     let u_cov = svd
         .u
         .as_ref()
@@ -231,6 +232,9 @@ pub fn horiz_fpca(
             ),
         });
     }
+    // The ψ transform clamps slopes at zero, which would turn a NaN into a valid warp.
+    check_finite_input(karcher.gammas.as_slice(), "gammas")?;
+    check_finite_input(argvals, "argvals")?;
     let ncomp = ncomp.min(n - 1).min(m);
 
     let t0 = argvals[0];
@@ -244,7 +248,7 @@ pub fn horiz_fpca(
     // PCA on shooting vectors (tangent space → standard PCA)
     let (centered, _mean_v) = center_matrix(&shooting, n, m);
 
-    let svd = SVD::new(centered.to_dmatrix(), true, true);
+    let svd = svd_checked(centered.to_dmatrix(), true, true, "horizontal FPCA SVD")?;
     let v_t = svd
         .v_t
         .as_ref()
@@ -357,7 +361,7 @@ pub fn joint_fpca(
     // Concatenate: g_i = [qn_aug_centered_i; C * v_i]
     let combined = build_combined_representation(&q_centered, shooting, c, n, m_aug, m);
 
-    let svd = SVD::new(combined.to_dmatrix(), true, true);
+    let svd = svd_checked(combined.to_dmatrix(), true, true, "joint FPCA SVD")?;
     let v_t = svd
         .v_t
         .as_ref()
@@ -439,7 +443,7 @@ pub fn vert_fpca_from_alignment(
     let (_, mean_q) = center_matrix(&q_aug, n, m_aug);
     let k_mat = build_symmetric_covariance(&q_aug, &mean_q, n, m_aug);
 
-    let svd = SVD::new(k_mat, true, true);
+    let svd = svd_checked(k_mat, true, true, "vertical FPCA SVD")?;
     let u_cov = svd
         .u
         .as_ref()
@@ -511,6 +515,9 @@ pub fn horiz_fpca_from_alignment(
             ),
         });
     }
+    // The ψ transform clamps slopes at zero, which would turn a NaN into a valid warp.
+    check_finite_input(gammas.as_slice(), "gammas")?;
+    check_finite_input(argvals, "argvals")?;
     let ncomp = ncomp.min(n - 1).min(m);
 
     let t0 = argvals[0];
@@ -523,7 +530,7 @@ pub fn horiz_fpca_from_alignment(
 
     let (centered, _mean_v) = center_matrix(&shooting, n, m);
 
-    let svd = SVD::new(centered.to_dmatrix(), true, true);
+    let svd = svd_checked(centered.to_dmatrix(), true, true, "horizontal FPCA SVD")?;
     let v_t = svd
         .v_t
         .as_ref()
@@ -670,7 +677,7 @@ pub(crate) fn joint_fpca_from_alignment_core(
 
     let combined = build_combined_representation(&q_centered, shooting, c, n, m_aug, m);
 
-    let svd = SVD::new(combined.to_dmatrix(), true, true);
+    let svd = svd_checked(combined.to_dmatrix(), true, true, "joint FPCA SVD")?;
     let v_t = svd
         .v_t
         .as_ref()
@@ -1166,7 +1173,10 @@ impl<'a> BalanceCProblem<'a> {
         let m = self.shooting.ncols();
         let combined =
             build_combined_representation(self.q_centered, self.shooting, c, n, m_aug, m);
-        let svd = SVD::new(combined.to_dmatrix(), true, true);
+        // A non-finite `c` or representation gets the worst score; the final SVD reports it.
+        let Ok(svd) = svd_checked(combined.to_dmatrix(), true, true, "joint FPCA SVD") else {
+            return f64::INFINITY;
+        };
         let (Some(u), Some(v_t)) = (svd.u.as_ref(), svd.v_t.as_ref()) else {
             return f64::INFINITY;
         };

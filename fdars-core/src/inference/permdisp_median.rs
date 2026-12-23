@@ -14,6 +14,8 @@
 //!    one vegan returns, not a more accurate one.
 //! 3. `zᵢ = √max(0, ‖vᵢ⁺ − m⁺‖² − ‖vᵢ⁻ − m⁻‖²)`.
 
+use crate::error::FdarError;
+use crate::linalg::symmetric_eigen_checked;
 use crate::matrix::FdMatrix;
 use nalgebra::DMatrix;
 
@@ -23,7 +25,7 @@ const TOL: f64 = 1.490_116_119_384_765_6e-8;
 /// PCoA embedding of `dist`: one coordinate column per retained axis (length
 /// `n`) and whether its eigenvalue is positive, axes in decreasing eigenvalue
 /// order (R `eigen()`).
-fn pcoa_axes(dist: &FdMatrix) -> Vec<(Vec<f64>, bool)> {
+fn pcoa_axes(dist: &FdMatrix) -> Result<Vec<(Vec<f64>, bool)>, FdarError> {
     let n = dist.nrows();
     // Squared distances from the lower triangle (vegan squares the `dist` object).
     let mut x = DMatrix::<f64>::zeros(n, n);
@@ -45,12 +47,12 @@ fn pcoa_axes(dist: &FdMatrix) -> Vec<(Vec<f64>, bool)> {
     }
     let g = x * -0.5;
     let g = (&g + g.transpose()) * 0.5;
-    let eig = g.symmetric_eigen();
+    let eig = symmetric_eigen_checked(g, "permdisp PCoA")?;
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| eig.eigenvalues[b].total_cmp(&eig.eigenvalues[a]));
     let lambda1 = eig.eigenvalues[order[0]];
     let cut = TOL.max(TOL * lambda1);
-    order
+    Ok(order
         .into_iter()
         .filter(|&a| eig.eigenvalues[a].abs() > cut)
         .map(|a| {
@@ -59,7 +61,7 @@ fn pcoa_axes(dist: &FdMatrix) -> Vec<(Vec<f64>, bool)> {
             let col = eig.eigenvectors.column(a).iter().map(|v| v * s).collect();
             (col, lam > 0.0)
         })
-        .collect()
+        .collect())
 }
 
 /// R `median()` of a slice.
@@ -380,8 +382,12 @@ fn squared_residuals(axes: &[&[f64]], ids: &[usize], k: usize) -> Vec<f64> {
 
 /// Distances `zᵢ` of each observation to its group spatial median in the
 /// PCoA embedding, as `vegan::betadisper(d, g, type = "median")`.
-pub(crate) fn median_distances(dist: &FdMatrix, ids: &[usize], k: usize) -> Vec<f64> {
-    let axes = pcoa_axes(dist);
+pub(crate) fn median_distances(
+    dist: &FdMatrix,
+    ids: &[usize],
+    k: usize,
+) -> Result<Vec<f64>, FdarError> {
+    let axes = pcoa_axes(dist)?;
     let pos: Vec<&[f64]> = axes
         .iter()
         .filter(|(_, p)| *p)
@@ -394,8 +400,9 @@ pub(crate) fn median_distances(dist: &FdMatrix, ids: &[usize], k: usize) -> Vec<
         .collect();
     let dp = squared_residuals(&pos, ids, k);
     let dn = squared_residuals(&neg, ids, k);
-    dp.iter()
+    Ok(dp
+        .iter()
         .zip(&dn)
         .map(|(p, q)| (p - q).max(0.0).sqrt())
-        .collect()
+        .collect())
 }

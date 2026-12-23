@@ -523,6 +523,9 @@ fn kcfc_validate(
             message: "ncomp must be >= 1".to_string(),
         });
     }
+    // Failed cluster FPCAs are skipped, so non-finite input must be caught here.
+    crate::linalg::check_finite_input(data.as_slice(), "data")?;
+    crate::linalg::check_finite_input(argvals, "argvals")?;
     Ok((n, m))
 }
 
@@ -1229,7 +1232,7 @@ fn funfem_e_step(
 ///
 /// Returns `Some(new_disc_dirs)` (column-major `ncomp_eff × p_disc_eff`) when the
 /// Cholesky factorisation of W_soft succeeds, or `None` to keep the previous
-/// directions (identity fallback on Cholesky failure).
+/// directions (identity fallback on Cholesky failure or a non-finite `W⁻¹B`).
 #[allow(clippy::too_many_arguments)]
 fn funfem_subspace_update(
     row_major_scores: &[f64],
@@ -1305,9 +1308,8 @@ fn funfem_subspace_update(
     }
 
     // SVD of W^{-1}B to get top p_disc_eff directions
-    use nalgebra::{DMatrix, SVD};
-    let mat = DMatrix::from_row_slice(ncomp_eff, ncomp_eff, &winv_b);
-    let svd = SVD::new(mat, true, false);
+    let mat = nalgebra::DMatrix::from_row_slice(ncomp_eff, ncomp_eff, &winv_b);
+    let svd = crate::linalg::svd_checked(mat, true, false, "funFEM subspace SVD").ok()?;
     let u = svd.u?;
     // u columns = left singular vectors (ncomp_eff x ncomp_eff)
     // Store top p_disc_eff columns as new disc_dirs (ncomp_eff x p_disc_eff column-major)

@@ -192,7 +192,7 @@ fn eigen_at_frequency(
     m: usize,
     ncomp: usize,
     sqrt_w: &[f64],
-) -> (Vec<f64>, Vec<Vec<f64>>) {
+) -> Result<(Vec<f64>, Vec<Vec<f64>>), FdarError> {
     // Build W^{1/2} Re(f̂) W^{1/2} directly (no intermediate `scaled` Vec), symmetrised defensively.
     // (row, col) = (j1, j2); the column-major source index `j1 + j2 * m` matches `DMatrix::from_fn`.
     let mut mat = DMatrix::from_fn(m, m, |j1, j2| {
@@ -205,7 +205,7 @@ fn eigen_at_frequency(
             mat[(j2, j1)] = avg;
         }
     }
-    let eig = nalgebra::SymmetricEigen::new(mat);
+    let eig = crate::linalg::symmetric_eigen_checked(mat, "dpca eigendecomposition")?;
     // Index-sort by eigenvalue descending — stable, matching the previous pair-sort's tie order
     // (ascending original index). Materialise ONLY the retained `ncomp` eigenvectors as Vecs instead
     // of all `m` (OPT-A: eliminates ~m per-call `col.iter().copied().collect()` allocations).
@@ -235,7 +235,7 @@ fn eigen_at_frequency(
         }
         eigenvectors.push(evec);
     }
-    (eigenvalues, eigenvectors)
+    Ok((eigenvalues, eigenvectors))
 }
 
 /// Build DPCA time-domain filters from eigenvector frequency trajectories via inverse FFT.
@@ -369,7 +369,7 @@ pub fn dpca(
     let mut eigenvalues = vec![vec![0.0f64; n_freq]; ncomp];
     let mut freq_vecs: Vec<Vec<Vec<f64>>> = Vec::with_capacity(n_freq);
     for k in 0..n_freq {
-        let (vals, vecs) = eigen_at_frequency(&sd.re[k], m, ncomp, &sqrt_w);
+        let (vals, vecs) = eigen_at_frequency(&sd.re[k], m, ncomp, &sqrt_w)?;
         for c in 0..ncomp {
             eigenvalues[c][k] = vals[c].max(0.0);
         }

@@ -5,8 +5,8 @@
 
 use crate::dim::Dim;
 use crate::error::FdarError;
+use crate::linalg::svd_checked;
 use crate::matrix::FdMatrix;
-use nalgebra::SVD;
 
 use super::{cross_distance_matrix, self_distance_matrix};
 
@@ -116,7 +116,7 @@ pub(crate) fn pca_self_1d(data: &FdMatrix, ncomp: usize) -> Result<FdMatrix, Fda
     }
 
     let (centered, _means) = center_data(data);
-    let svd = SVD::new(centered, true, true);
+    let svd = svd_checked(centered, true, true, "PCA semimetric SVD")?;
     let v_t = svd
         .v_t
         .as_ref()
@@ -210,7 +210,7 @@ pub(crate) fn pca_cross_1d(
     }
 
     let (centered, means) = center_data(data1);
-    let svd = SVD::new(centered, true, true);
+    let svd = svd_checked(centered, true, true, "PCA semimetric SVD")?;
     let v_t = svd
         .v_t
         .as_ref()

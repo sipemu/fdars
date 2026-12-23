@@ -150,7 +150,7 @@ fn weighted_average(
 
 /// Matrix power `A^α` of a symmetric matrix via eigendecomposition
 /// (eigenvalues clamped to `>= 0` before `powf`). Returns flat column-major `d×d`.
-fn spd_power(mat_flat: &[f64], d: usize, alpha: f64) -> Vec<f64> {
+fn spd_power(mat_flat: &[f64], d: usize, alpha: f64) -> Result<Vec<f64>, FdarError> {
     let mut mat = DMatrix::from_column_slice(d, d, mat_flat);
     for i in 0..d {
         for j in (i + 1)..d {
@@ -159,7 +159,7 @@ fn spd_power(mat_flat: &[f64], d: usize, alpha: f64) -> Vec<f64> {
             mat[(j, i)] = avg;
         }
     }
-    let eig = nalgebra::SymmetricEigen::new(mat);
+    let eig = crate::linalg::symmetric_eigen_checked(mat, "SPD matrix power")?;
     let mut result = vec![0.0f64; d * d];
     for k in 0..d {
         let lk = eig.eigenvalues[k].max(0.0).powf(alpha);
@@ -173,7 +173,7 @@ fn spd_power(mat_flat: &[f64], d: usize, alpha: f64) -> Vec<f64> {
             }
         }
     }
-    result
+    Ok(result)
 }
 
 /// Log-Cholesky coordinates: strictly-lower Cholesky entries (row-major, `i>j`)
@@ -230,8 +230,8 @@ impl MetricSpace for SpdMatrixSpace {
         match self.metric {
             SpdMetric::Frobenius => Ok(frobenius_norm_diff(a, b)),
             SpdMetric::Power(alpha) => {
-                let pa = spd_power(a, self.d, alpha);
-                let pb = spd_power(b, self.d, alpha);
+                let pa = spd_power(a, self.d, alpha)?;
+                let pb = spd_power(b, self.d, alpha)?;
                 Ok(frobenius_norm_diff(&pa, &pb) / alpha)
             }
             SpdMetric::LogCholesky => {
@@ -255,9 +255,9 @@ impl MetricSpace for SpdMatrixSpace {
                 let transformed: Vec<Vec<f64>> = objects
                     .iter()
                     .map(|o| spd_power(o, self.d, alpha))
-                    .collect();
+                    .collect::<Result<_, _>>()?;
                 let avg = weighted_average(&transformed, weights, dd)?;
-                Ok(spd_power(&avg, self.d, 1.0 / alpha))
+                spd_power(&avg, self.d, 1.0 / alpha)
             }
             SpdMetric::LogCholesky => {
                 let mut coords: Vec<Vec<f64>> = Vec::with_capacity(objects.len());

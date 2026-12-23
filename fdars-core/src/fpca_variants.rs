@@ -20,6 +20,7 @@
 use crate::error::FdarError;
 use crate::fdata;
 use crate::helpers::{gaussian_kernel, simpsons_weights};
+use crate::linalg::symmetric_eigen_checked;
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 use nalgebra::DMatrix;
@@ -462,7 +463,7 @@ pub fn fsvd(
     // 4–5. SVD of Cw via symmetric eigendecomposition of the smaller Gram matrix,
     //      followed by recovery of singular values and singular functions at unit L2 norm.
     let (singular_values, mut left, mut right) =
-        fsvd_gram_eigen_and_recover(&cw, p, q, k, &sqrt_wx, &sqrt_wy);
+        fsvd_gram_eigen_and_recover(&cw, p, q, k, &sqrt_wx, &sqrt_wy)?;
 
     // 6. Deterministic sign convention: flip left AND right together.
     fsvd_fix_signs(&mut left, &mut right, p, q, k);
@@ -538,11 +539,11 @@ fn fsvd_gram_eigen_and_recover(
     k: usize,
     sqrt_wx: &[f64],
     sqrt_wy: &[f64],
-) -> (Vec<f64>, FdMatrix, FdMatrix) {
+) -> Result<(Vec<f64>, FdMatrix, FdMatrix), FdarError> {
     // Decompose the smaller of Cw·Cwᵀ (p×p) or Cwᵀ·Cw (q×q).
     // OPT-B copy removal: build the Gram matrix directly via from_fn.
     let gram_on_right = q <= p;
-    let eigen = if gram_on_right {
+    let gram = if gram_on_right {
         DMatrix::from_fn(q, q, |a, b| {
             (0..p).map(|s| cw[(s, a)] * cw[(s, b)]).sum::<f64>()
         })
@@ -550,8 +551,8 @@ fn fsvd_gram_eigen_and_recover(
         DMatrix::from_fn(p, p, |a, b| {
             (0..q).map(|t| cw[(a, t)] * cw[(b, t)]).sum::<f64>()
         })
-    }
-    .symmetric_eigen();
+    };
+    let eigen = symmetric_eigen_checked(gram, "fsvd eigendecomposition")?;
 
     let mut pairs: Vec<(f64, usize)> = (0..eigen.eigenvalues.len())
         .map(|idx| (eigen.eigenvalues[idx], idx))
@@ -580,7 +581,7 @@ fn fsvd_gram_eigen_and_recover(
             &mut right,
         );
     }
-    (singular_values, left, right)
+    Ok((singular_values, left, right))
 }
 
 /// Fill one component of the left/right singular function matrices.
@@ -699,13 +700,13 @@ fn ssvd_eigen_and_loadings(
     m: usize,
     n: usize,
     ncomp: usize,
-) -> (Vec<f64>, FdMatrix) {
+) -> Result<(Vec<f64>, FdMatrix), FdarError> {
     let sqrt_w: Vec<f64> = w.iter().map(|v| v.sqrt()).collect();
     // OPT-C copy removal: build the scaled covariance directly (no `c_scaled` staging Vec).
-    let eigen = DMatrix::from_fn(m, m, |row, col| {
+    let scaled = DMatrix::from_fn(m, m, |row, col| {
         sqrt_w[row] * smooth_cov[(row, col)] * sqrt_w[col]
-    })
-    .symmetric_eigen();
+    });
+    let eigen = symmetric_eigen_checked(scaled, "ssvd eigendecomposition")?;
     let mut pairs: Vec<(f64, usize)> = (0..eigen.eigenvalues.len())
         .map(|k| (eigen.eigenvalues[k], k))
         .collect();
@@ -747,7 +748,7 @@ fn ssvd_eigen_and_loadings(
             }
         }
     }
-    (singular_values, rotation)
+    Ok((singular_values, rotation))
 }
 
 /// Compute FPCA scores for `ssvd`: weighted projection of centered data onto eigenfunctions.
@@ -915,7 +916,7 @@ pub fn ssvd(
 
     // Sandwich eigendecompose: W^{1/2}·Cov·W^{1/2} (inlined pace_fpca pattern).
     let w = simpsons_weights(argvals);
-    let (singular_values, rotation) = ssvd_eigen_and_loadings(&smooth_cov, &w, m, n, ncomp);
+    let (singular_values, rotation) = ssvd_eigen_and_loadings(&smooth_cov, &w, m, n, ncomp)?;
     let actual = rotation.ncols();
 
     // Scores: weighted projection of centered data onto eigenfunctions.

@@ -7,6 +7,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **NaN or infinite values no longer hang the SVD-based functions** (GH #115). nalgebra's
+  SVD has no iteration limit, so one NaN in the data made `fdata_to_pc`, and through it
+  `fregre_lm`, FPC classification, SPM and others, run forever or panic. Every SVD and
+  symmetric eigendecomposition that user data can reach now checks its matrix first, which
+  also catches values that overflow inside the computation and decreasing grids.
+  - Functions that return `Result` give an `FdarError`; the others give their existing
+    failure value (`None`, zero trend, `n_components = 0`, infinite CV score).
+  - `kshape_fd`, `curve_shape_pca`, `joint_gauss_model`, `face_covariance`, `peer` (REML),
+    `ssvd`, `functional_acf` and the SPD metric used to return `Ok` with NaN results and
+    now return an error.
+  - `fregre_lm`, `fregre_cv`, `elastic_regression`, `elastic_pcr` and `scalar_on_shape`
+    also reject a non-finite `y`; `smooth_basis`, `fdata_to_basis` and `pspline_fit` a
+    non-finite grid. `kcfc_cluster` and the cross-validation and stability functions
+    report non-finite data instead of skipping the affected folds or refits.
+  - `ridge_regression_fit` (`linalg`) reports non-finite input in `error`; it could panic.
+  - Results on finite input are unchanged. Functions that accept NaN by design (partial
+    and fragmented curves) are not affected.
+
 ## [0.49.2] - 2026-12-22
 
 ### Added

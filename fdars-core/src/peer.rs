@@ -276,7 +276,7 @@ pub fn peer(
             (lam, Some(g), LambdaMethod::Gcv)
         }
         LambdaChoice::Reml => {
-            let lam = select_lambda_reml_peer(&wc, &yc, &q, m, n);
+            let lam = select_lambda_reml_peer(&wc, &yc, &q, m, n)?;
             (lam, None, LambdaMethod::Reml)
         }
     };
@@ -402,7 +402,7 @@ pub fn lpeer(
             (lam, Some(g), LambdaMethod::Gcv)
         }
         LambdaChoice::Reml => {
-            let lam = select_lambda_reml_peer(&wc, &yc, &q, m, n);
+            let lam = select_lambda_reml_peer(&wc, &yc, &q, m, n)?;
             (lam, None, LambdaMethod::Reml)
         }
     };
@@ -897,13 +897,19 @@ fn select_lambda_gcv_peer(
 /// - σ²_u → 0: clamped to 1e-12 (keeps λ finite).
 ///
 /// Deterministic: fixed initialisation + 100-iteration cap, no RNG.
-fn select_lambda_reml_peer(wc: &FdMatrix, yc: &[f64], q: &[f64], m: usize, n: usize) -> f64 {
+fn select_lambda_reml_peer(
+    wc: &FdMatrix,
+    yc: &[f64],
+    q: &[f64],
+    m: usize,
+    n: usize,
+) -> Result<f64, FdarError> {
     // STEP 1–3: eigendecompose Q, partition null/range spaces, project designs.
-    let (z_null, z_range, ztz_range, s, r) = reml_setup_eigenbasis(wc, q, m, n);
+    let (z_null, z_range, ztz_range, s, r) = reml_setup_eigenbasis(wc, q, m, n)?;
 
     // STEP 2 edge: zero-Q Decree (range space empty)
     if r == 0 {
-        return 1e-4; // documented fallback: no random effect to estimate
+        return Ok(1e-4); // documented fallback: no random effect to estimate
     }
 
     // STEP 4: deterministic variance init + OLS alpha init
@@ -967,7 +973,7 @@ fn select_lambda_reml_peer(wc: &FdMatrix, yc: &[f64], q: &[f64], m: usize, n: us
     }
 
     // STEP 6: return λ = σ²_e / σ²_u
-    (sigma2_e / sigma2_u).max(1e-15)
+    Ok((sigma2_e / sigma2_u).max(1e-15))
 }
 
 /// Eigendecompose Q and project the centered design Wc into the Q eigenbasis.
@@ -982,9 +988,9 @@ fn reml_setup_eigenbasis(
     q: &[f64],
     m: usize,
     n: usize,
-) -> (Vec<f64>, Vec<f64>, Vec<f64>, usize, usize) {
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, usize, usize), FdarError> {
     let q_mat = DMatrix::from_row_slice(m, m, q);
-    let eigen = q_mat.symmetric_eigen();
+    let eigen = crate::linalg::symmetric_eigen_checked(q_mat, "peer penalty eigendecomposition")?;
 
     let mut idx_sorted: Vec<usize> = (0..m).collect();
     idx_sorted.sort_by(|&a, &b| {
@@ -1044,7 +1050,7 @@ fn reml_setup_eigenbasis(
         }
     }
 
-    (z_null, z_range, ztz_range, s, r)
+    Ok((z_null, z_range, ztz_range, s, r))
 }
 
 /// OLS initialisation of the null-space fixed effect α.

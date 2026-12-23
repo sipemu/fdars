@@ -3,7 +3,8 @@
 //! smoothing-parameter selection, the tensor-product P-spline smoother
 //! `te(i1, i2, bs = "ps")` and `Matrix::nearPD`.
 
-use nalgebra::{DMatrix, DVector, SymmetricEigen};
+use crate::linalg::symmetric_eigen_checked;
+use nalgebra::{DMatrix, DVector};
 
 use crate::alignment::continuous::clamped_bspline_eval;
 use crate::error::FdarError;
@@ -53,16 +54,17 @@ pub(super) fn diff_penalty(k: usize) -> DMatrix<f64> {
     d.transpose() * d
 }
 
-/// Sorted (decreasing) symmetric eigen-decomposition `(values, vectors)`.
-pub(super) fn sym_eigen_desc(m: &DMatrix<f64>) -> (Vec<f64>, DMatrix<f64>) {
+/// Sorted (decreasing) symmetric eigen-decomposition `(values, vectors)`; an error
+/// if `m` is not finite.
+pub(super) fn sym_eigen_desc(m: &DMatrix<f64>) -> Result<(Vec<f64>, DMatrix<f64>), FdarError> {
     let sym = (m + m.transpose()) * 0.5;
-    let eig = SymmetricEigen::new(sym);
+    let eig = symmetric_eigen_checked(sym, "gfpca eigendecomposition")?;
     let mut order: Vec<usize> = (0..eig.eigenvalues.len()).collect();
     order.sort_by(|&a, &b| eig.eigenvalues[b].total_cmp(&eig.eigenvalues[a]));
     let values = order.iter().map(|&k| eig.eigenvalues[k]).collect();
     let n = m.nrows();
     let vectors = DMatrix::from_fn(n, order.len(), |r, c| eig.eigenvectors[(r, order[c])]);
-    (values, vectors)
+    Ok((values, vectors))
 }
 
 fn singular(operation: &'static str) -> FdarError {
@@ -237,7 +239,7 @@ impl TeMargin {
             .try_inverse()
             .ok_or_else(|| singular("gfpca_two_step te"))?;
         let s = xp.transpose() * diff_penalty(k) * &xp;
-        let top = sym_eigen_desc(&s).0[0];
+        let top = sym_eigen_desc(&s)?.0[0];
         Ok(Self {
             basis,
             xp,
@@ -386,14 +388,14 @@ fn norm_inf(m: &DMatrix<f64>) -> f64 {
 /// `Matrix::nearPD(x, do2eigen = TRUE)` (Matrix 1.7; Higham 2002 alternating
 /// projections with Dykstra's correction, `keepDiag = FALSE`, `corr = FALSE`,
 /// `eig.tol = 1e-6`, `conv.tol = 1e-7`, `posd.tol = 1e-8`, `maxit = 100`).
-pub(super) fn near_pd(x: &DMatrix<f64>) -> DMatrix<f64> {
+pub(super) fn near_pd(x: &DMatrix<f64>) -> Result<DMatrix<f64>, FdarError> {
     let n = x.nrows();
     let mut xk = x.clone();
     let mut ds = DMatrix::<f64>::zeros(n, n);
     for _ in 0..100 {
         let y = xk.clone();
         let r = &y - &ds;
-        let (d, q) = sym_eigen_desc(&r);
+        let (d, q) = sym_eigen_desc(&r)?;
         let keep: Vec<usize> = (0..n).filter(|&k| d[k] > 1e-6 * d[0]).collect();
         let mut nx = DMatrix::<f64>::zeros(n, n);
         for &k in &keep {
@@ -407,7 +409,7 @@ pub(super) fn near_pd(x: &DMatrix<f64>) -> DMatrix<f64> {
             break;
         }
     }
-    let (mut d, q) = sym_eigen_desc(&xk);
+    let (mut d, q) = sym_eigen_desc(&xk)?;
     let eps = 1e-8 * d[0].abs();
     if d[n - 1] < eps {
         d.iter_mut().for_each(|v| *v = v.max(eps));
@@ -427,5 +429,5 @@ pub(super) fn near_pd(x: &DMatrix<f64>) -> DMatrix<f64> {
         }
         xk = nx;
     }
-    xk
+    Ok(xk)
 }

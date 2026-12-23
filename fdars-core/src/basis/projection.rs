@@ -4,6 +4,7 @@ use super::bspline::{bspline_basis, bspline_basis_from_knots, construct_bspline_
 use super::fourier::{fourier_basis, fourier_basis_eval};
 use super::helpers::svd_pseudoinverse;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use nalgebra::DMatrix;
 #[cfg(feature = "parallel")]
@@ -122,6 +123,8 @@ pub fn fdata_to_basis(
         return None;
     }
 
+    // An infinite end point would give a finite but all-zero B-spline basis.
+    check_finite_input(argvals, "argvals").ok()?;
     let basis = evaluate_projection_basis(argvals, nbasis, basis_type);
     project_onto_basis(data, &basis, grid_span(argvals))
 }

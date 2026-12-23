@@ -730,6 +730,7 @@ fn sse(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// Least-squares solver for the template coefficients (pseudo-inverse of B).
+/// `cols` are basis functions on an internal uniform grid, so always finite.
 fn pseudo_inverse(cols: &[Vec<f64>]) -> Result<nalgebra::DMatrix<f64>, FdarError> {
     let t_len = cols[0].len();
     let b = nalgebra::DMatrix::from_fn(t_len, cols.len(), |r, c| cols[c][r]);

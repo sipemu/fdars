@@ -39,8 +39,8 @@
 //!   and the eigendecomposition is described in Section 2.3, Eq. 3-5.
 
 use crate::error::FdarError;
+use crate::linalg::svd_checked;
 use crate::matrix::FdMatrix;
-use nalgebra::SVD;
 
 /// Configuration for multivariate FPCA.
 ///
@@ -293,7 +293,7 @@ pub fn mfpca(variables: &[&FdMatrix], config: &MfpcaConfig) -> Result<MfpcaResul
     );
 
     // Step 3: SVD on stacked matrix
-    let svd = SVD::new(stacked.to_dmatrix(), true, true);
+    let svd = svd_checked(stacked.to_dmatrix(), true, true, "MFPCA SVD")?;
 
     let v_t = svd
         .v_t

@@ -2,6 +2,7 @@
 
 use super::bspline::{bspline_basis, bspline_basis_from_knots, construct_bspline_knots};
 use super::helpers::svd_pseudoinverse;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use nalgebra::{DMatrix, DVector};
 
@@ -63,6 +64,8 @@ pub struct PsplineFitResult {
 }
 
 /// Fit P-splines to functional data.
+///
+/// Returns `None` for inconsistent sizes and for NaN or infinite `argvals` or `lambda`.
 pub fn pspline_fit(
     data: &FdMatrix,
     argvals: &[f64],
@@ -75,6 +78,8 @@ pub fn pspline_fit(
     if n == 0 || m == 0 || nbasis < 2 || argvals.len() != m {
         return None;
     }
+    // An infinite end point would give a finite but all-zero basis.
+    check_finite_input(argvals, "argvals").ok()?;
 
     // For order 4 B-splines: nbasis = nknots + order, so nknots = nbasis - 4
     let nknots = nbasis.saturating_sub(4).max(2);

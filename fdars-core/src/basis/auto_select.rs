@@ -6,6 +6,7 @@ use super::helpers::{compute_model_criterion, svd_pseudoinverse};
 use super::projection::ProjectionBasisType;
 use super::pspline::difference_matrix;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use nalgebra::{DMatrix, DVector};
 #[cfg(feature = "parallel")]
@@ -123,6 +124,7 @@ fn fit_curve_pspline(
     order: usize,
     criterion: i32,
 ) -> Option<(f64, Vec<f64>, Vec<f64>, f64)> {
+    check_finite_input(argvals, "argvals").ok()?;
     let basis = bspline_basis(argvals, nbasis.saturating_sub(4).max(2), 4);
     let actual_nbasis = basis.len() / m;
     let b_mat = DMatrix::from_column_slice(m, actual_nbasis, &basis);

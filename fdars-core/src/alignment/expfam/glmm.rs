@@ -61,7 +61,7 @@ fn complement_basis(c: &DVector<f64>) -> DMatrix<f64> {
 }
 
 impl Design {
-    fn new(t: &[f64], k: usize) -> Self {
+    fn new(t: &[f64], k: usize) -> Result<Self, FdarError> {
         let (lo, hi) = t
             .iter()
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
@@ -75,7 +75,7 @@ impl Design {
         let csum = DVector::from_fn(k, |c, _| rows.iter().map(|r| r[c]).sum());
         let z = complement_basis(&csum);
         let sz = z.transpose() * diff_penalty(k) * &z;
-        let (d, u) = sym_eigen_desc(&sz);
+        let (d, u) = sym_eigen_desc(&sz)?;
         let mut tf = DMatrix::<f64>::zeros(k, NF);
         tf.column_mut(0).fill(1.0);
         tf.set_column(1, &(&z * u.column(k - 2)));
@@ -95,13 +95,13 @@ impl Design {
             })
             .collect();
         let zs = rows.iter().map(|r| proj(&tr, r)).collect();
-        Self {
+        Ok(Self {
             basis,
             tf,
             tr,
             xf,
             zs,
-        }
+        })
     }
 }
 
@@ -554,7 +554,7 @@ pub(super) fn fit_glmm(
 ) -> Result<GlmmFit, FdarError> {
     let model = Model {
         data,
-        design: Design::new(&data.t, k),
+        design: Design::new(&data.t, k)?,
         npc,
     };
     let gaussian = data.family == ExpFamily::Gaussian;

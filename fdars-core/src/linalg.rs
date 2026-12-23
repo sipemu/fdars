@@ -3,6 +3,92 @@
 
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use nalgebra::{DMatrix, Dyn, SymmetricEigen, SVD};
+
+/// Fail with [`FdarError::ComputationFailed`] if the `nrows`-row column-major
+/// matrix `values` has a NaN or infinite entry.
+///
+/// Every SVD / symmetric eigendecomposition of the crate goes through this check
+/// (GH #115). nalgebra iterates until convergence without an iteration limit, so a
+/// NaN makes its SVD run forever (or panic while sorting the singular values) and
+/// its symmetric eigendecomposition return NaN. The matrix is checked rather than
+/// the caller's input because finite input can also turn non-finite on the way
+/// (overflow, square roots of negative quadrature weights on a decreasing grid).
+/// A finite matrix is safe: both routines first divide by the largest entry.
+pub(crate) fn check_finite(
+    values: &[f64],
+    nrows: usize,
+    operation: &'static str,
+) -> Result<(), FdarError> {
+    match values.iter().position(|v| !v.is_finite()) {
+        None => Ok(()),
+        Some(i) => Err(FdarError::ComputationFailed {
+            operation,
+            detail: format!(
+                "non-finite value {} at row {}, column {} of the matrix to decompose; \
+                 check the data, evaluation grid and parameters for NaN or infinite values",
+                values[i],
+                i % nrows,
+                i / nrows
+            ),
+        }),
+    }
+}
+
+/// Fail with [`FdarError::InvalidParameter`] if an input has NaN or infinite values.
+///
+/// For inputs whose non-finite values an intermediate step would hide from
+/// [`check_finite`] (e.g. `NaN.max(0.0) == 0.0`), giving a plausible but wrong result.
+pub(crate) fn check_finite_input(values: &[f64], parameter: &'static str) -> Result<(), FdarError> {
+    match values.iter().position(|v| !v.is_finite()) {
+        None => Ok(()),
+        Some(i) => Err(FdarError::InvalidParameter {
+            parameter,
+            message: format!(
+                "must be finite, got {} at (column-major) index {i}",
+                values[i]
+            ),
+        }),
+    }
+}
+
+/// Reject NaN and infinite values in the data of a scalar-on-function model.
+/// Resampling callers check up front: they skip failed refits, so a bad curve would
+/// otherwise silently drop the replicates or folds that contain it.
+pub(crate) fn check_finite_regression(
+    data: &FdMatrix,
+    y: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+) -> Result<(), FdarError> {
+    check_finite_input(data.as_slice(), "data")?;
+    check_finite_input(y, "y")?;
+    match scalar_covariates {
+        Some(z) => check_finite_input(z.as_slice(), "scalar_covariates"),
+        None => Ok(()),
+    }
+}
+
+/// `SVD::new(mat, compute_u, compute_v)` guarded by [`check_finite`]; bit-identical
+/// to the plain call for finite matrices.
+pub(crate) fn svd_checked(
+    mat: DMatrix<f64>,
+    compute_u: bool,
+    compute_v: bool,
+    operation: &'static str,
+) -> Result<SVD<f64, Dyn, Dyn>, FdarError> {
+    check_finite(mat.as_slice(), mat.nrows(), operation)?;
+    Ok(SVD::new(mat, compute_u, compute_v))
+}
+
+/// `SymmetricEigen::new(mat)` guarded by [`check_finite`]; bit-identical to the plain
+/// call for finite matrices.
+pub(crate) fn symmetric_eigen_checked(
+    mat: DMatrix<f64>,
+    operation: &'static str,
+) -> Result<SymmetricEigen<f64, Dyn>, FdarError> {
+    check_finite(mat.as_slice(), mat.nrows(), operation)?;
+    Ok(SymmetricEigen::new(mat))
+}
 
 /// Cholesky factorization of a d×d row-major symmetric positive-definite matrix.
 ///
@@ -148,4 +234,58 @@ pub(crate) fn compute_xtx(x: &FdMatrix) -> Vec<f64> {
         }
     }
     xtx
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::test_helpers::lcg_values;
+
+    fn bits(xs: &[f64]) -> Vec<u64> {
+        xs.iter().map(|v| v.to_bits()).collect()
+    }
+
+    #[test]
+    fn checked_decompositions_are_bit_identical_on_finite_input() {
+        // Includes entries near the overflow and underflow limits.
+        for scale in [1.0, 1e300, 1e-300] {
+            let values: Vec<f64> = lcg_values(7 * 5, 3).iter().map(|v| v * scale).collect();
+            let mat = DMatrix::from_column_slice(7, 5, &values);
+            let a = svd_checked(mat.clone(), true, true, "test").unwrap();
+            let b = SVD::new(mat.clone(), true, true);
+            assert_eq!(
+                bits(a.singular_values.as_slice()),
+                bits(b.singular_values.as_slice())
+            );
+            assert_eq!(bits(a.u.unwrap().as_slice()), bits(b.u.unwrap().as_slice()));
+            assert_eq!(
+                bits(a.v_t.unwrap().as_slice()),
+                bits(b.v_t.unwrap().as_slice())
+            );
+
+            let sq = mat.rows(0, 5).into_owned();
+            let sym = &sq + sq.transpose();
+            let a = symmetric_eigen_checked(sym.clone(), "test").unwrap();
+            let b = SymmetricEigen::new(sym);
+            assert_eq!(
+                bits(a.eigenvalues.as_slice()),
+                bits(b.eigenvalues.as_slice())
+            );
+            assert_eq!(
+                bits(a.eigenvectors.as_slice()),
+                bits(b.eigenvectors.as_slice())
+            );
+        }
+    }
+
+    #[test]
+    fn checked_decompositions_reject_nonfinite_entries() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let mut mat = DMatrix::from_column_slice(4, 4, &lcg_values(16, 5));
+            mat[(2, 3)] = bad;
+            let err = svd_checked(mat.clone(), true, true, "test").unwrap_err();
+            assert!(err.to_string().contains("row 2, column 3"), "{err}");
+            assert!(symmetric_eigen_checked(mat, "test").is_err());
+        }
+    }
 }

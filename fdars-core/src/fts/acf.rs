@@ -339,7 +339,7 @@ pub fn functional_acf(
             c0_mat[(j2, j1)] = avg;
         }
     }
-    let eig = nalgebra::SymmetricEigen::new(c0_mat);
+    let eig = crate::linalg::symmetric_eigen_checked(c0_mat, "functional_acf eigendecomposition")?;
     let mut eigenvalues: Vec<f64> = eig.eigenvalues.iter().copied().collect();
     // Sort descending.
     eigenvalues.sort_by(|a, b| b.partial_cmp(a).unwrap_or(std::cmp::Ordering::Equal));

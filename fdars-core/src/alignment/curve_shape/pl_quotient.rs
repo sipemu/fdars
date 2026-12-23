@@ -245,10 +245,11 @@ fn search_planar(p: &Problem, cfg: &AbPlConfig) -> (FdMatrix, Eval) {
     (rot2(best_phi), best)
 }
 
-/// Rotation `argmax_{R ∈ SO(d)} tr(R Aᵀ)` for the cross-covariance `A = Σ m u wᵀ`.
+/// Rotation `argmax_{R ∈ SO(d)} tr(R Aᵀ)` for the cross-covariance `A = Σ m u wᵀ`;
+/// `None` if `A` is not finite (overflowing segment lengths).
 fn kabsch(a: nalgebra::DMatrix<f64>) -> Option<FdMatrix> {
     let d = a.nrows();
-    let svd = nalgebra::SVD::new(a, true, true);
+    let svd = crate::linalg::svd_checked(a, true, true, "Kabsch SVD").ok()?;
     let (u, vt) = (svd.u?, svd.v_t?);
     let mut s = nalgebra::DMatrix::<f64>::identity(d, d);
     if (&u * &vt).determinant() < 0.0 {

@@ -443,6 +443,7 @@ pub fn regression_depth(
             message: "must be > 0".into(),
         });
     }
+    crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -531,6 +532,7 @@ pub fn regression_depth_logistic(
             message: "must be > 0".into(),
         });
     }
+    crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -642,6 +644,8 @@ pub fn explanation_stability(
         });
     }
 
+    crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
+
     let mut rng = StdRng::seed_from_u64(seed);
     let mut all_beta_t: Vec<Vec<f64>> = Vec::new();
     let mut all_coefs: Vec<Vec<f64>> = Vec::new();
@@ -728,6 +732,8 @@ pub fn explanation_stability_logistic(
             message: "must be > 0".into(),
         });
     }
+
+    crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
 
     let mut rng = StdRng::seed_from_u64(seed);
     let (all_beta_t, all_coefs, all_abs_coefs, all_metrics) =

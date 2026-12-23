@@ -730,7 +730,7 @@ impl CenteredFosrSystem {
                 s[(b, a)] = v;
             }
         }
-        let eig = nalgebra::SymmetricEigen::new(s);
+        let eig = crate::linalg::symmetric_eigen_checked(s, "fosr design")?;
         let eigvals: Vec<f64> = eig.eigenvalues.iter().copied().collect();
         let max_ev = eigvals.iter().fold(0.0_f64, |acc, &v| acc.max(v));
         if eigvals

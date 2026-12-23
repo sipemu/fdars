@@ -64,7 +64,10 @@ fn psd_project(cov: &FdMatrix, grid: &[f64]) -> Result<FdMatrix, FdarError> {
             c_scaled[row + col * m] = sqrt_w[row] * cov[(row, col)] * sqrt_w[col];
         }
     }
-    let eigen = DMatrix::from_column_slice(m, m, &c_scaled).symmetric_eigen();
+    let eigen = crate::linalg::symmetric_eigen_checked(
+        DMatrix::from_column_slice(m, m, &c_scaled),
+        "face_covariance PSD projection",
+    )?;
 
     let mut cov_data = vec![0.0_f64; m * m];
     for k in 0..eigen.eigenvalues.len() {

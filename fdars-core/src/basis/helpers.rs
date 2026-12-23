@@ -1,14 +1,15 @@
 //! Shared helper functions for basis computations.
 
-use nalgebra::{DMatrix, SVD};
+use crate::linalg::svd_checked;
+use nalgebra::DMatrix;
 
 /// Compute pseudoinverse of a symmetric matrix via SVD.
 ///
 /// Uses singular value decomposition with threshold-based truncation
-/// for numerical stability with near-singular matrices.
+/// for numerical stability with near-singular matrices. `None` if `mat` is not finite.
 pub(super) fn svd_pseudoinverse(mat: &DMatrix<f64>) -> Option<DMatrix<f64>> {
     let n = mat.nrows();
-    let svd = SVD::new(mat.clone(), true, true);
+    let svd = svd_checked(mat.clone(), true, true, "SVD pseudoinverse").ok()?;
     let max_sv = svd.singular_values.iter().copied().fold(0.0_f64, f64::max);
     let eps = 1e-10 * max_sv;
 

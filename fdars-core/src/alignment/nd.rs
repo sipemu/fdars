@@ -1100,8 +1100,7 @@ pub fn pca_nd(
     let gram = compute_gram(&stacked, n, dm);
 
     // Eigen-decompose Gram matrix via nalgebra SVD (symmetric, so SVD = eigendecomposition)
-    use nalgebra::SVD;
-    let svd = SVD::new(gram.to_dmatrix(), true, true);
+    let svd = crate::linalg::svd_checked(gram.to_dmatrix(), true, true, "pca_nd SVD")?;
     let u = svd.u.as_ref().ok_or_else(|| FdarError::ComputationFailed {
         operation: "SVD",
         detail: "SVD failed to compute U matrix for Gram matrix".to_string(),

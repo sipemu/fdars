@@ -3,6 +3,7 @@
 use crate::alignment::{dp_alignment_core, reparameterize_curve, sqrt_mean_inverse};
 use crate::basis::bspline_basis;
 use crate::helpers::simpsons_weights;
+use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use crate::smooth_basis::bspline_penalty_matrix;
 use nalgebra::{DMatrix, DVector};
@@ -59,6 +60,8 @@ pub struct ElasticRegressionResult {
 ///
 /// Returns [`crate::FdarError::InvalidDimension`] if `n < 2`, `m < 2`,
 /// `y.len() != n`, `argvals.len() != m`, or `ncomp_beta < 2`.
+/// Returns [`crate::FdarError::InvalidParameter`] if `data`, `y` or `argvals` have NaN
+/// or infinite values.
 /// Returns [`crate::FdarError::ComputationFailed`] if a regression iteration fails
 /// to converge (e.g., singular penalized system).
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -87,6 +90,10 @@ pub fn elastic_regression(
             ),
         });
     }
+
+    check_finite_input(data.as_slice(), "data")?;
+    check_finite_input(y, "y")?;
+    check_finite_input(argvals, "argvals")?;
 
     let weights = simpsons_weights(argvals);
     let q_all = srsf_transform(data, argvals);
@@ -325,7 +332,8 @@ fn build_phi_matrix(
     phi
 }
 
-/// Solve penalized OLS: (Φ'Φ + λR)c = Φ'y.
+/// Solve penalized OLS: (Φ'Φ + λR)c = Φ'y. `None` if the system is not finite
+/// (checked before the Cholesky step, which accepts `+Inf`) or cannot be solved.
 pub(super) fn solve_penalized_ols(
     phi: &DMatrix<f64>,
     r_trimmed: &DMatrix<f64>,
@@ -335,11 +343,12 @@ pub(super) fn solve_penalized_ols(
     let y_vec = DVector::from_vec(y_centered.to_vec());
     let phi_t_phi = phi.transpose() * phi;
     let system = &phi_t_phi + lambda * r_trimmed;
+    check_finite(system.as_slice(), system.nrows(), "penalized OLS").ok()?;
     let rhs = phi.transpose() * &y_vec;
     let coefs = if let Some(chol) = system.clone().cholesky() {
         chol.solve(&rhs)
     } else {
-        let svd = nalgebra::SVD::new(system, true, true);
+        let svd = svd_checked(system, true, true, "penalized OLS SVD").ok()?;
         svd.solve(&rhs, 1e-10).ok()?
     };
     Some(coefs.iter().copied().collect())

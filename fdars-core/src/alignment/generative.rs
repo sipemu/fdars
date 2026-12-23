@@ -259,7 +259,7 @@ fn joint_score_mean_cov_factor(
     joint_scores: &FdMatrix,
     n: usize,
     total_ncomp: usize,
-) -> (Vec<f64>, Vec<f64>) {
+) -> Result<(Vec<f64>, Vec<f64>), FdarError> {
     let mut joint_mean = vec![0.0; total_ncomp];
     for k in 0..total_ncomp {
         joint_mean[k] = (0..n).map(|i| joint_scores[(i, k)]).sum::<f64>() / n as f64;
@@ -278,7 +278,7 @@ fn joint_score_mean_cov_factor(
             cov[(b, a)] = c;
         }
     }
-    let eig = nalgebra::SymmetricEigen::new(cov);
+    let eig = crate::linalg::symmetric_eigen_checked(cov, "joint score covariance")?;
     let mut factor = vec![0.0; total_ncomp * total_ncomp];
     for r in 0..total_ncomp {
         for c in 0..total_ncomp {
@@ -286,7 +286,7 @@ fn joint_score_mean_cov_factor(
                 eig.eigenvectors[(r, c)] * eig.eigenvalues[c].max(0.0).sqrt();
         }
     }
-    (joint_mean, factor)
+    Ok((joint_mean, factor))
 }
 
 /// Sample one joint score vector from the full-covariance Gaussian
@@ -409,7 +409,7 @@ pub fn joint_gauss_model(
         horiz_ncomp,
         balance_c,
     );
-    let (joint_mean, joint_factor) = joint_score_mean_cov_factor(&joint_scores, n, total_ncomp);
+    let (joint_mean, joint_factor) = joint_score_mean_cov_factor(&joint_scores, n, total_ncomp)?;
 
     // Sphere/warping setup
     let t0 = argvals[0];
@@ -674,7 +674,7 @@ mod tests {
                 s[(i, k)] = v;
             }
         }
-        let (mean, f) = joint_score_mean_cov_factor(&s, 4, 3);
+        let (mean, f) = joint_score_mean_cov_factor(&s, 4, 3).unwrap();
         assert!((mean[0] - 0.5).abs() < 1e-14 && (mean[2] - 1.0).abs() < 1e-14);
         for a in 0..3 {
             for b in 0..3 {

@@ -7,6 +7,7 @@ use super::{
 use crate::autodiff::Scalar;
 use crate::cv::create_folds;
 use crate::error::FdarError;
+use crate::linalg::check_finite_regression;
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, project_scores_generic};
 
@@ -30,8 +31,9 @@ use crate::regression::{fdata_to_pc, project_scores_generic};
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 3 rows,
 /// zero columns, `y.len() != n`, or `scalar_covariates` row count differs from `n`.
-/// Returns [`FdarError::InvalidParameter`] if auto-selected `ncomp` via
-/// [`fregre_cv`] fails due to invalid range, or if `ncomp` passed to FPCA is zero.
+/// Returns [`FdarError::InvalidParameter`] if `data`, `y` or `scalar_covariates` have
+/// NaN or infinite values, if auto-selected `ncomp` via [`fregre_cv`] fails due to
+/// invalid range, or if `ncomp` passed to FPCA is zero.
 /// Returns [`FdarError::ComputationFailed`] if the SVD inside FPCA fails to
 /// extract components, or if the OLS normal equations (X'X) are singular.
 ///
@@ -69,6 +71,7 @@ pub fn fregre_lm(
 ) -> Result<FregreLmResult, FdarError> {
     let (n, m) = data.shape();
     validate_fregre_inputs(n, m, y, scalar_covariates)?;
+    check_finite_regression(data, y, scalar_covariates)?;
 
     let ncomp = resolve_ncomp(ncomp, data, y, scalar_covariates, n, m)?;
 
@@ -277,7 +280,8 @@ fn oof_fold_predict(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer rows than `n_folds`.
-/// Returns [`FdarError::InvalidParameter`] if `k_min < 1` or `k_min > k_max`.
+/// Returns [`FdarError::InvalidParameter`] if `k_min < 1` or `k_min > k_max`, or if
+/// `data`, `y` or `scalar_covariates` have NaN or infinite values.
 /// Returns [`FdarError::ComputationFailed`] if no candidate K value produces a
 /// valid CV error across all folds.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -303,6 +307,8 @@ pub fn fregre_cv(
             message: format!("k_min={k_min} must be >= 1 and <= k_max={k_max}"),
         });
     }
+    // Without this the folds that train on the bad curve would be skipped silently.
+    check_finite_regression(data, y, scalar_covariates)?;
 
     let k_max = k_max.min(n - 2).min(data.ncols());
 

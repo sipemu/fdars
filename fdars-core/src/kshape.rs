@@ -53,10 +53,11 @@
 
 use crate::alignment::{kmedoids_from_distances, KMedoidsConfig, KMedoidsResult};
 use crate::error::FdarError;
+use crate::linalg::symmetric_eigen_checked;
 use crate::matrix::FdMatrix;
 use crate::metric::sbd::{sbd, sbd_distance_matrix};
 use crate::shapelet::z_normalize_window;
-use nalgebra::{DMatrix, SymmetricEigen};
+use nalgebra::DMatrix;
 use rand::prelude::*;
 
 /// Configuration for k-Shape clustering ([`kshape_fd`]).
@@ -220,6 +221,7 @@ impl KShapeResult {
 /// - [`FdarError::InvalidDimension`] if `data` is empty (no series or no points).
 /// - [`FdarError::InvalidParameter`] if `n_clusters < 1`, `n_clusters > n`, or
 ///   `n_init < 1`.
+/// - [`FdarError::ComputationFailed`] if a series has NaN or infinite values.
 ///
 /// # Examples
 /// ```
@@ -301,7 +303,7 @@ pub fn kshape_fd(data: &FdMatrix, config: &KShapeConfig) -> Result<KShapeResult,
             config.tol,
             &mut rng,
             restart,
-        );
+        )?;
         let take = match &best {
             None => true,
             Some(b) => outcome.inertia < b.inertia,
@@ -415,7 +417,7 @@ fn run_restart(
     tol: f64,
     rng: &mut StdRng,
     restart_idx: usize,
-) -> RestartOutcome {
+) -> Result<RestartOutcome, FdarError> {
     // Random-partition init, repaired so every cluster starts non-empty.
     let mut cluster: Vec<usize> = (0..n).map(|_| rng.gen_range(0..k)).collect();
     ensure_no_empty_random(&mut cluster, n, k, rng);
@@ -423,7 +425,7 @@ fn run_restart(
     // Centroids: initialized to zero; the first refinement fills them from the
     // random partition (assignment before the first refinement is skipped).
     let mut centroids: Vec<Vec<f64>> = vec![vec![0.0f64; m]; k];
-    refine_centroids(series, &cluster, k, m, &mut centroids);
+    refine_centroids(series, &cluster, k, m, &mut centroids)?;
 
     let mut prev_inertia = f64::INFINITY;
     let mut iter = 0usize;
@@ -455,7 +457,7 @@ fn run_restart(
         recover_empty_clusters(&mut new_cluster, &dist_to_own, n, k);
 
         // --- Refinement: shape-extraction centroids. ---
-        refine_centroids(series, &new_cluster, k, m, &mut centroids);
+        refine_centroids(series, &new_cluster, k, m, &mut centroids)?;
 
         // --- Inertia (after refinement, against the just-assigned labels). ---
         inertia = 0.0;
@@ -476,14 +478,14 @@ fn run_restart(
         prev_inertia = inertia;
     }
 
-    RestartOutcome {
+    Ok(RestartOutcome {
         cluster,
         centroids,
         inertia,
         iter,
         converged,
         restart_idx,
-    }
+    })
 }
 
 /// Recompute every centroid via shape extraction from its current members.
@@ -496,14 +498,15 @@ fn refine_centroids(
     k: usize,
     m: usize,
     centroids: &mut [Vec<f64>],
-) {
+) -> Result<(), FdarError> {
     for c in 0..k {
         let members: Vec<usize> = (0..series.len()).filter(|&i| cluster[i] == c).collect();
         if members.is_empty() {
             continue;
         }
-        centroids[c] = shape_extraction(series, &members, &centroids[c], m);
+        centroids[c] = shape_extraction(series, &members, &centroids[c], m)?;
     }
+    Ok(())
 }
 
 /// SBD-align each member to the current centroid, returning z-normalized rows.
@@ -600,12 +603,12 @@ fn shape_extraction(
     members: &[usize],
     centroid: &[f64],
     m: usize,
-) -> Vec<f64> {
+) -> Result<Vec<f64>, FdarError> {
     let x_aligned = build_aligned_members(series, members, centroid);
     let mmat = compute_shape_matrix(&x_aligned, m);
 
     // Top eigenvector: nalgebra returns eigenvalues ASCENDING → take argmax.
-    let eig = SymmetricEigen::new(mmat);
+    let eig = symmetric_eigen_checked(mmat, "k-Shape centroid extraction")?;
     let mut arg = 0usize;
     let mut best_eval = f64::NEG_INFINITY;
     for (i, &ev) in eig.eigenvalues.iter().enumerate() {
@@ -628,7 +631,7 @@ fn shape_extraction(
         v = neg;
     }
 
-    z_normalize_window(&v)
+    Ok(z_normalize_window(&v))
 }
 
 /// Circularly shift `x` by `shift` positions (positive = right / later).

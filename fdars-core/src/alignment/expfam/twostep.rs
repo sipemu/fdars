@@ -260,7 +260,7 @@ fn cov_hall(g: &Gridded, kt: usize, family: ExpFamily) -> Result<DMatrix<f64>, F
             cov[(k, k)] = DIAG_EPS;
         }
     }
-    Ok(near_pd(&cov))
+    near_pd(&cov)
 }
 
 /// Least-squares (gamma: Gamma-log GLM on the mean scale) spline coefficients of
@@ -313,7 +313,7 @@ struct Eigen {
 }
 
 fn eigen_npc(cov: &DMatrix<f64>, cfg: &GfpcaConfig) -> Result<Eigen, FdarError> {
-    let (vals, vecs) = sym_eigen_desc(cov);
+    let (vals, vecs) = sym_eigen_desc(cov)?;
     let pos: Vec<usize> = (0..vals.len()).filter(|&k| vals[k] > 0.0).collect();
     let lambda: Vec<f64> = pos.iter().map(|&k| vals[k]).collect();
     let npc = cfg.npc_criterion.map_or(cfg.npc, |c| c.choose(&lambda));

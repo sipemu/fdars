@@ -437,10 +437,10 @@ pub(super) fn fit_coefs(
     let mut coefs = vec![0.0; nbasis * d];
     for c in 0..d {
         let (xtx, xty) = normal_equations(m, y, (d, c), knots, (mean_type, closed), nbasis);
-        let sol = xtx
-            .svd(true, true)
-            .solve(&xty, 1e-12)
-            .unwrap_or_else(|_| DVector::zeros(nbasis));
+        let sol = crate::linalg::svd_checked(xtx, true, true, "sparse mean spline fit")
+            .ok()
+            .and_then(|svd| svd.solve(&xty, 1e-12).ok())
+            .unwrap_or_else(|| DVector::zeros(nbasis));
         for a in 0..nbasis {
             coefs[a * d + c] = sol[a];
         }

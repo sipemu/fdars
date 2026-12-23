@@ -4,6 +4,7 @@ use crate::alignment::{karcher_mean, KarcherMeanResult};
 use crate::elastic_fpca::{
     horiz_fpca, joint_fpca, vert_fpca, HorizFpcaResult, JointFpcaResult, VertFpcaResult,
 };
+use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use nalgebra::{DMatrix, DVector};
 
@@ -75,6 +76,11 @@ pub fn elastic_pcr(
             actual: format!("n={}, y.len()={}, ncomp={}", n, y.len(), ncomp),
         });
     }
+
+    // The Karcher alignment can return finite curves for non-finite data.
+    check_finite_input(data.as_slice(), "data")?;
+    check_finite_input(y, "y")?;
+    check_finite_input(argvals, "argvals")?;
 
     // Karcher mean alignment
     let km = karcher_mean(data, argvals, max_iter, tol, lambda);
@@ -181,10 +187,11 @@ fn ols_on_scores(
 
     let xtx = x_cen.transpose() * &x_cen;
     let xty = x_cen.transpose() * &y_vec;
+    check_finite(xtx.as_slice(), ncomp, "OLS on PC scores").ok()?;
     let coefficients = if let Some(chol) = xtx.clone().cholesky() {
         chol.solve(&xty)
     } else {
-        let svd = nalgebra::SVD::new(xtx, true, true);
+        let svd = svd_checked(xtx, true, true, "OLS on PC scores").ok()?;
         svd.solve(&xty, 1e-10).ok()?
     };
     let coefs: Vec<f64> = coefficients.iter().copied().collect();

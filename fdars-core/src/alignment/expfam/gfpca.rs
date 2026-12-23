@@ -580,15 +580,15 @@ fn run_em(
 fn grid_svd(
     theta_grid: &DMatrix<f64>,
     psi: &DMatrix<f64>,
-) -> (DMatrix<f64>, Vec<f64>, DMatrix<f64>) {
-    let svd = (theta_grid * psi).svd(true, true);
+) -> Result<(DMatrix<f64>, Vec<f64>, DMatrix<f64>), FdarError> {
+    let svd = crate::linalg::svd_checked(theta_grid * psi, true, true, "gfpca basis SVD")?;
     let (u, vt) = (svd.u.expect("u requested"), svd.v_t.expect("v requested"));
     let mut order: Vec<usize> = (0..svd.singular_values.len()).collect();
     order.sort_by(|&a, &b| svd.singular_values[b].total_cmp(&svd.singular_values[a]));
     let d: Vec<f64> = order.iter().map(|&k| svd.singular_values[k]).collect();
     let u_s = DMatrix::from_fn(u.nrows(), order.len(), |r, c| u[(r, order[c])]);
     let v_s = DMatrix::from_fn(vt.ncols(), order.len(), |r, c| vt[(order[c], r)]);
-    (u_s, d, v_s)
+    Ok((u_s, d, v_s))
 }
 
 fn to_fd(m: &DMatrix<f64>) -> FdMatrix {
@@ -605,7 +605,7 @@ fn assemble(
     subjects: &[Subject],
     binary: bool,
     (n_iter, converged): (usize, bool),
-) -> GfpcaResult {
+) -> Result<GfpcaResult, FdarError> {
     let (kt, npc) = st.psi.shape();
     let n = subjects.len();
     let t_vec: Vec<f64> = (0..N_GRID)
@@ -613,7 +613,7 @@ fn assemble(
         .collect();
     let theta_grid = DMatrix::from_fn(N_GRID, kt, |r, c| basis.eval(t_vec[r])[c]);
     let mean = (&theta_grid * &st.alpha).iter().copied().collect();
-    let (u, d, v) = grid_svd(&theta_grid, &st.psi);
+    let (u, d, v) = grid_svd(&theta_grid, &st.psi)?;
     let vd = &v * DMatrix::from_diagonal(&DVector::from_vec(d.clone()));
     let mut scores = FdMatrix::zeros(n, npc);
     let mut subject_coefs = FdMatrix::zeros(n, kt);
@@ -629,7 +629,7 @@ fn assemble(
         }
         fitted.push((&sub.theta * &coef).iter().copied().collect());
     }
-    GfpcaResult {
+    Ok(GfpcaResult {
         fpca_type: FpcaType::VariationalEm,
         em_family: if binary {
             ExpFamily::Binomial
@@ -653,7 +653,7 @@ fn assemble(
         evalues_sum: None,
         variance_components: None,
         yhat: None,
-    }
+    })
 }
 
 /// Core variational EM on validated curve data.
@@ -719,9 +719,7 @@ fn gfpca_fixed(
     let alpha0 = DVector::from_vec(glm_fit(&rows, &ys, em_glm_family)?);
     let mut st = initial_state(cfg, alpha0, data);
     let iters = run_em(&subjects, &mut st, binary, cfg, data.n_total())?;
-    Ok(assemble(
-        st, &basis, knots, domain, &subjects, binary, iters,
-    ))
+    assemble(st, &basis, knots, domain, &subjects, binary, iters)
 }
 
 /// Validate irregular data and copy it into per-curve vectors.

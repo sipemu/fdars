@@ -47,7 +47,10 @@ pub struct SsaResult {
 /// * `seasonal_components` - Indices of components for seasonal. If None, auto-detect.
 ///
 /// # Returns
-/// `SsaResult` with decomposed components and diagnostics.
+/// `SsaResult` with decomposed components and diagnostics. A series that cannot be
+/// decomposed (fewer than 4 values, invalid window length, NaN or infinite values)
+/// gives `n_components = 0`, empty `singular_values`, `trend` equal to `values` and
+/// zero `seasonal` and `noise`.
 ///
 /// # Example
 /// ```rust
@@ -78,7 +81,7 @@ pub fn ssa(
     // Default window length: min(n/2, 50)
     let l = window_length.unwrap_or_else(|| (n / 2).clamp(2, 50));
 
-    if n < 4 || l < 2 || l > n / 2 {
+    if n < 4 || l < 2 || l > n / 2 || values.iter().any(|v| !v.is_finite()) {
         return SsaResult {
             trend: values.to_vec(),
             seasonal: vec![0.0; n],
@@ -172,15 +175,17 @@ pub(super) fn svd_decompose(
     l: usize,
     k: usize,
 ) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
-    use nalgebra::{DMatrix, SVD};
+    use nalgebra::DMatrix;
 
     // Create nalgebra matrix (column-major)
     let mat = DMatrix::from_column_slice(l, k, trajectory);
 
     // Compute SVD
-    let svd = SVD::new(mat, true, true);
+    let Ok(svd) = crate::linalg::svd_checked(mat, true, true, "SSA SVD") else {
+        return (vec![], vec![], vec![]);
+    };
 
-    // Extract components (SVD::new with compute_u/v=true always produces both,
+    // Extract components (the SVD with compute_u/v=true always produces both,
     // but handle gracefully in case of degenerate input)
     let Some(u_mat) = svd.u else {
         return (vec![], vec![], vec![]);

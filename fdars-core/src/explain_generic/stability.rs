@@ -136,6 +136,8 @@ pub fn generic_stability(
         });
     }
 
+    crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
+
     let mut rng = StdRng::seed_from_u64(seed);
     let mut all_beta_t: Vec<Vec<f64>> = Vec::new();
     let mut all_coefs: Vec<Vec<f64>> = Vec::new();

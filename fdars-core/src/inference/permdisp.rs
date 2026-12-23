@@ -192,7 +192,7 @@ pub(crate) fn permdisp_blocked(
     n_perm: usize,
     seed: u64,
     kind: PermdispType,
-) -> PermdispResult {
+) -> Result<PermdispResult, FdarError> {
     let cfg = PermdispConfig {
         kind,
         ..PermdispConfig::default()
@@ -222,11 +222,11 @@ fn permdisp_blocked_cfg(
     n_perm: usize,
     seed: u64,
     cfg: &PermdispConfig,
-) -> PermdispResult {
+) -> Result<PermdispResult, FdarError> {
     let n = dist.nrows();
     let mut z = match cfg.kind {
         PermdispType::Centroid => centroid_distances(dist, ids, k),
-        PermdispType::Median => median_distances(dist, ids, k),
+        PermdispType::Median => median_distances(dist, ids, k)?,
     };
     if cfg.bias_adjust {
         bias_adjust_distances(&mut z, ids, k);
@@ -250,7 +250,7 @@ fn permdisp_blocked_cfg(
     } else {
         0.0
     };
-    PermdispResult {
+    Ok(PermdispResult {
         statistic: f_obs,
         p_value,
         parametric_p_value,
@@ -259,7 +259,7 @@ fn permdisp_blocked_cfg(
         df_between: df_b,
         df_within: df_w,
         n_perm,
-    }
+    })
 }
 
 /// PERMDISP (Anderson 2006): permutation test of homogeneity of multivariate
@@ -324,7 +324,7 @@ pub fn permdisp(
     let n = dist.nrows();
     let (ids, k) = validate_group_labels(labels, n)?;
     let blocks = strata.map(|s| validate_strata(s, n)).transpose()?;
-    Ok(permdisp_blocked(
+    permdisp_blocked(
         dist,
         &ids,
         k,
@@ -332,7 +332,7 @@ pub fn permdisp(
         n_perm,
         seed,
         PermdispType::Centroid,
-    ))
+    )
 }
 
 /// PERMDISP with a selectable group centre: [`permdisp`] generalised to
@@ -390,15 +390,7 @@ pub fn permdisp_with(
     let n = dist.nrows();
     let (ids, k) = validate_group_labels(labels, n)?;
     let blocks = strata.map(|s| validate_strata(s, n)).transpose()?;
-    Ok(permdisp_blocked(
-        dist,
-        &ids,
-        k,
-        blocks.as_deref(),
-        n_perm,
-        seed,
-        kind,
-    ))
+    permdisp_blocked(dist, &ids, k, blocks.as_deref(), n_perm, seed, kind)
 }
 
 /// PERMDISP with all vegan `betadisper()` options of [`PermdispConfig`]:
@@ -467,15 +459,7 @@ pub fn permdisp_with_config(
     if config.bias_adjust {
         check_no_singleton_group(labels, &ids, k)?;
     }
-    Ok(permdisp_blocked_cfg(
-        dist,
-        &ids,
-        k,
-        blocks.as_deref(),
-        n_perm,
-        seed,
-        config,
-    ))
+    permdisp_blocked_cfg(dist, &ids, k, blocks.as_deref(), n_perm, seed, config)
 }
 
 /// Every group has at least 2 observations (needed by the bias adjustment).

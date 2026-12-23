@@ -28,6 +28,7 @@ use crate::linalg::cholesky_d;
 ///
 /// Returns [`FdarError::InvalidParameter`] if `nfold < 2` or `nfold > n`.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
+/// Returns [`FdarError::InvalidParameter`] if `data` has NaN or infinite values.
 ///
 /// # Examples
 ///
@@ -70,6 +71,9 @@ pub fn fclassif_cv(
             message: format!("need at least 2 classes, got {g}"),
         });
     }
+
+    // A failed fold counts as error rate 1, so non-finite curves must be caught here.
+    crate::linalg::check_finite_input(data.as_slice(), "data")?;
 
     // Assign folds
     let folds = assign_folds(n, nfold, seed);

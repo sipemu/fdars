@@ -13,6 +13,7 @@
 use crate::autodiff::Scalar;
 use crate::basis::{bspline_basis, fourier_basis_with_period};
 use crate::helpers::simpsons_weights;
+use crate::linalg::{check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use nalgebra::DMatrix;
 use std::f64::consts::PI;
@@ -257,6 +258,12 @@ pub fn penalty_value_generic<T: Scalar>(coef: &[T], penalty: &FdMatrix, lambda: 
 ///
 /// # Returns
 /// [`SmoothBasisResult`] with coefficients, fitted values, and diagnostics.
+///
+/// # Errors
+/// [`crate::FdarError::InvalidDimension`] for inconsistent sizes,
+/// [`crate::FdarError::InvalidParameter`] for NaN or infinite `argvals`, and
+/// [`crate::FdarError::ComputationFailed`] if the penalized system is not finite or
+/// cannot be inverted. NaN in a curve affects that curve and the pooled criteria only.
 pub fn smooth_basis(
     data: &FdMatrix,
     argvals: &[f64],
@@ -277,6 +284,9 @@ pub fn smooth_basis(
         });
     }
 
+    // An infinite end point would give a finite but all-zero B-spline basis.
+    check_finite_input(argvals, "argvals")?;
+
     // Evaluate basis on argvals
     let (basis_flat, actual_nbasis) = evaluate_basis(argvals, &fdpar.basis_type, fdpar.nbasis);
     let k = actual_nbasis;
@@ -294,7 +304,7 @@ pub fn smooth_basis(
     let system_inv =
         invert_penalized_system(&system, k).ok_or_else(|| crate::FdarError::ComputationFailed {
             operation: "matrix inversion",
-            detail: "failed to invert penalized system (Φ'Φ + λR); try increasing lambda or reducing the number of basis functions".to_string(),
+            detail: "failed to invert penalized system (Φ'Φ + λR); try increasing lambda or reducing the number of basis functions, and check argvals, lambda and the penalty matrix for non-finite values".to_string(),
         })?;
 
     // Hat matrix: H = Φ (Φ'Φ + λR)^{-1} Φ'  →  EDF = tr(H)
@@ -1130,13 +1140,15 @@ fn evaluate_basis(argvals: &[f64], basis_type: &BasisType, nbasis: usize) -> (Ve
     }
 }
 
-/// Invert the penalized system matrix via Cholesky or SVD pseudoinverse.
+/// Invert the penalized system matrix via Cholesky or SVD pseudoinverse; `None` if
+/// it is not finite (checked before the Cholesky step, which accepts `+Inf`).
 fn invert_penalized_system(system: &DMatrix<f64>, k: usize) -> Option<DMatrix<f64>> {
+    crate::linalg::check_finite(system.as_slice(), k, "penalized system").ok()?;
     if let Some(chol) = system.clone().cholesky() {
         return Some(chol.inverse());
     }
     // SVD fallback
-    let svd = nalgebra::SVD::new(system.clone(), true, true);
+    let svd = svd_checked(system.clone(), true, true, "penalized system SVD").ok()?;
     let u = svd.u.as_ref()?;
     let v_t = svd.v_t.as_ref()?;
     let max_sv: f64 = svd.singular_values.iter().copied().fold(0.0_f64, f64::max);
@@ -1334,11 +1346,12 @@ fn evaluate_nbasis_cv(
     // predicting them from a fit on the remaining points gives a genuine
     // predictive score that penalizes overfitting and shows an interior minimum.
     let n_folds = n_folds.max(2).min(m);
+    let finite_grid = check_finite_input(argvals, "argvals").is_ok();
     let point_folds = crate::cv::create_folds(m, n_folds, 42);
     let mut scores = Vec::with_capacity(nbasis_range.len());
 
     for &nb in nbasis_range {
-        if nb < 2 {
+        if nb < 2 || !finite_grid {
             scores.push(f64::INFINITY);
             continue;
         }

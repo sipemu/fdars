@@ -281,7 +281,7 @@ pub(super) fn procrustes(
             }
         }
     }
-    let svd = nalgebra::SVD::new(a, true, true);
+    let svd = crate::linalg::svd_checked(a, true, true, "Procrustes SVD")?;
     let (u, vt) = match (svd.u, svd.v_t) {
         (Some(u), Some(vt)) => (u, vt),
         _ => {

@@ -205,7 +205,7 @@ fn run_distance_tests(
     k: usize,
     blocks: Option<&[Vec<usize>]>,
     config: &PhaseAmplitudeTestConfig,
-) -> DistanceTests {
+) -> Result<DistanceTests, FdarError> {
     let (n_perm, seed) = (config.n_perm, config.seed);
     let permanova = SquaredDistances::new(d).test_blocked(ids, k, blocks, n_perm, seed);
     let energy = config
@@ -213,12 +213,13 @@ fn run_distance_tests(
         .then(|| UpperDistances::new(d).test_blocked(ids, k, blocks, n_perm, seed));
     let dispersion = config
         .dispersion
-        .then(|| permdisp_blocked(d, ids, k, blocks, n_perm, seed, config.dispersion_type));
-    DistanceTests {
+        .then(|| permdisp_blocked(d, ids, k, blocks, n_perm, seed, config.dispersion_type))
+        .transpose()?;
+    Ok(DistanceTests {
         permanova,
         energy,
         dispersion,
-    }
+    })
 }
 
 /// Validate data / argvals / config shape.
@@ -445,11 +446,12 @@ pub fn elastic_phase_amplitude_test(
     let phase_distances = phase_distances(&alignment.gammas, argvals);
 
     let run = |d: &FdMatrix| run_distance_tests(d, &ids, k, blocks.as_deref(), config);
-    let amplitude = run(&amplitude_distances);
-    let phase = run(&phase_distances);
+    let amplitude = run(&amplitude_distances)?;
+    let phase = run(&phase_distances)?;
     let joint = config
         .joint
-        .then(|| run(&joint_distances(&amplitude_distances, &phase_distances)));
+        .then(|| run(&joint_distances(&amplitude_distances, &phase_distances)))
+        .transpose()?;
     let (joint, joint_energy, joint_dispersion) = match joint {
         Some(t) => (Some(t.permanova), t.energy, t.dispersion),
         None => (None, None, None),

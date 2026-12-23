@@ -14,6 +14,7 @@
 //!   Software*, 51(4), 1--28.
 
 use crate::error::FdarError;
+use crate::linalg::{check_finite_input, check_finite_regression};
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 
@@ -520,6 +521,12 @@ pub fn fregre_lm_multi_cv(
             expected: format!("at least {n_folds} rows"),
             actual: format!("{n}"),
         });
+    }
+
+    // Failed folds are skipped, so non-finite input must be caught here.
+    for (data, argvals) in predictors {
+        check_finite_regression(data, y, scalar_covariates)?;
+        check_finite_input(argvals, "argvals")?;
     }
 
     let folds = crate::cv::create_folds(n, n_folds, seed);

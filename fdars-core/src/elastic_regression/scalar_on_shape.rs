@@ -16,6 +16,7 @@
 use crate::alignment::{compose_warps, dp_alignment_core, sqrt_mean_inverse, srsf_transform};
 use crate::basis::fourier_basis;
 use crate::helpers::simpsons_weights;
+use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use crate::smooth_basis::fourier_penalty_matrix;
 use crate::FdarError;
@@ -91,6 +92,8 @@ fn subtract_fitted(y: &[f64], fitted: &[f64]) -> Vec<f64> {
 ///
 /// Returns [`FdarError::InvalidDimension`] if dimensions are inconsistent
 /// (`n < 2`, `m < 2`, length mismatches, or `nbasis < 3`).
+/// Returns [`FdarError::InvalidParameter`] if `data`, `y` or `argvals` have NaN or
+/// infinite values.
 /// Returns [`FdarError::ComputationFailed`] if the penalized regression
 /// system is singular.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -104,6 +107,9 @@ pub fn scalar_on_shape(
 
     // ── Validate inputs ─────────────────────────────────────────────────
     validate_inputs(n, m, y, argvals, config)?;
+    check_finite_input(data.as_slice(), "data")?;
+    check_finite_input(y, "y")?;
+    check_finite_input(argvals, "argvals")?;
 
     let weights = simpsons_weights(argvals);
     let q_all = srsf_transform(data, argvals);
@@ -176,18 +182,18 @@ pub fn scalar_on_shape(
                 h_coefs = vec![1.0];
                 // g: regress (y - shape_scores) on f0 powers (no intercept).
                 let g_response: Vec<f64> = subtract_fitted(y, &shape_scores);
-                g_coefs = fit_polynomial_no_intercept(&f0, &g_response, config.g_degree);
+                g_coefs = fit_polynomial_no_intercept(&f0, &g_response, config.g_degree)?;
             }
             IndexMethod::Polynomial(deg) => {
                 // h: regress (y - g(f0)) on polynomial of shape_scores.
                 let g_vals_current = eval_polynomial_no_intercept(&f0, &g_coefs);
                 let h_response: Vec<f64> = subtract_fitted(y, &g_vals_current);
-                h_coefs = fit_polynomial_with_intercept(&shape_scores, &h_response, *deg);
+                h_coefs = fit_polynomial_with_intercept(&shape_scores, &h_response, *deg)?;
 
                 // g: regress (y - h(shape_scores)) on f0 powers (no intercept).
                 let h_vals = eval_polynomial_with_intercept(&shape_scores, &h_coefs);
                 let g_response: Vec<f64> = subtract_fitted(y, &h_vals);
-                g_coefs = fit_polynomial_no_intercept(&f0, &g_response, config.g_degree);
+                g_coefs = fit_polynomial_no_intercept(&f0, &g_response, config.g_degree)?;
             }
             IndexMethod::NadarayaWatson(bw) => {
                 // h: nonparametric estimate via Nadaraya-Watson.
@@ -206,7 +212,7 @@ pub fn scalar_on_shape(
 
                 // g: regress (y - h_vals) on f0 powers (no intercept).
                 let g_response: Vec<f64> = subtract_fitted(y, &h_coefs);
-                g_coefs = fit_polynomial_no_intercept(&f0, &g_response, config.g_degree);
+                g_coefs = fit_polynomial_no_intercept(&f0, &g_response, config.g_degree)?;
             }
         }
 
@@ -504,13 +510,28 @@ fn compute_shape_scores(
     scores
 }
 
+/// Solve `system · c = rhs` by Cholesky, or by SVD if `system` is not positive
+/// definite. An error if `system` is not finite (checked before the Cholesky step,
+/// which accepts `+Inf`); zeros if the SVD solve fails.
+fn solve_ridge_system(system: DMatrix<f64>, rhs: &DVector<f64>) -> Result<Vec<f64>, FdarError> {
+    let d = system.nrows();
+    check_finite(system.as_slice(), d, "scalar_on_shape polynomial fit")?;
+    let coefs = if let Some(chol) = system.clone().cholesky() {
+        chol.solve(rhs)
+    } else {
+        let svd = svd_checked(system, true, true, "scalar_on_shape polynomial fit")?;
+        svd.solve(rhs, 1e-10).unwrap_or_else(|_| DVector::zeros(d))
+    };
+    Ok(coefs.iter().copied().collect())
+}
+
 /// Fit a polynomial WITHOUT intercept: g(x) = a1*x + a2*x^2 + ... + a_d*x^d.
 ///
 /// This ensures g(0) = 0 by construction (no constant term).
-fn fit_polynomial_no_intercept(x: &[f64], y: &[f64], degree: usize) -> Vec<f64> {
+fn fit_polynomial_no_intercept(x: &[f64], y: &[f64], degree: usize) -> Result<Vec<f64>, FdarError> {
     let n = x.len();
     if degree == 0 || n == 0 {
-        return vec![0.0; degree.max(1)];
+        return Ok(vec![0.0; degree.max(1)]);
     }
     let d = degree;
 
@@ -525,17 +546,7 @@ fn fit_polynomial_no_intercept(x: &[f64], y: &[f64], degree: usize) -> Vec<f64> 
     let ridge = DMatrix::from_diagonal_element(d, d, 1e-10);
     let system = vtv + ridge;
 
-    let coefs = if let Some(chol) = system.clone().cholesky() {
-        chol.solve(&vty)
-    } else {
-        let svd = nalgebra::SVD::new(system, true, true);
-        match svd.solve(&vty, 1e-10) {
-            Ok(c) => c,
-            Err(_) => DVector::zeros(d),
-        }
-    };
-
-    coefs.iter().copied().collect()
+    solve_ridge_system(system, &vty)
 }
 
 /// Evaluate polynomial without intercept: g(x) = a1*x + a2*x^2 + ... .
@@ -552,11 +563,15 @@ fn eval_polynomial_no_intercept(x: &[f64], coefs: &[f64]) -> Vec<f64> {
 }
 
 /// Fit a polynomial WITH intercept: h(z) = a0 + a1*z + a2*z^2 + ... + a_d*z^d.
-fn fit_polynomial_with_intercept(x: &[f64], y: &[f64], degree: usize) -> Vec<f64> {
+fn fit_polynomial_with_intercept(
+    x: &[f64],
+    y: &[f64],
+    degree: usize,
+) -> Result<Vec<f64>, FdarError> {
     let n = x.len();
     let d = degree + 1; // include intercept
     if n == 0 {
-        return vec![0.0; d];
+        return Ok(vec![0.0; d]);
     }
 
     // Vandermonde: columns [1, x, x^2, ..., x^degree].
@@ -569,17 +584,7 @@ fn fit_polynomial_with_intercept(x: &[f64], y: &[f64], degree: usize) -> Vec<f64
     let ridge = DMatrix::from_diagonal_element(d, d, 1e-10);
     let system = vtv + ridge;
 
-    let coefs = if let Some(chol) = system.clone().cholesky() {
-        chol.solve(&vty)
-    } else {
-        let svd = nalgebra::SVD::new(system, true, true);
-        match svd.solve(&vty, 1e-10) {
-            Ok(c) => c,
-            Err(_) => DVector::zeros(d),
-        }
-    };
-
-    coefs.iter().copied().collect()
+    solve_ridge_system(system, &vty)
 }
 
 /// Evaluate polynomial with intercept: h(z) = a0 + a1*z + a2*z^2 + ... .

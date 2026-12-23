@@ -80,7 +80,7 @@ fn solve_pointwise_pda(
     n: usize,
     order: usize,
     coefficients: &mut [Vec<f64>],
-) {
+) -> Result<(), FdarError> {
     let mut x_j = DMatrix::<f64>::zeros(n, order);
     for i in 0..n {
         for k in 0..order {
@@ -89,7 +89,7 @@ fn solve_pointwise_pda(
     }
     let y_j: Vec<f64> = (0..n).map(|i| -derivs[order][(i, j)]).collect();
     let y_vec = nalgebra::DVector::from_vec(y_j);
-    let svd = nalgebra::SVD::new(x_j, true, true);
+    let svd = crate::linalg::svd_checked(x_j, true, true, "pointwise PDA SVD")?;
     let max_sv = svd.singular_values.iter().copied().fold(0.0_f64, f64::max);
     let threshold = 1e-10 * max_sv;
     if let (Some(u), Some(v_t)) = (svd.u.as_ref(), svd.v_t.as_ref()) {
@@ -111,6 +111,7 @@ fn solve_pointwise_pda(
             coefficients[k][j] = beta_j[k];
         }
     }
+    Ok(())
 }
 
 // ─── Lfd ────────────────────────────────────────────────────────────────────
@@ -380,7 +381,7 @@ pub fn principal_differential_analysis(
 
     // At each grid point t_j, solve the pointwise least-squares system.
     for j in 0..n_pts {
-        solve_pointwise_pda(&derivs, j, n, order, &mut coefficients);
+        solve_pointwise_pda(&derivs, j, n, order, &mut coefficients)?;
     }
 
     Ok(PdaResult {

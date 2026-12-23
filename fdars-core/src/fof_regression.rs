@@ -16,6 +16,7 @@
 //!   30(2), 539--568.
 
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::linalg::{cholesky_factor, cholesky_forward_back, compute_xtx};
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
@@ -579,6 +580,11 @@ pub fn fof_cv(
 ) -> Result<FofCvResult, FdarError> {
     let n = x_data.nrows();
     let (ncomp_x_max, ncomp_y_max) = fof_cv_validate(x_data, n_folds, ncomp_x_max, ncomp_y_max)?;
+    // Failed folds are skipped, so non-finite input must be caught here.
+    check_finite_input(x_data.as_slice(), "x_data")?;
+    check_finite_input(y_data.as_slice(), "y_data")?;
+    check_finite_input(x_argvals, "x_argvals")?;
+    check_finite_input(y_argvals, "y_argvals")?;
     let m_y = y_data.ncols();
 
     let folds = crate::cv::create_folds(n, n_folds, seed);

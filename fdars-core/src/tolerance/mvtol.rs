@@ -159,7 +159,8 @@ pub(crate) fn quantile_type7(x: &mut [f64], prob: f64) -> f64 {
 
 /// Eigenvalues (descending) of a Wishart(`df`, `I_p`) draw built like
 /// `tolerance::rwishart`: `X` upper triangular with `X_jj = √χ²_{df−j}` and
-/// standard normal entries above the diagonal; `W = XᵀX`.
+/// standard normal entries above the diagonal; `W = XᵀX`. No user data enters `W`,
+/// so it is always finite.
 fn wishart_eigenvalues(rng: &mut StdRng, df: usize, p: usize) -> Vec<f64> {
     let mut x = nalgebra::DMatrix::<f64>::zeros(p, p);
     for j in 0..p {

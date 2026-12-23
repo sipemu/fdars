@@ -35,6 +35,7 @@ use crate::helpers::{linear_interp, simpsons_weights};
 use crate::irreg_fdata::{cov_irreg, mean_irreg, IrregFdata, KernelType};
 use crate::iter_maybe_parallel;
 use crate::linalg::cholesky_solve;
+use crate::linalg::symmetric_eigen_checked;
 use crate::matrix::FdMatrix;
 use nalgebra::DMatrix;
 #[cfg(feature = "parallel")]
@@ -166,7 +167,7 @@ fn eigendecompose_cov(
     cov: &FdMatrix,
     work_grid: &[f64],
     ncomp_requested: usize,
-) -> (Vec<f64>, FdMatrix) {
+) -> Result<(Vec<f64>, FdMatrix), FdarError> {
     let m = work_grid.len();
     let w = simpsons_weights(work_grid);
     let sqrt_w: Vec<f64> = w.iter().map(|&wi| wi.sqrt()).collect();
@@ -184,7 +185,7 @@ fn eigendecompose_cov(
     let c_dmat = DMatrix::from_column_slice(m, m, &c_scaled);
 
     // Symmetric eigendecomposition — eigenvalues in ASCENDING order
-    let eigen = c_dmat.symmetric_eigen();
+    let eigen = symmetric_eigen_checked(c_dmat, "pace_fpca eigendecomposition")?;
 
     // Collect (eigenvalue, column_index) pairs and sort DESCENDING
     let n_eval = eigen.eigenvalues.len();
@@ -227,7 +228,7 @@ fn eigendecompose_cov(
         }
     }
 
-    (eigenvalues, eigenfunctions)
+    Ok((eigenvalues, eigenfunctions))
 }
 
 // ---------------------------------------------------------------------------
@@ -485,7 +486,7 @@ fn pace_fpca_smooth_moments(
 
     // Step 3: Symmetric eigendecomposition of W^{1/2} C W^{1/2}
     //         (Simpson-weighted) → top positive eigenpairs, sign-fixed
-    let (eigenvalues, eigenfunctions) = eigendecompose_cov(&cov, &config.work_grid, config.ncomp);
+    let (eigenvalues, eigenfunctions) = eigendecompose_cov(&cov, &config.work_grid, config.ncomp)?;
 
     if eigenvalues.is_empty() {
         return Err(FdarError::ComputationFailed {

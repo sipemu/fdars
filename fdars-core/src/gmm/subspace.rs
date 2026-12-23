@@ -24,9 +24,10 @@ use super::covariance::data_scaled_reg;
 use super::em::{compute_bic, compute_icl, hard_assignments, resp_to_membership};
 use super::init::kmeans_init_assignments;
 use crate::error::FdarError;
+use crate::linalg::svd_checked;
 use crate::matrix::FdMatrix;
 use crate::regression::fdata_to_pc;
-use nalgebra::{DMatrix, SVD};
+use nalgebra::DMatrix;
 use rand::prelude::*;
 
 // ---------------------------------------------------------------------------
@@ -239,7 +240,7 @@ fn e_step_subspace(
 ///
 /// Returns `(u_k_flat, a_k)` where `u_k_flat` is m × d_k_eff column-major
 /// and `a_k` is the per-direction variance (singular_value^2 / n_k).
-/// Returns `None` if SVD fails.
+/// Returns `None` if the rows are not finite or the SVD fails.
 fn per_group_svd(
     centered_rows: &[Vec<f64>],
     d_k_req: usize,
@@ -263,7 +264,7 @@ fn per_group_svd(
         }
     }
 
-    let svd = SVD::new(mat, true, true);
+    let svd = svd_checked(mat, true, true, "funHDDC group SVD").ok()?;
     let v_t = svd.v_t?;
     let singular_values = &svd.singular_values;
 
@@ -789,6 +790,20 @@ pub fn fun_hddc_cluster(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// GH #115: overflowing M-step rows must not reach the SVD.
+    #[test]
+    fn per_group_svd_rejects_nonfinite_rows() {
+        for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let rows = vec![
+                vec![1.0, 0.5, 0.2],
+                vec![0.1, bad, 0.3],
+                vec![0.4, 0.2, 2.0],
+            ];
+            assert!(per_group_svd(&rows, 1, 3, 1e-6).is_none());
+        }
+    }
+
     use crate::test_helpers::{adjusted_rand_index, uniform_grid};
 
     /// Generate two vertically separated groups of sinusoidal curves.

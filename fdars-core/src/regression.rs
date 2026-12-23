@@ -29,6 +29,9 @@
 use crate::autodiff::Scalar;
 use crate::error::FdarError;
 use crate::helpers::simpsons_weights;
+use crate::linalg::check_finite;
+#[cfg(feature = "linalg")]
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "linalg")]
 use anofox_regression::solvers::RidgeRegressor;
@@ -390,8 +393,9 @@ fn unscale_rotation_by_sqrt_weights(
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or zero
 /// columns, or if `argvals.len() != m`.
 /// Returns [`FdarError::InvalidParameter`] if `ncomp` is zero.
-/// Returns [`FdarError::ComputationFailed`] if the SVD decomposition fails to
-/// produce U or V_t matrices.
+/// Returns [`FdarError::ComputationFailed`] if `data` or `argvals` contain NaN or
+/// infinite values (or the centered, weighted data are not finite, e.g. for a
+/// decreasing grid), or if the SVD fails to produce U or V_t matrices.
 ///
 /// # Examples
 ///
@@ -454,6 +458,9 @@ pub fn fdata_to_pc(
 
     // Scale centered data by sqrt(weights) for weighted SVD
     let weighted = scale_by_sqrt_weights(&centered, &sqrt_weights, n, m);
+
+    // Neither backend may see a NaN: nalgebra never returns, faer's result is undefined.
+    check_finite(weighted.as_slice(), n, "fdata_to_pc SVD")?;
 
     // Feature-gated SVD: faer thin_svd (zero-copy MatRef) under `linalg`,
     // retained nalgebra path under `cfg(not(feature = "linalg"))`.
@@ -848,6 +855,9 @@ pub struct RidgeResult {
 /// * `y` - Response vector
 /// * `lambda` - Regularization parameter
 /// * `with_intercept` - Whether to include intercept
+///
+/// Mismatched sizes, NaN or infinite `x`, `y` or `lambda`, and a failed fit are
+/// reported in [`RidgeResult::error`] with empty coefficients.
 #[cfg(feature = "linalg")]
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn ridge_regression_fit(
@@ -866,6 +876,22 @@ pub fn ridge_regression_fit(
             r_squared: 0.0,
             lambda,
             error: Some("Invalid input dimensions".to_string()),
+        };
+    }
+
+    // The solver panics or returns NaN coefficients on non-finite input.
+    let finite = check_finite_input(x.as_slice(), "x")
+        .and_then(|()| check_finite_input(y, "y"))
+        .and_then(|()| check_finite_input(&[lambda], "lambda"));
+    if let Err(e) = finite {
+        return RidgeResult {
+            coefficients: Vec::new(),
+            intercept: 0.0,
+            fitted_values: Vec::new(),
+            residuals: Vec::new(),
+            r_squared: 0.0,
+            lambda,
+            error: Some(e.to_string()),
         };
     }
 

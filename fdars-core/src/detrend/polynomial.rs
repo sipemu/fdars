@@ -1,4 +1,5 @@
 use crate::iter_maybe_parallel;
+use crate::linalg::svd_checked;
 use crate::matrix::FdMatrix;
 use nalgebra::{DMatrix, DVector, Dyn, SVD};
 #[cfg(feature = "parallel")]
@@ -44,7 +45,11 @@ pub(super) fn fit_polynomial_single_curve(
     (trend, detrended, coefs, rss)
 }
 
-/// Remove polynomial trend from functional data using QR decomposition.
+/// Remove polynomial trend from functional data by least squares (SVD).
+///
+/// Invalid dimensions, `degree == 0` and, for `degree >= 2`, NaN or infinite
+/// `argvals` give a zero trend, no coefficients and `detrended` equal to `data`.
+/// Non-finite values in a curve affect only that curve.
 #[must_use = "returns the detrending result which should not be discarded"]
 pub fn detrend_polynomial(data: &FdMatrix, argvals: &[f64], degree: usize) -> TrendResult {
     let (n, m) = data.shape();
@@ -72,7 +77,15 @@ pub fn detrend_polynomial(data: &FdMatrix, argvals: &[f64], degree: usize) -> Tr
     };
     let t_norm: Vec<f64> = argvals.iter().map(|&t| (t - t_min) / t_range).collect();
     let design = build_vandermonde_matrix(&t_norm, m, n_coef);
-    let svd = design.clone().svd(true, true);
+    let Ok(svd) = svd_checked(design.clone(), true, true, "polynomial design SVD") else {
+        return TrendResult::empty(
+            data,
+            n,
+            m,
+            Cow::Owned(format!("polynomial({degree})")),
+            degree + 1,
+        );
+    };
     let results: Vec<(Vec<f64>, Vec<f64>, Vec<f64>, f64)> = iter_maybe_parallel!(0..n)
         .map(|i| {
             let curve: Vec<f64> = (0..m).map(|j| data[(i, j)]).collect();
