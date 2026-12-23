@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-23T10:54:39.193Z"
+last_updated: "2026-12-23T11:56:01.915Z"
 last_activity: 2026-12-23
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: b1762ef312cc4070afbf8aae144e0dd3dacafc19
+state_head: 5aaea9d034969da6051960fa6ee71ee17be93ace
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-23 - Completed quick task 261223-f9v: GH #115 non-finite input gives an error instead of hanging SVD / eigendecomposition call sites
+Last activity: 2026-12-23 - Completed quick task 261223-gn2: GH #116 pass argvals to FPC-based fits instead of a hidden unit grid
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -247,6 +247,7 @@ Decisions relevant to current work (v0.47.0):
 | 261221-win | Lp family: p=inf sup norm + reject invalid p (#113) | 2026-12-21 | 4918deb7 | [261221-win-lp-family-p-inf-sup-norm-reject-invalid-](./quick/261221-win-lp-family-p-inf-sup-norm-reject-invalid-/) |
 | 261221-wo6 | Naming/doc clarifications + ms_outlyingness + align-pair panic fix (#114) | 2026-12-21 | 7c4eec8f | [261221-wo6-naming-doc-clarifications-ms-outlyingnes](./quick/261221-wo6-naming-doc-clarifications-ms-outlyingnes/) |
 | 261223-f9v | GH #115: guard SVD / eigendecomposition call sites against non-finite values | 2026-12-23 | b1762ef3 | [261223-f9v-guard-svd-eigen-call-sites-against-non-f](./quick/261223-f9v-guard-svd-eigen-call-sites-against-non-f/) |
+| 261223-gn2 | GH #116 pass argvals to FPC-based fits instead of a hidden unit grid | 2026-12-23 | 5aaea9d0 | [261223-gn2-pass-argvals-to-fpc-based-fits-instead-o](./quick/261223-gn2-pass-argvals-to-fpc-based-fits-instead-o/) |
 
 ## Deferred Items
 
