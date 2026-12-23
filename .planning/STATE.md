@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-23T13:08:01.829Z"
+last_updated: "2026-12-23T14:04:24.406Z"
 last_activity: 2026-12-23
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 8f5563054cde1404ba0b0ef115b4e90f86de4922
+state_head: 32955eeaa36e4bb4d4f2ba0921f260f1bdb99909
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-23 - Completed quick task 261223-iaf: GH #120 correct SVD and symmetric eigendecomposition for rank-deficient matrices
+Last activity: 2026-12-23 - Completed quick task 261223-jqr: GH #117 grid and covariate checks for new data in predict and project functions
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -249,6 +249,7 @@ Decisions relevant to current work (v0.47.0):
 | 261223-f9v | GH #115: guard SVD / eigendecomposition call sites against non-finite values | 2026-12-23 | b1762ef3 | [261223-f9v-guard-svd-eigen-call-sites-against-non-f](./quick/261223-f9v-guard-svd-eigen-call-sites-against-non-f/) |
 | 261223-gn2 | GH #116 pass argvals to FPC-based fits instead of a hidden unit grid | 2026-12-23 | 5aaea9d0 | [261223-gn2-pass-argvals-to-fpc-based-fits-instead-o](./quick/261223-gn2-pass-argvals-to-fpc-based-fits-instead-o/) |
 | 261223-iaf | GH #120 correct SVD and symmetric eigendecomposition for rank-deficient matrices | 2026-12-23 | 8f556305 | [261223-iaf-correct-svd-and-symmetric-eigendecomposi](./quick/261223-iaf-correct-svd-and-symmetric-eigendecomposi/) |
+| 261223-jqr | GH #117 grid and covariate checks for new data in predict/project functions, try_* versions | 2026-12-23 | 32955eea | [261223-jqr-grid-and-covariate-checks-in-predict-and](./quick/261223-jqr-grid-and-covariate-checks-in-predict-and/) |
 
 ## Deferred Items
 
