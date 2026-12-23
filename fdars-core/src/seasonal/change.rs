@@ -628,7 +628,7 @@ pub fn analyze_peak_timing(
 /// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
 ///   strictly increasing and evenly spaced, or `period` is not finite and
 ///   positive.
-/// - The error of [`fourier_fit`](crate::basis::fourier_fit) if `smooth_nbasis` cannot be fitted.
+/// - The error of [`fourier_fit`](fn@crate::basis::fourier_fit) if `smooth_nbasis` cannot be fitted.
 ///
 /// Valid data without a peak give `Ok` with NaN statistics.
 pub fn try_analyze_peak_timing(

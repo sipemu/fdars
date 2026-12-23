@@ -135,7 +135,7 @@ pub fn detect_peaks(
 /// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
 ///   strictly increasing and, with `min_distance`, evenly spaced, or a distance or prominence is
 ///   negative or NaN.
-/// - The error of [`fourier_fit`](crate::basis::fourier_fit) if `smooth_nbasis` cannot be fitted.
+/// - The error of [`fourier_fit`](fn@crate::basis::fourier_fit) if `smooth_nbasis` cannot be fitted.
 pub fn try_detect_peaks(
     data: &FdMatrix,
     argvals: &[f64],
