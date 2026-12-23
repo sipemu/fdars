@@ -1,6 +1,6 @@
 //! Peak persistence diagram for choosing the alignment regularisation parameter.
 
-use super::karcher::karcher_mean;
+use super::karcher::try_karcher_mean;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 
@@ -88,6 +88,8 @@ fn build_persistence_pairs(peak_counts: &[usize]) -> Vec<(usize, usize)> {
 /// `argvals` length mismatches.
 /// Returns `FdarError::InvalidParameter` if `lambdas` is empty, any lambda
 /// is negative, or `max_iter` is 0.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn peak_persistence(
     data: &FdMatrix,
@@ -137,7 +139,7 @@ pub fn peak_persistence(
     let mut peak_counts = Vec::with_capacity(lambdas.len());
 
     for &lam in lambdas {
-        let result = karcher_mean(data, argvals, max_iter, tol, lam);
+        let result = try_karcher_mean(data, argvals, max_iter, tol, lam)?;
         let count = count_peaks(&result.mean, 0.001);
         peak_counts.push(count);
     }

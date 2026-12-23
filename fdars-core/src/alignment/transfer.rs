@@ -1,8 +1,10 @@
 //! Transfer alignment: align curves across populations using a shared reference.
 
-use super::karcher::karcher_mean;
-use super::pairwise::{elastic_align_pair, elastic_distance};
-use super::srsf::{compose_warps, reparameterize_curve};
+use super::karcher::try_karcher_mean;
+use super::pairwise::{elastic_distance, try_elastic_align_pair};
+#[cfg(test)]
+use super::srsf::reparameterize_curve;
+use super::srsf::{compose_warps_unchecked, reparameterize_curve_unchecked};
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
@@ -71,6 +73,8 @@ pub struct TransferAlignResult {
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if matrices have different `ncols`,
 /// `argvals` length does not match, or either matrix has 0 rows.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn transfer_alignment(
     source_data: &FdMatrix,
@@ -113,30 +117,30 @@ pub fn transfer_alignment(
     }
 
     // ── Compute source reference ──
-    let source_karcher = karcher_mean(
+    let source_karcher = try_karcher_mean(
         source_data,
         argvals,
         config.max_iter,
         config.tol,
         config.lambda,
-    );
+    )?;
 
     // ── Compute target reference ──
-    let target_karcher = karcher_mean(
+    let target_karcher = try_karcher_mean(
         target_data,
         argvals,
         config.max_iter,
         config.tol,
         config.lambda,
-    );
+    )?;
 
     // ── Bridging alignment: align target mean to source mean ──
-    let bridge_result = elastic_align_pair(
+    let bridge_result = try_elastic_align_pair(
         &source_karcher.mean,
         &target_karcher.mean,
         argvals,
         config.lambda,
-    );
+    )?;
 
     // ── Align target curves ──
     // For each target curve: compose bridging warp with within-population warp,
@@ -148,10 +152,11 @@ pub fn transfer_alignment(
 
             // f_i∘γ_i ≈ μ_T and μ_T∘γ_b ≈ μ_S, so f_i∘(γ_i∘γ_b) ≈ μ_S:
             // total warp is within_gamma(bridge_gamma(t)).
-            let gamma_total = compose_warps(&within_gamma, &bridge_result.gamma, argvals);
+            let gamma_total = compose_warps_unchecked(&within_gamma, &bridge_result.gamma, argvals);
 
             // Apply to original target curve
-            let aligned_i = reparameterize_curve(&target_data.row(i), argvals, &gamma_total);
+            let aligned_i =
+                reparameterize_curve_unchecked(&target_data.row(i), argvals, &gamma_total);
 
             // Compute distance to source mean
             let dist_i = elastic_distance(&source_karcher.mean, &aligned_i, argvals, config.lambda);

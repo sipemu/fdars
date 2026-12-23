@@ -10,10 +10,13 @@
 //! - [`try_landmark_register`] / [`try_detect_and_register`] — Fallible variants that
 //!   reject inconsistent input with an [`FdarError`] instead of returning identity warps
 
-use crate::alignment::reparameterize_curve;
+use crate::alignment::reparameterize_curve_unchecked;
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::new_data::nan_matrix;
 use crate::seasonal::{compute_prominence, find_peaks_1d};
+use crate::utility::check_length;
 
 /// Kind of landmark feature to detect.
 #[derive(Debug, Clone, Copy, PartialEq)]
@@ -70,17 +73,94 @@ pub struct LandmarkResult {
 ///
 /// # Returns
 /// Vector of detected landmarks, sorted by position.
+///
+/// For input that [`try_detect_landmarks`] rejects the vector is empty, as for a curve without
+/// landmarks. Use [`try_detect_landmarks`] to tell the two apart.
 pub fn detect_landmarks(
     curve: &[f64],
     argvals: &[f64],
     kind: LandmarkKind,
     min_prominence: f64,
 ) -> Vec<Landmark> {
+    try_detect_landmarks(curve, argvals, kind, min_prominence).unwrap_or_default()
+}
+
+/// Fallible counterpart of [`detect_landmarks`]: same landmarks on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `curve` has fewer than 3 values (4 for
+///   [`LandmarkKind::Inflection`]) or `argvals` another length.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not strictly
+///   increasing, `min_prominence` is NaN, or `kind` is [`LandmarkKind::Custom`] (custom landmarks
+///   are given by the user and cannot be detected).
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::landmark::{detect_landmarks, try_detect_landmarks, LandmarkKind};
+///
+/// let t = [0.0, 0.25, 0.5, 0.75, 1.0];
+/// let curve = [0.0, 1.0, 3.0, 1.0, 0.0];
+/// let peaks = try_detect_landmarks(&curve, &t, LandmarkKind::Peak, 0.1).unwrap();
+/// assert_eq!(peaks[0].position, 0.5);
+///
+/// // No peaks, because the input is wrong.
+/// assert!(detect_landmarks(&curve, &t[..4], LandmarkKind::Peak, 0.1).is_empty());
+/// assert!(try_detect_landmarks(&curve, &t[..4], LandmarkKind::Peak, 0.1).is_err());
+/// ```
+pub fn try_detect_landmarks(
+    curve: &[f64],
+    argvals: &[f64],
+    kind: LandmarkKind,
+    min_prominence: f64,
+) -> Result<Vec<Landmark>, FdarError> {
     let m = curve.len();
-    if m < 3 || argvals.len() != m {
+    let min_points = if kind == LandmarkKind::Inflection {
+        4
+    } else {
+        3
+    };
+    if m < min_points {
+        return Err(FdarError::InvalidDimension {
+            parameter: "curve",
+            expected: format!("at least {min_points} values"),
+            actual: m.to_string(),
+        });
+    }
+    check_length(argvals.len(), m, "argvals")?;
+    check_sorted_finite(argvals, "argvals", "argvals")?;
+    check_finite_input(curve, "curve")?;
+    check_prominence(min_prominence)?;
+    if kind == LandmarkKind::Custom {
+        return Err(FdarError::InvalidParameter {
+            parameter: "kind",
+            message: "custom landmarks cannot be detected".to_string(),
+        });
+    }
+    Ok(detect_unchecked(curve, argvals, kind, min_prominence))
+}
+
+/// Require a prominence that is not NaN.
+fn check_prominence(min_prominence: f64) -> Result<(), FdarError> {
+    if !min_prominence.is_nan() {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter: "min_prominence",
+        message: "must not be NaN".to_string(),
+    })
+}
+
+fn detect_unchecked(
+    curve: &[f64],
+    argvals: &[f64],
+    kind: LandmarkKind,
+    min_prominence: f64,
+) -> Vec<Landmark> {
+    if curve.len() < 3 {
         return Vec::new();
     }
-
     match kind {
         LandmarkKind::Peak => detect_peaks(curve, argvals, min_prominence),
         LandmarkKind::Valley => detect_valleys(curve, argvals, min_prominence),
@@ -353,8 +433,7 @@ fn compute_target_landmarks(landmarks: &[Vec<f64>], target: Option<&[f64]>, n: u
     mean_pos
 }
 
-/// Identity warps (n × m) returned for inconsistent input, so the result is
-/// still a valid set of warps (consistent with the unchanged `registered`).
+/// Identity warps (n × m) returned where lengths do not match (kept since GH #78).
 ///
 /// The domain is `[argvals[0], argvals[last]]` sampled uniformly at `m`
 /// points; this equals `argvals` for a consistent uniform grid. With fewer than
@@ -399,42 +478,70 @@ fn identity_warps(n: usize, m: usize, argvals: &[f64]) -> FdMatrix {
 ///
 /// # Returns
 /// [`LandmarkResult`] containing registered curves, warps, and landmark info.
-/// If the input is inconsistent (`n == 0`, `m == 0`, `argvals.len() != m` or
-/// `landmarks.len() != n`), the curves are returned unchanged with identity
-/// warps on the domain `[argvals[0], argvals[last]]`.
 ///
-/// This function cannot report inconsistent input. Prefer
-/// [`try_landmark_register`], which returns a contextual [`FdarError`] instead
-/// and gives the same result on valid input. `try_landmark_register` is the
-/// candidate to replace this function at 1.0.
+/// Invalid input gives a result of the usual shape:
+/// * `argvals.len() != m`: the registered curves are NaN, the warps identity
+///   warps on the domain `[argvals[0], argvals[last]]`.
+/// * `landmarks.len() != n`: the curves are returned unchanged with identity
+///   warps.
+/// * Other input that [`try_landmark_register`] rejects: registered curves and
+///   warps are NaN.
+///
+/// A NaN in a curve stays in this curve. Prefer [`try_landmark_register`],
+/// which returns a contextual [`FdarError`] instead and gives the same result
+/// on valid input. It is the candidate to replace this function at 1.0.
 pub fn landmark_register(
     data: &FdMatrix,
     argvals: &[f64],
     landmarks: &[Vec<f64>],
     target: Option<&[f64]>,
 ) -> LandmarkResult {
-    let (n, m) = data.shape();
-    if n == 0 || m == 0 || argvals.len() != m || landmarks.len() != n {
-        return LandmarkResult {
-            registered: data.clone(),
-            gammas: identity_warps(n, m, argvals),
-            landmarks: landmarks
-                .iter()
-                .map(|lm| {
-                    lm.iter()
-                        .map(|&p| Landmark {
-                            position: p,
-                            kind: LandmarkKind::Custom,
-                            value: 0.0,
-                            prominence: 0.0,
-                        })
-                        .collect()
-                })
-                .collect(),
+    try_landmark_register(data, argvals, landmarks, target).unwrap_or_else(|_| {
+        let (registered, gammas) = invalid_registration(data, argvals, landmarks.len());
+        LandmarkResult {
+            registered,
+            gammas,
+            landmarks: landmarks.iter().map(|lm| custom_landmarks(lm)).collect(),
             target_landmarks: target.unwrap_or(&[]).to_vec(),
-        };
-    }
+        }
+    })
+}
 
+/// Registered curves and warps for invalid input with landmarks of `n_landmarks` curves.
+fn invalid_registration(
+    data: &FdMatrix,
+    argvals: &[f64],
+    n_landmarks: usize,
+) -> (FdMatrix, FdMatrix) {
+    let (n, m) = data.shape();
+    if argvals.len() != m {
+        (nan_matrix(n, m), identity_warps(n, m, argvals))
+    } else if n_landmarks != n {
+        (data.clone(), identity_warps(n, m, argvals))
+    } else {
+        (nan_matrix(n, m), nan_matrix(n, m))
+    }
+}
+
+/// User-given landmark positions as [`Landmark`]s.
+fn custom_landmarks(positions: &[f64]) -> Vec<Landmark> {
+    let landmark = |&position: &f64| Landmark {
+        position,
+        kind: LandmarkKind::Custom,
+        value: 0.0,
+        prominence: 0.0,
+    };
+    positions.iter().map(landmark).collect()
+}
+
+/// [`landmark_register`] without input checks. The curves may have different numbers of landmarks.
+fn register_unchecked(
+    data: &FdMatrix,
+    argvals: &[f64],
+    landmarks: &[Vec<f64>],
+    target: Option<&[f64]>,
+) -> LandmarkResult {
+    let (n, m) = data.shape();
     let target_pos = compute_target_landmarks(landmarks, target, n);
 
     let k = target_pos.len();
@@ -448,24 +555,14 @@ pub fn landmark_register(
         let source: Vec<f64> = landmarks[i].iter().take(k).copied().collect();
         let gamma = monotone_landmark_warp(&source, &target_pos, argvals);
         let fi = data.row(i);
-        let f_aligned = reparameterize_curve(&fi, argvals, &gamma);
+        let f_aligned = reparameterize_curve_unchecked(&fi, argvals, &gamma);
 
         for j in 0..m {
             registered[(i, j)] = f_aligned[j];
             gammas[(i, j)] = gamma[j];
         }
 
-        landmark_info.push(
-            landmarks[i]
-                .iter()
-                .map(|&p| Landmark {
-                    position: p,
-                    kind: LandmarkKind::Custom,
-                    value: 0.0,
-                    prominence: 0.0,
-                })
-                .collect(),
-        );
+        landmark_info.push(custom_landmarks(&landmarks[i]));
     }
 
     LandmarkResult {
@@ -486,9 +583,10 @@ pub fn landmark_register(
 /// * `expected_count` — Expected number of landmarks per curve (uses first N)
 ///
 /// # Returns
-/// [`LandmarkResult`] with detected landmarks and registered curves. Inconsistent
-/// input (`n == 0`, `m == 0` or `argvals.len() != m`) returns the curves unchanged
-/// with identity warps.
+/// [`LandmarkResult`] with detected landmarks and registered curves. Input that
+/// [`try_detect_and_register`] rejects gives NaN curves and no landmarks; the warps
+/// are identity warps on the domain of `argvals` if `argvals.len() != m`, and NaN
+/// otherwise.
 ///
 /// Prefer [`try_detect_and_register`], which reports such input as an
 /// [`FdarError`] and gives the same result on valid input. It is the candidate
@@ -500,15 +598,28 @@ pub fn detect_and_register(
     min_prominence: f64,
     expected_count: usize,
 ) -> LandmarkResult {
-    let (n, m) = data.shape();
-    if n == 0 || m == 0 || argvals.len() != m {
-        return LandmarkResult {
-            registered: data.clone(),
-            gammas: identity_warps(n, m, argvals),
-            landmarks: Vec::new(),
-            target_landmarks: Vec::new(),
-        };
-    }
+    try_detect_and_register(data, argvals, kind, min_prominence, expected_count).unwrap_or_else(
+        |_| {
+            let (registered, gammas) = invalid_registration(data, argvals, data.nrows());
+            LandmarkResult {
+                registered,
+                gammas,
+                landmarks: Vec::new(),
+                target_landmarks: Vec::new(),
+            }
+        },
+    )
+}
+
+/// [`detect_and_register`] without input checks.
+fn detect_and_register_unchecked(
+    data: &FdMatrix,
+    argvals: &[f64],
+    kind: LandmarkKind,
+    min_prominence: f64,
+    expected_count: usize,
+) -> LandmarkResult {
+    let n = data.nrows();
 
     // Detect landmarks for each curve
     let mut all_landmarks = Vec::with_capacity(n);
@@ -516,7 +627,7 @@ pub fn detect_and_register(
 
     for i in 0..n {
         let curve = data.row(i);
-        let lms = detect_landmarks(&curve, argvals, kind, min_prominence);
+        let lms = detect_unchecked(&curve, argvals, kind, min_prominence);
         let positions: Vec<f64> = lms
             .iter()
             .take(expected_count)
@@ -527,7 +638,7 @@ pub fn detect_and_register(
     }
 
     // Register using detected positions
-    let result = landmark_register(data, argvals, &all_positions, None);
+    let result = register_unchecked(data, argvals, &all_positions, None);
 
     LandmarkResult {
         registered: result.registered,
@@ -653,7 +764,7 @@ fn validate_landmarks_target(
 ///
 /// Fallible counterpart of [`landmark_register`]: on valid input it returns
 /// exactly the same [`LandmarkResult`] (bit for bit); on inconsistent input it
-/// returns an error instead of the curves unchanged with identity warps. This
+/// returns an error instead of NaN curves or unchanged curves. This
 /// is the candidate to replace [`landmark_register`] at 1.0.
 ///
 /// # Arguments
@@ -706,14 +817,14 @@ pub fn try_landmark_register(
 ) -> Result<LandmarkResult, FdarError> {
     let (n, _m) = validate_data_argvals(data, argvals)?;
     validate_landmarks_target(n, argvals, landmarks, target)?;
-    Ok(landmark_register(data, argvals, landmarks, target))
+    Ok(register_unchecked(data, argvals, landmarks, target))
 }
 
 /// Detect landmarks and register curves in one step, rejecting inconsistent input.
 ///
 /// Fallible counterpart of [`detect_and_register`]: on valid input it returns
 /// exactly the same [`LandmarkResult`] (bit for bit); inconsistent input is an
-/// error instead of the curves unchanged with identity warps. This is the
+/// error instead of NaN curves. This is the
 /// candidate to replace [`detect_and_register`] at 1.0.
 ///
 /// Curves where fewer than `expected_count` landmarks are detected are handled
@@ -729,8 +840,8 @@ pub fn try_landmark_register(
 ///
 /// # Errors
 /// * [`FdarError::InvalidDimension`] — `data` is empty or `argvals.len() != m`.
-/// * [`FdarError::InvalidParameter`] — `argvals` contains a non-finite value
-///   or is not strictly increasing, or `min_prominence` is NaN.
+/// * [`FdarError::InvalidParameter`] — `data` or `argvals` contains a non-finite
+///   value, `argvals` is not strictly increasing, or `min_prominence` is NaN.
 ///
 /// # Examples
 /// ```
@@ -760,13 +871,9 @@ pub fn try_detect_and_register(
     expected_count: usize,
 ) -> Result<LandmarkResult, FdarError> {
     validate_data_argvals(data, argvals)?;
-    if min_prominence.is_nan() {
-        return Err(FdarError::InvalidParameter {
-            parameter: "min_prominence",
-            message: "must not be NaN".to_string(),
-        });
-    }
-    Ok(detect_and_register(
+    check_prominence(min_prominence)?;
+    check_finite_input(data.as_slice(), "data")?;
+    Ok(detect_and_register_unchecked(
         data,
         argvals,
         kind,

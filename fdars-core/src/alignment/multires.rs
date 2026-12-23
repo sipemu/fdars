@@ -4,11 +4,14 @@
 //! runs DP on a coarsened grid first, then refines the warp using gradient
 //! descent on the original resolution, giving faster alignment for long curves.
 
+use super::checks::check_alignment_grid;
 use super::pairwise::elastic_align_pair;
-use super::srsf::{reparameterize_curve, srsf_single};
+use super::srsf::{reparameterize_curve_unchecked, srsf_single};
 use super::{dp_alignment_core, AlignmentResult};
 use crate::error::FdarError;
 use crate::helpers::{l2_distance, linear_interp, simpsons_weights};
+use crate::linalg::check_finite_input;
+use crate::utility::check_not_negative;
 use crate::warping::normalize_warp;
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -63,6 +66,8 @@ impl Default for MultiresConfig {
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if lengths do not match or m < 2.
 /// Returns [`FdarError::InvalidParameter`] if `coarsen_factor < 2`.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_align_pair_multires(
     f1: &[f64],
@@ -93,6 +98,11 @@ pub fn elastic_align_pair_multires(
         });
     }
 
+    check_alignment_grid(argvals, m)?;
+    check_finite_input(f1, "f1")?;
+    check_finite_input(f2, "f2")?;
+    check_not_negative(config.lambda, "lambda")?;
+
     // For short curves, fall back to standard alignment
     if m < 2 * config.coarsen_factor {
         let result = elastic_align_pair(f1, f2, argvals, config.lambda);
@@ -121,7 +131,7 @@ pub fn elastic_align_pair_multires(
     refine_gamma(f2, argvals, &q1, config, &mut gamma);
 
     // ── Final alignment ──
-    let f_aligned = reparameterize_curve(f2, argvals, &gamma);
+    let f_aligned = reparameterize_curve_unchecked(f2, argvals, &gamma);
     let q_aligned = srsf_single(&f_aligned, argvals);
     let weights = simpsons_weights(argvals);
     let distance = l2_distance(&q1, &q_aligned, &weights);
@@ -150,7 +160,7 @@ fn refine_objective(
     lambda: f64,
     gamma: &[f64],
 ) -> f64 {
-    let f2_warp = reparameterize_curve(f2, argvals, gamma);
+    let f2_warp = reparameterize_curve_unchecked(f2, argvals, gamma);
     let q2_warp = srsf_single(&f2_warp, argvals);
     let d = l2_distance(q1, &q2_warp, weights);
     let mut obj = d * d;

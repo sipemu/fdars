@@ -30,7 +30,7 @@ pub use regression::{
 };
 pub use scalar_on_shape::{predict_scalar_on_shape, scalar_on_shape, ScalarOnShapeResult};
 
-use crate::alignment::reparameterize_curve;
+use crate::alignment::reparameterize_curve_unchecked;
 use crate::matrix::FdMatrix;
 
 // ─── Config Structs ─────────────────────────────────────────────────────────
@@ -173,7 +173,7 @@ pub(super) fn apply_warps_to_srsfs(
     for i in 0..n {
         let qi: Vec<f64> = (0..m).map(|j| q_all[(i, j)]).collect();
         let gam: Vec<f64> = (0..m).map(|j| gammas[(i, j)]).collect();
-        let q_warped = reparameterize_curve(&qi, argvals, &gam);
+        let q_warped = reparameterize_curve_unchecked(&qi, argvals, &gam);
         let gam_deriv = crate::helpers::gradient_uniform(&gam, h);
         for j in 0..m {
             q_aligned[(i, j)] = q_warped[j] * gam_deriv[j].max(0.0).sqrt();

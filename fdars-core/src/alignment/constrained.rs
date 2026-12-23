@@ -1,9 +1,10 @@
 //! Landmark-constrained elastic alignment.
 
+use super::checks::nan_pair;
 use super::optim::{check_grid, refined_euclid, WarpOptimConfig, WarpOptimMethod};
-use super::pairwise::{align_pair_cfg, elastic_align_pair};
+use super::pairwise::align_pair_cfg;
 use super::rbfgs::{rbfgs_warp_multi, RbfgsParams};
-use super::srsf::{reparameterize_curve, srsf_transform};
+use super::srsf::{reparameterize_curve_unchecked, srsf_transform};
 use super::{
     coprime_nbhd, dp_edge_rslope_span, dp_edge_weight_core, dp_edge_weight_linear_core,
     dp_grid_solve_moves, dp_l2psi_penalty, dp_lambda_penalty,
@@ -316,7 +317,9 @@ impl SegmentRbfgs<'_> {
 /// silently dropped. Curves whose length differs from `argvals.len()` (and,
 /// with landmarks, a grid of fewer than 2 points) no longer panic (GH #114) but
 /// give a NaN-flagged result: identity `gamma` (`argvals`), all-NaN
-/// `f_aligned`, NaN `distance` and no `enforced_landmarks`. Prefer
+/// `f_aligned`, NaN `distance` and no `enforced_landmarks`. A NaN or infinite
+/// value, a grid that is not strictly increasing and a negative `lambda` make
+/// `gamma` NaN too. Prefer
 /// [`try_elastic_align_pair_constrained`], which returns a contextual
 /// [`FdarError`] instead and gives the same result on valid input.
 /// `try_elastic_align_pair_constrained` is the candidate to replace this
@@ -341,8 +344,12 @@ pub fn elastic_align_pair_constrained(
         };
     }
 
+    if m >= 2 && validate_pair_inputs(f1, f2, argvals, lambda).is_err() {
+        return nan_constrained(m);
+    }
+
     if landmark_pairs.is_empty() {
-        let r = elastic_align_pair(f1, f2, argvals, lambda);
+        let r = align_pair_cfg(f1, f2, argvals, &WarpOptimConfig::classic_dp(lambda));
         return ConstrainedAlignmentResult {
             gamma: r.gamma,
             f_aligned: r.f_aligned,
@@ -356,6 +363,17 @@ pub fn elastic_align_pair_constrained(
     let waypoints = build_constrained_waypoints(landmark_pairs, argvals, m);
     let gamma = segmented_dp_gamma(&q1n, &q2n, argvals, &waypoints, lambda);
     finish_constrained(f2, argvals, &q1, gamma, &waypoints)
+}
+
+/// All-NaN result on `m` points without landmarks.
+fn nan_constrained(m: usize) -> ConstrainedAlignmentResult {
+    let r = nan_pair(m);
+    ConstrainedAlignmentResult {
+        gamma: r.gamma,
+        f_aligned: r.f_aligned,
+        distance: r.distance,
+        enforced_landmarks: Vec::new(),
+    }
 }
 
 /// NaN-flagged pair result (identity warp, all-NaN curve, NaN distance).
@@ -376,7 +394,7 @@ fn finish_constrained(
     waypoints: &[(usize, usize)],
 ) -> ConstrainedAlignmentResult {
     let m = f2.len();
-    let f_aligned = reparameterize_curve(f2, argvals, &gamma);
+    let f_aligned = reparameterize_curve_unchecked(f2, argvals, &gamma);
     let f_aligned_mat =
         FdMatrix::from_slice(&f_aligned, 1, m).expect("dimension invariant: data.len() == n * m");
     let q_aligned_mat = srsf_transform(&f_aligned_mat, argvals);
@@ -452,6 +470,9 @@ fn constrained_srsfs(
 /// with landmarks (no band for segmented alignment) or RBFGS + `Geodesic`
 /// with `λ > 0`.
 ///
+/// A curve with a NaN or infinite value is not an error here: the warp, the aligned curve and the
+/// distance are NaN. [`try_elastic_align_pair_constrained_with_config`] returns an error.
+///
 /// # Examples
 ///
 /// ```
@@ -482,6 +503,9 @@ pub fn elastic_align_pair_constrained_with_config(
     check_grid(argvals, f1.len(), "f1")?;
     check_grid(argvals, f2.len(), "f2")?;
     cfg.validate()?;
+    if check_all_finite(f1, "f1").is_err() || check_all_finite(f2, "f2").is_err() {
+        return Ok(nan_constrained(argvals.len()));
+    }
     if landmark_pairs.is_empty() {
         let r = align_pair_cfg(f1, f2, argvals, cfg);
         return Ok(ConstrainedAlignmentResult {
@@ -773,7 +797,7 @@ fn check_snapped_pair(
 /// * `argvals` — Evaluation points (length m ≥ 2), finite and strictly increasing
 /// * `landmark_pairs` — `(target_t, source_t)` pairs, finite, in
 ///   `[argvals[0], argvals[m-1]]` and strictly increasing in both coordinates.
-///   Empty gives the unconstrained [`elastic_align_pair`].
+///   Empty gives the unconstrained [`elastic_align_pair`](super::elastic_align_pair).
 /// * `lambda` — Penalty weight, finite and `>= 0`
 ///
 /// # Errors

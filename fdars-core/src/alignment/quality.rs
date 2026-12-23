@@ -1,12 +1,17 @@
 //! Alignment quality metrics: warp complexity, smoothness, variance decomposition,
 //! and pairwise consistency.
 
-use super::pairwise::elastic_align_pair;
-use super::srsf::compose_warps;
+use super::checks::{check_alignment_grid, check_curve_set, check_karcher, check_matrix};
+use super::optim::WarpOptimConfig;
+use super::pairwise::align_pair_cfg;
+use super::srsf::compose_warps_unchecked;
 use super::KarcherMeanResult;
 use crate::error::FdarError;
 use crate::helpers::{gradient_uniform, l2_distance, simpsons_weights};
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::utility::check_not_negative;
+use crate::warping::{phase_distance_unchecked, try_phase_distance};
 
 /// Comprehensive alignment quality assessment.
 #[derive(Debug, Clone, PartialEq)]
@@ -61,13 +66,43 @@ impl AlignmentQuality {
 
 /// Compute warp complexity: geodesic distance from a warp to the identity.
 ///
-/// This is `arccos(⟨ψ, ψ_id⟩)` on the Hilbert sphere.
+/// This is `arccos(⟨ψ, ψ_id⟩)` on the Hilbert sphere. NaN for input that [`try_warp_complexity`]
+/// rejects.
 pub fn warp_complexity(gamma: &[f64], argvals: &[f64]) -> f64 {
     crate::warping::phase_distance(gamma, argvals)
 }
 
+/// Fallible counterpart of [`warp_complexity`]: same result on valid input.
+///
+/// # Errors
+///
+/// As [`try_phase_distance`].
+pub fn try_warp_complexity(gamma: &[f64], argvals: &[f64]) -> Result<f64, FdarError> {
+    try_phase_distance(gamma, argvals)
+}
+
 /// Compute warp smoothness (bending energy): ∫(γ'')² dt.
+///
+/// A warp on 2 points is linear and gives 0. NaN for input that [`try_warp_smoothness`] rejects.
 pub fn warp_smoothness(gamma: &[f64], argvals: &[f64]) -> f64 {
+    try_warp_smoothness(gamma, argvals).unwrap_or(f64::NAN)
+}
+
+/// Fallible counterpart of [`warp_smoothness`]: same result on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `gamma` has fewer than 2 values or `argvals` another
+///   length.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not strictly
+///   increasing.
+pub fn try_warp_smoothness(gamma: &[f64], argvals: &[f64]) -> Result<f64, FdarError> {
+    check_alignment_grid(argvals, gamma.len())?;
+    check_finite_input(gamma, "gamma")?;
+    Ok(warp_smoothness_unchecked(gamma, argvals))
+}
+
+pub(super) fn warp_smoothness_unchecked(gamma: &[f64], argvals: &[f64]) -> f64 {
     let m = gamma.len();
     if m < 3 {
         return 0.0;
@@ -116,8 +151,68 @@ pub fn warp_smoothness(gamma: &[f64], argvals: &[f64]) -> f64 {
 /// * `data` — Original functional data (n × m)
 /// * `karcher` — Pre-computed Karcher mean result
 /// * `argvals` — Evaluation points (length m)
+///
+/// Input that [`try_alignment_quality`] rejects makes every value NaN.
 #[allow(deprecated)] // populates the deprecated `phase_amplitude_ratio` field
 pub fn alignment_quality(
+    data: &FdMatrix,
+    karcher: &KarcherMeanResult,
+    argvals: &[f64],
+) -> AlignmentQuality {
+    let nan = f64::NAN;
+    try_alignment_quality(data, karcher, argvals).unwrap_or_else(|_| AlignmentQuality {
+        warp_complexity: vec![nan; data.nrows()],
+        mean_warp_complexity: nan,
+        warp_smoothness: vec![nan; data.nrows()],
+        mean_warp_smoothness: nan,
+        total_variance: nan,
+        amplitude_variance: nan,
+        phase_variance: nan,
+        phase_amplitude_ratio: nan,
+        pointwise_variance_ratio: vec![nan; data.ncols()],
+        mean_variance_reduction: nan,
+    })
+}
+
+/// Fallible counterpart of [`alignment_quality`]: same result on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are no curves, fewer than 2 evaluation points, or
+///   `argvals` or a field of `karcher` does not match `data`.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not strictly
+///   increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{alignment_quality, karcher_mean, try_alignment_quality};
+/// use fdars_core::simulation::{sim_fundata, EFunType, EValType};
+///
+/// let t: Vec<f64> = (0..30).map(|i| i as f64 / 29.0).collect();
+/// let data = sim_fundata(5, &t, 3, EFunType::Fourier, EValType::Exponential, Some(42));
+/// let mean = karcher_mean(&data, &t, 5, 1e-3, 0.0);
+/// let quality = try_alignment_quality(&data, &mean, &t).unwrap();
+/// assert_eq!(quality, alignment_quality(&data, &mean, &t));
+///
+/// // Not the curves of this mean.
+/// let other = sim_fundata(4, &t, 3, EFunType::Fourier, EValType::Exponential, Some(1));
+/// assert!(try_alignment_quality(&other, &mean, &t).is_err());
+/// assert!(alignment_quality(&other, &mean, &t).total_variance.is_nan());
+/// ```
+pub fn try_alignment_quality(
+    data: &FdMatrix,
+    karcher: &KarcherMeanResult,
+    argvals: &[f64],
+) -> Result<AlignmentQuality, FdarError> {
+    check_curve_set(data, argvals)?;
+    check_matrix(&karcher.aligned_data, data.shape(), "karcher.aligned_data")?;
+    check_karcher(karcher, argvals)?;
+    Ok(alignment_quality_unchecked(data, karcher, argvals))
+}
+
+#[allow(deprecated)] // populates the deprecated `phase_amplitude_ratio` field
+fn alignment_quality_unchecked(
     data: &FdMatrix,
     karcher: &KarcherMeanResult,
     argvals: &[f64],
@@ -129,13 +224,13 @@ pub fn alignment_quality(
     let wc: Vec<f64> = (0..n)
         .map(|i| {
             let gamma: Vec<f64> = (0..m).map(|j| karcher.gammas[(i, j)]).collect();
-            warp_complexity(&gamma, argvals)
+            phase_distance_unchecked(&gamma, argvals)
         })
         .collect();
     let ws: Vec<f64> = (0..n)
         .map(|i| {
             let gamma: Vec<f64> = (0..m).map(|j| karcher.gammas[(i, j)]).collect();
-            warp_smoothness(&gamma, argvals)
+            warp_smoothness_unchecked(&gamma, argvals)
         })
         .collect();
 
@@ -241,13 +336,14 @@ fn triplet_warp_deviation(
     k: usize,
     lambda: f64,
 ) -> f64 {
+    let cfg = WarpOptimConfig::classic_dp(lambda);
     let fi = data.row(i);
     let fj = data.row(j);
     let fk = data.row(k);
-    let rij = elastic_align_pair(&fi, &fj, argvals, lambda);
-    let rjk = elastic_align_pair(&fj, &fk, argvals, lambda);
-    let rik = elastic_align_pair(&fi, &fk, argvals, lambda);
-    let composed = compose_warps(&rij.gamma, &rjk.gamma, argvals);
+    let rij = align_pair_cfg(&fi, &fj, argvals, &cfg);
+    let rjk = align_pair_cfg(&fj, &fk, argvals, &cfg);
+    let rik = align_pair_cfg(&fi, &fk, argvals, &cfg);
+    let composed = compose_warps_unchecked(&rij.gamma, &rjk.gamma, argvals);
     l2_distance(&composed, &rik.gamma, weights)
 }
 
@@ -261,28 +357,54 @@ fn triplet_warp_deviation(
 /// * `argvals` — Evaluation points (length m)
 /// * `lambda` — Penalty weight
 /// * `max_triplets` — Maximum number of triplets to check (0 = all)
+///
+/// Fewer than 3 curves have no triplet and give 0; other input that [`try_pairwise_consistency`]
+/// rejects gives NaN.
 pub fn pairwise_consistency(
     data: &FdMatrix,
     argvals: &[f64],
     lambda: f64,
     max_triplets: usize,
 ) -> f64 {
-    let n = data.nrows();
-    if n < 3 {
+    if data.nrows() < 3 {
         return 0.0;
     }
+    try_pairwise_consistency(data, argvals, lambda, max_triplets).unwrap_or(f64::NAN)
+}
+
+/// Fallible counterpart of [`pairwise_consistency`]: same result for 3 or more valid curves.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are fewer than 3 curves or 2 evaluation points, or
+///   `argvals` has not one value per column.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not strictly
+///   increasing, or `lambda` is negative.
+pub fn try_pairwise_consistency(
+    data: &FdMatrix,
+    argvals: &[f64],
+    lambda: f64,
+    max_triplets: usize,
+) -> Result<f64, FdarError> {
+    let n = data.nrows();
+    if n < 3 {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data",
+            expected: "at least 3 curves".to_string(),
+            actual: n.to_string(),
+        });
+    }
+    check_curve_set(data, argvals)?;
+    check_not_negative(lambda, "lambda")?;
 
     let weights = simpsons_weights(argvals);
     let triplets = triplet_indices(n, max_triplets);
-    if triplets.is_empty() {
-        return 0.0;
-    }
 
     let total_dev: f64 = triplets
         .iter()
         .map(|&(i, j, k)| triplet_warp_deviation(data, argvals, &weights, i, j, k, lambda))
         .sum();
-    total_dev / triplets.len() as f64
+    Ok(total_dev / triplets.len() as f64)
 }
 
 // ---------------------------------------------------------------------------
@@ -302,6 +424,12 @@ pub fn pairwise_consistency(
 // return a ratio-to-original. The standalone form avoids division-by-zero when
 // the original data is nearly constant and is more interpretable as an absolute
 // quality measure.
+
+/// Require finite curves on a finite, strictly increasing grid.
+fn check_registered(registered: &FdMatrix, argvals: &[f64]) -> Result<(), FdarError> {
+    check_alignment_grid(argvals, registered.ncols())?;
+    check_finite_input(registered.as_slice(), "registered")
+}
 
 /// Compute the least-squares registration score: mean Simpson-weighted L2 spread
 /// of the registered curves around their cross-sectional mean.
@@ -355,6 +483,7 @@ pub fn least_squares_score(registered: &FdMatrix, argvals: &[f64]) -> Result<f64
         });
     }
 
+    check_registered(registered, argvals)?;
     let weights = simpsons_weights(argvals);
     let mean = crate::fdata::mean_1d(registered);
 
@@ -436,13 +565,14 @@ pub fn sobolev_least_squares_score(
             message: "must have at least 2 evaluation points".to_string(),
         });
     }
-    if lambda < 0.0 {
+    if lambda.is_nan() || lambda < 0.0 {
         return Err(FdarError::InvalidParameter {
             parameter: "lambda",
             message: "lambda must be non-negative".to_string(),
         });
     }
 
+    check_registered(registered, argvals)?;
     let weights = simpsons_weights(argvals);
     let mean = crate::fdata::mean_1d(registered);
 
@@ -569,6 +699,7 @@ pub fn pairwise_correlation_score(
         });
     }
 
+    check_registered(registered, argvals)?;
     let weights = simpsons_weights(argvals);
     let weight_sum: f64 = weights.iter().sum();
 

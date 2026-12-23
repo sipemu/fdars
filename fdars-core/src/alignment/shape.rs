@@ -3,12 +3,14 @@
 //! Extends elastic alignment to work in quotient spaces where curves are
 //! considered equivalent up to reparameterization, translation, and/or scaling.
 
-use super::karcher::karcher_mean;
-use super::pairwise::{elastic_align_pair, elastic_self_distance_matrix};
+use super::checks::{check_alignment_grid, check_curve_set};
+use super::karcher::try_karcher_mean;
+use super::pairwise::{try_elastic_align_pair, try_elastic_self_distance_matrix};
 use super::srsf::srsf_single;
 use super::{AlignmentResult, KarcherMeanResult};
 use crate::error::FdarError;
 use crate::helpers::simpsons_weights;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::warping::l2_norm_l2;
 
@@ -229,6 +231,8 @@ pub fn orbit_representative(
 ///
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if lengths do not match or `m < 2`.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn shape_distance(
     f1: &[f64],
@@ -253,6 +257,10 @@ pub fn shape_distance(
         });
     }
 
+    check_alignment_grid(argvals, m)?;
+    check_finite_input(f1, "f1")?;
+    check_finite_input(f2, "f2")?;
+
     let (f1_pre, _, _) = preprocess_curve(f1, argvals, quotient);
     let (f2_pre, _, _) = preprocess_curve(f2, argvals, quotient);
 
@@ -260,7 +268,7 @@ pub fn shape_distance(
         gamma,
         f_aligned,
         distance,
-    } = elastic_align_pair(&f1_pre, &f2_pre, argvals, lambda);
+    } = try_elastic_align_pair(&f1_pre, &f2_pre, argvals, lambda)?;
 
     Ok(ShapeDistanceResult {
         distance,
@@ -282,6 +290,8 @@ pub fn shape_distance(
 ///
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `argvals` length does not match `m`.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn shape_self_distance_matrix(
     data: &FdMatrix,
@@ -298,8 +308,9 @@ pub fn shape_self_distance_matrix(
         });
     }
 
+    check_curve_set(data, argvals)?;
     let preprocessed = preprocess_data(data, argvals, quotient);
-    Ok(elastic_self_distance_matrix(&preprocessed, argvals, lambda))
+    try_elastic_self_distance_matrix(&preprocessed, argvals, lambda)
 }
 
 /// Compute the Karcher (Frechet) mean in the elastic shape space.
@@ -318,6 +329,8 @@ pub fn shape_self_distance_matrix(
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `argvals` length does not match `m`
 /// or `n < 1`.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn shape_mean(
     data: &FdMatrix,
@@ -343,6 +356,7 @@ pub fn shape_mean(
         });
     }
 
+    check_curve_set(data, argvals)?;
     let preprocessed = preprocess_data(data, argvals, quotient);
     let KarcherMeanResult {
         mean,
@@ -352,7 +366,7 @@ pub fn shape_mean(
         n_iter,
         converged,
         ..
-    } = karcher_mean(&preprocessed, argvals, max_iter, tol, lambda);
+    } = try_karcher_mean(&preprocessed, argvals, max_iter, tol, lambda)?;
 
     Ok(ShapeMeanResult {
         mean,

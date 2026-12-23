@@ -8,6 +8,7 @@
 //! - [`robust_karcher_mean`] — Trimmed Karcher mean that removes the
 //!   most distant curves before averaging.
 
+use super::checks::{check_curve_set, check_iterations};
 use super::karcher::karcher_mean_impl;
 use super::optim::{check_grid, WarpOptimConfig};
 use super::pairwise::align_pair_cfg;
@@ -15,6 +16,7 @@ use super::set::align_to_target_cfg;
 use super::srsf::srsf_single;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::utility::check_not_negative;
 
 /// Configuration for robust Karcher estimation.
 ///
@@ -86,6 +88,8 @@ pub struct RobustKarcherResult {
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `argvals` length does not match `m`
 /// or `n < 2`.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn karcher_median(
     data: &FdMatrix,
@@ -94,6 +98,9 @@ pub fn karcher_median(
 ) -> Result<RobustKarcherResult, FdarError> {
     let (n, m) = data.shape();
     validate_inputs(n, m, argvals)?;
+    check_curve_set(data, argvals)?;
+    check_iterations(config.max_iter, config.tol)?;
+    check_not_negative(config.lambda, "lambda")?;
     Ok(karcher_median_impl(
         data,
         argvals,
@@ -239,6 +246,8 @@ fn karcher_median_impl(
 /// Returns [`FdarError::InvalidDimension`] if `argvals` length does not match `m`
 /// or `n < 2`.
 /// Returns [`FdarError::InvalidParameter`] if `trim_fraction` is not in \[0, 1).
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn robust_karcher_mean(
     data: &FdMatrix,
@@ -247,6 +256,9 @@ pub fn robust_karcher_mean(
 ) -> Result<RobustKarcherResult, FdarError> {
     let (n, m) = data.shape();
     validate_inputs(n, m, argvals)?;
+    check_curve_set(data, argvals)?;
+    check_iterations(config.max_iter, config.tol)?;
+    check_not_negative(config.lambda, "lambda")?;
     check_trim(config)?;
     Ok(robust_karcher_mean_impl(
         data,
@@ -385,6 +397,8 @@ fn validate_with_config(
     let (n, m) = data.shape();
     validate_inputs(n, m, argvals)?;
     check_grid(argvals, m, "data")?;
+    check_curve_set(data, argvals)?;
+    check_iterations(config.max_iter, config.tol)?;
     warp.validate()?;
     if config.lambda != 0.0 && config.lambda != warp.lambda {
         return Err(FdarError::InvalidParameter {

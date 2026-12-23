@@ -22,7 +22,12 @@
 //! derivative is zero (the same domain constraint as the existing f64 SRSF
 //! code, where the value is likewise `0` with an ill-defined slope).
 
+use super::checks::check_alignment_grid;
 use crate::autodiff::Scalar;
+use crate::error::FdarError;
+use crate::linalg::check_finite_input;
+use crate::new_data::{check_finite_curve, nan_scalar};
+use crate::utility::check_length;
 
 /// Generic piecewise-linear interpolation of `curve` (values `S`) at `t`.
 ///
@@ -122,6 +127,8 @@ fn generic_l2_srsf_distance<S: Scalar>(q1: &[f64], q2: &[S], weights: &[f64]) ->
 /// * `warping` - optimal warp `gamma` (fixed, pre-computed, `f64`)
 /// * `argvals` - evaluation grid (`f64`)
 /// * `weights` - integration weights (`f64`)
+///
+/// Input that [`try_amplitude_distance_at_warp_generic`] rejects gives NaN with a NaN gradient.
 pub fn amplitude_distance_at_warp_generic<S: Scalar>(
     q1_ref: &[f64],
     curve2: &[S],
@@ -129,12 +136,43 @@ pub fn amplitude_distance_at_warp_generic<S: Scalar>(
     argvals: &[f64],
     weights: &[f64],
 ) -> S {
+    try_amplitude_distance_at_warp_generic(q1_ref, curve2, warping, argvals, weights)
+        .unwrap_or_else(|_| nan_scalar(curve2))
+}
+
+/// Fallible counterpart of [`amplitude_distance_at_warp_generic`]: same distance and gradient on
+/// valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are fewer than 2 evaluation points or an argument has
+///   not one value per evaluation point.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not strictly
+///   increasing.
+pub fn try_amplitude_distance_at_warp_generic<S: Scalar>(
+    q1_ref: &[f64],
+    curve2: &[S],
+    warping: &[f64],
+    argvals: &[f64],
+    weights: &[f64],
+) -> Result<S, FdarError> {
     let m = argvals.len();
+    check_alignment_grid(argvals, m)?;
+    for (values, parameter) in [
+        (q1_ref, "q1_ref"),
+        (warping, "warping"),
+        (weights, "weights"),
+    ] {
+        check_length(values.len(), m, parameter)?;
+        check_finite_input(values, parameter)?;
+    }
+    check_length(curve2.len(), m, "curve2")?;
+    check_finite_curve(curve2, "curve2")?;
     let f2_aligned: Vec<S> = (0..m)
         .map(|j| generic_linear_interp(argvals, curve2, warping[j]))
         .collect();
     let q2_aligned = generic_srsf_central_diff(&f2_aligned, argvals);
-    generic_l2_srsf_distance(q1_ref, &q2_aligned, weights)
+    Ok(generic_l2_srsf_distance(q1_ref, &q2_aligned, weights))
 }
 
 #[cfg(test)]

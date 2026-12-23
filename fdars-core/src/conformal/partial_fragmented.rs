@@ -122,13 +122,13 @@ pub(super) fn fit_fragmented(
     let completed = complete_rows(data, argvals);
     let (train_idx, cal_idx) = conformal_split(data.nrows(), config.cal_fraction, config.seed);
     let train = select_rows(&completed, &train_idx);
-    let km = karcher_mean(
+    let km = try_karcher_mean(
         &train,
         argvals,
         config.karcher_max_iter,
         config.karcher_tol,
         config.lambda,
-    );
+    )?;
     let mut model = register_fragmented(data, &completed, &cal_idx, argvals, km.mean, config)?;
     model.training_indices = train_idx;
     model.training_sd = Some(pointwise_sd(&km.aligned_data));

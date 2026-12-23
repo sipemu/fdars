@@ -160,7 +160,7 @@
 //! * Complete data give results bit-identical to the default.
 
 use crate::alignment::{
-    elastic_align_pair, elastic_distance, elastic_partial_match, karcher_mean, srsf_transform,
+    elastic_align_pair, elastic_distance, elastic_partial_match, srsf_transform, try_karcher_mean,
     AlignmentResult, PartialMatchConfig, PartialMatchResult,
 };
 use crate::error::FdarError;
@@ -603,13 +603,13 @@ pub fn partial_conformal_fit(
     }
     let (train_idx, cal_idx) = conformal_split(data.nrows(), config.cal_fraction, config.seed);
     let train = select_rows(data, &train_idx);
-    let km = karcher_mean(
+    let km = try_karcher_mean(
         &train,
         argvals,
         config.karcher_max_iter,
         config.karcher_tol,
         config.lambda,
-    );
+    )?;
     let cal = select_rows(data, &cal_idx);
     let training_sd = pointwise_sd(&km.aligned_data);
     let mut model = register_calibration(cal, argvals, km.mean, config.lambda);

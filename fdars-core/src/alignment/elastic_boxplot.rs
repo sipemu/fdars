@@ -30,12 +30,14 @@
 //!   to visualization of variability in functional data. *Journal of the
 //!   American Statistical Association*, 112(519), 979-993.
 
+use super::checks::check_alignment_grid;
 use super::optim::{optimal_warp, WarpOptimConfig};
 use super::robust_karcher::{karcher_median, RobustKarcherConfig};
-use super::srsf::{reparameterize_curve, srsf_transform};
+use super::srsf::{reparameterize_curve_unchecked, srsf_transform};
 use crate::error::FdarError;
 use crate::helpers::trapz;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -942,6 +944,8 @@ impl ElasticPhaseBoxplot {
 ///
 /// # Errors
 /// As [`amplitude_boxplot_from_aligned`] / [`karcher_median`].
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 ///
 /// # Examples
 ///
@@ -1020,6 +1024,8 @@ impl ElasticBoxplots {
     ) -> Result<ElasticBoxplotClassification, FdarError> {
         let m = self.template_srsf.len();
         check_new_shape(new_data.ncols(), argvals.len(), m)?;
+        check_alignment_grid(argvals, m)?;
+        check_finite_input(new_data.as_slice(), "new_data")?;
         let k = new_data.nrows();
         let q_new = srsf_transform(new_data, argvals);
         let cfg = WarpOptimConfig::classic_dp(self.lambda);
@@ -1029,7 +1035,7 @@ impl ElasticBoxplots {
         let mut gammas = FdMatrix::zeros(k, m);
         let mut aligned_data = FdMatrix::zeros(k, m);
         for (i, g) in warps.iter().enumerate() {
-            let fw = reparameterize_curve(&new_data.row(i), argvals, g);
+            let fw = reparameterize_curve_unchecked(&new_data.row(i), argvals, g);
             for j in 0..m {
                 gammas[(i, j)] = g[j];
                 aligned_data[(i, j)] = fw[j];

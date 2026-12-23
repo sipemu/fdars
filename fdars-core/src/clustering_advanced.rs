@@ -18,7 +18,7 @@
 //! No existing public signature is modified.
 
 use crate::alignment::{AffineRegistrationConfig, AffineWarps, LinearWarpClass};
-use crate::distance::l2_distance_matrix;
+use crate::distance::try_l2_distance_matrix;
 use crate::error::FdarError;
 use crate::helpers::simpsons_weights;
 use crate::matrix::FdMatrix;
@@ -163,7 +163,7 @@ pub fn dbscan_fd(
     config: &DbscanConfig,
 ) -> Result<DbscanResult, FdarError> {
     let (n, _m) = dbscan_validate(data, argvals, config)?;
-    let dist = l2_distance_matrix(data, argvals);
+    let dist = try_l2_distance_matrix(data, argvals)?;
 
     // Standard DBSCAN
     // labels: None = unvisited/noise, Some(c) = cluster c
@@ -1843,7 +1843,7 @@ fn align_cluster_update_templates(
     templates: &mut [Vec<f64>],
     rng: &mut StdRng,
 ) -> Result<bool, FdarError> {
-    use crate::alignment::karcher_mean;
+    use crate::alignment::try_karcher_mean;
     // Track whether any template was changed (including by empty-cluster reinit)
     // so convergence is not declared on the same iteration as a reinit.
     let mut template_changed = false;
@@ -1870,13 +1870,13 @@ fn align_cluster_update_templates(
         }
         let data_k = FdMatrix::from_column_major(col_major_k, n_k, m)?;
         // Karcher mean — returns KarcherMeanResult, template is `.mean` field
-        let km = karcher_mean(
+        let km = try_karcher_mean(
             &data_k,
             argvals,
             config.karcher_max_iter,
             config.karcher_tol,
             config.elastic_lambda,
-        );
+        )?;
         templates[ki] = km.mean;
     }
     Ok(template_changed)

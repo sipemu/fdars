@@ -1,6 +1,9 @@
 //! Gaussian generative model for random curve synthesis from aligned data.
 
-use super::srsf::{invert_warp, reparameterize_curve, srsf_inverse};
+use super::checks::check_karcher;
+#[cfg(test)]
+use super::srsf::reparameterize_curve;
+use super::srsf::{invert_warp, reparameterize_curve_unchecked, srsf_inverse_unchecked};
 use super::KarcherMeanResult;
 use crate::elastic_fpca::{horiz_fpca, sphere_karcher_mean, vert_fpca, warps_to_normalized_psi};
 use crate::error::FdarError;
@@ -36,7 +39,7 @@ pub struct GenerativeModelResult {
 fn reconstruct_curve_from_aug_srsf(q_new: &[f64], argvals: &[f64], m: usize) -> Vec<f64> {
     let aug_val = q_new[m];
     let f_mid = aug_val.signum() * aug_val * aug_val;
-    let mut f_new = srsf_inverse(&q_new[..m], argvals, 0.0);
+    let mut f_new = srsf_inverse_unchecked(&q_new[..m], argvals, 0.0);
     let shift = f_mid - f_new[m / 2];
     for val in f_new.iter_mut() {
         *val += shift;
@@ -76,7 +79,7 @@ fn warp_amplitude_sample(
     gamma: &[f64],
 ) -> Result<Vec<f64>, FdarError> {
     let gamma_inv = invert_warp(gamma, argvals)?;
-    Ok(reparameterize_curve(f_new, argvals, &gamma_inv))
+    Ok(reparameterize_curve_unchecked(f_new, argvals, &gamma_inv))
 }
 
 // ─── Gaussian Generative Model ──────────────────────────────────────────────
@@ -115,6 +118,7 @@ fn gauss_validate(
             message: "n_samples must be >= 1".to_string(),
         });
     }
+    check_karcher(karcher, argvals)?;
     Ok((n, m))
 }
 
@@ -137,6 +141,8 @@ fn gauss_validate(
 /// # Errors
 /// Returns `FdarError::InvalidDimension` if dimensions are inconsistent or
 /// `FdarError::ComputationFailed` if FPCA fails.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn gauss_model(
     karcher: &KarcherMeanResult,
@@ -378,6 +384,8 @@ fn reconstruct_phase_shooting(
 ///
 /// # Errors
 /// Returns `FdarError` on dimension mismatch or FPCA failure.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn joint_gauss_model(
     karcher: &KarcherMeanResult,

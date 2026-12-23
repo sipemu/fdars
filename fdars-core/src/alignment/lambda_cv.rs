@@ -1,5 +1,6 @@
 //! Cross-validation for the elastic alignment regularisation parameter lambda.
 
+use super::checks::{check_curve_set, check_iterations};
 use super::karcher::karcher_mean;
 use super::pairwise::elastic_distance;
 use crate::cv::{create_folds, fold_indices, subset_rows};
@@ -70,6 +71,8 @@ pub struct LambdaCvResult {
 /// or `argvals` length does not match `data.ncols()`.
 /// Returns `FdarError::InvalidParameter` if any lambda is negative or
 /// `n_folds` is 1.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn lambda_cv(
     data: &FdMatrix,
@@ -104,6 +107,15 @@ pub fn lambda_cv(
         return Err(FdarError::InvalidParameter {
             parameter: "n_folds",
             message: "n_folds must be > 1 or 0 (leave-one-out)".to_string(),
+        });
+    }
+
+    check_curve_set(data, argvals)?;
+    check_iterations(config.max_iter, config.tol)?;
+    if config.lambdas.iter().any(|l| !l.is_finite()) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "lambdas",
+            message: "all lambda values must be finite".to_string(),
         });
     }
 

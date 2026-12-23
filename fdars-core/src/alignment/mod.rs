@@ -49,6 +49,7 @@ mod affine;
 mod amp_phase_decomposition;
 mod bayesian;
 mod bayesian_group;
+mod checks;
 mod closed;
 mod clustering;
 mod constrained;
@@ -160,10 +161,12 @@ pub use curve_shape::{
     CurveShapeOutlierConfig, CurveShapeOutlierResult, CurveShapePcaResult, CurveShapeTsrvfResult,
 };
 pub use diagnostics::{
-    diagnose_alignment, diagnose_pairwise, AlignmentDiagnostic, AlignmentDiagnosticSummary,
-    DiagnosticConfig,
+    diagnose_alignment, diagnose_pairwise, try_diagnose_pairwise, AlignmentDiagnostic,
+    AlignmentDiagnosticSummary, DiagnosticConfig,
 };
-pub use differentiable::amplitude_distance_at_warp_generic;
+pub use differentiable::{
+    amplitude_distance_at_warp_generic, try_amplitude_distance_at_warp_generic,
+};
 pub use dpmeans::{elastic_dpmeans, DpMeansConfig, DpMeansResult};
 pub use elastic_boxplot::{
     amplitude_boxplot_from_aligned, elastic_boxplots, elastic_phase_boxplot, AmplitudeBoxplot,
@@ -181,6 +184,7 @@ pub use generative::{gauss_model, joint_gauss_model, GenerativeModelResult};
 pub use geodesic::{curve_geodesic, curve_geodesic_nd, GeodesicPath, GeodesicPathNd};
 pub use karcher::{
     karcher_mean, karcher_mean_banded, karcher_mean_with_band, karcher_mean_with_config,
+    try_karcher_mean, try_karcher_mean_banded, try_karcher_mean_with_band,
 };
 pub use lambda_cv::{lambda_cv, LambdaCvConfig, LambdaCvResult};
 pub use landmark_shift::{
@@ -194,7 +198,8 @@ pub use local_difference::{
 pub use multires::{elastic_align_pair_multires, MultiresConfig};
 pub use nd::{
     elastic_align_pair_nd, elastic_align_pair_nd_with_config, elastic_distance_nd,
-    elastic_distance_nd_with_config, srsf_inverse_nd, srsf_transform_nd, AlignmentResultNd,
+    elastic_distance_nd_with_config, srsf_inverse_nd, srsf_transform_nd, try_elastic_align_pair_nd,
+    try_elastic_distance_nd, try_srsf_inverse_nd, try_srsf_transform_nd, AlignmentResultNd,
 };
 pub use nd::{
     karcher_covariance_nd, karcher_mean_nd, karcher_mean_nd_with_config, pca_nd,
@@ -214,8 +219,13 @@ pub use pairwise::{
     elastic_distance, elastic_distance_banded, elastic_distance_with_config,
     elastic_self_distance_matrix, elastic_self_distance_matrix_banded,
     elastic_self_distance_matrix_with_band, elastic_self_distance_matrix_with_config,
-    phase_distance_pair, phase_self_distance_matrix, try_elastic_align_pair,
-    try_elastic_align_pair_penalized, WarpPenaltyType,
+    phase_distance_pair, phase_self_distance_matrix, try_amplitude_distance,
+    try_amplitude_self_distance_matrix, try_elastic_align_pair, try_elastic_align_pair_banded,
+    try_elastic_align_pair_penalized, try_elastic_cross_distance_matrix,
+    try_elastic_cross_distance_matrix_banded, try_elastic_cross_distance_matrix_with_band,
+    try_elastic_distance, try_elastic_distance_banded, try_elastic_self_distance_matrix,
+    try_elastic_self_distance_matrix_banded, try_elastic_self_distance_matrix_with_band,
+    try_phase_distance_pair, try_phase_self_distance_matrix, WarpPenaltyType,
 };
 pub use partial_match::{elastic_partial_match, PartialMatchConfig, PartialMatchResult};
 pub use persistence::{peak_persistence, PersistenceDiagramResult};
@@ -226,14 +236,16 @@ pub use phase_amplitude_test::{
 pub use phase_boxplot::{phase_boxplot, PhaseBoxplot};
 pub use quality::{
     alignment_quality, least_squares_score, pairwise_consistency, pairwise_correlation_score,
-    sobolev_least_squares_score, warp_complexity, warp_smoothness, AlignmentQuality,
+    sobolev_least_squares_score, try_alignment_quality, try_pairwise_consistency,
+    try_warp_complexity, try_warp_smoothness, warp_complexity, warp_smoothness, AlignmentQuality,
 };
 pub use robust_karcher::{
     karcher_median, karcher_median_with_config, robust_karcher_mean,
     robust_karcher_mean_with_config, RobustKarcherConfig, RobustKarcherResult,
 };
 pub use set::{
-    align_to_target, align_to_target_with_config, elastic_decomposition, DecompositionResult,
+    align_to_target, align_to_target_with_config, elastic_decomposition, try_align_to_target,
+    try_elastic_decomposition, DecompositionResult,
 };
 pub use shape::{
     orbit_representative, shape_distance, shape_mean, shape_self_distance_matrix,
@@ -254,13 +266,19 @@ pub use sparse::{
 };
 pub use srsf::{
     compose_warps, invert_warp, reparameterize_curve, srsf_inverse, srsf_transform,
-    warp_inverse_error,
+    try_compose_warps, try_reparameterize_curve, try_srsf_inverse, try_srsf_transform,
+    try_warp_inverse_error, warp_inverse_error,
+};
+pub(crate) use srsf::{
+    compose_warps_unchecked, reparameterize_curve_unchecked, srsf_inverse_unchecked,
 };
 pub use srsf_smoothing::{srsf_presmooth, srsf_transform_smoothed, SrsfSmoothing};
 pub use transfer::{transfer_alignment, TransferAlignConfig, TransferAlignResult};
 pub use tsrvf::{
-    tsrvf_from_alignment, tsrvf_from_alignment_with_method, tsrvf_inverse, tsrvf_transform,
-    tsrvf_transform_with_method, TransportMethod, TsrvfResult,
+    try_tsrvf_from_alignment, try_tsrvf_from_alignment_with_method, try_tsrvf_inverse,
+    try_tsrvf_transform, try_tsrvf_transform_with_method, tsrvf_from_alignment,
+    tsrvf_from_alignment_with_method, tsrvf_inverse, tsrvf_transform, tsrvf_transform_with_method,
+    TransportMethod, TsrvfResult,
 };
 pub use warp_stats::{warp_statistics, WarpStatistics};
 pub use wfda::{pairwise_synchronization, WfdaChoice, WfdaConfig, WfdaCostMeasure, WfdaResult};

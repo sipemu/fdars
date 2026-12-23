@@ -5,9 +5,12 @@
 //! it finds the contiguous subdomain of the longer curve that best matches
 //! the template in the elastic metric.
 
+use super::checks::check_alignment_grid;
 use super::srsf::srsf_single;
 use crate::error::FdarError;
 use crate::helpers::{l2_distance, simpsons_weights};
+use crate::linalg::check_finite_input;
+use crate::utility::check_not_negative;
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -67,6 +70,8 @@ pub struct PartialMatchResult {
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if lengths are inconsistent.
 /// Returns [`FdarError::InvalidParameter`] if `min_span` is not in (0, 1].
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_partial_match(
     template: &[f64],
@@ -105,6 +110,12 @@ pub fn elastic_partial_match(
             message: format!("must be in (0, 1], got {}", config.min_span),
         });
     }
+
+    check_alignment_grid(argvals_template, m_t)?;
+    check_alignment_grid(argvals_target, m_f)?;
+    check_finite_input(template, "template")?;
+    check_finite_input(target, "target")?;
+    check_not_negative(config.lambda, "lambda")?;
 
     let q_template = srsf_single(template, argvals_template);
 

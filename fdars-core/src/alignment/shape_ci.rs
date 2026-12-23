@@ -2,7 +2,7 @@
 
 use rand::Rng;
 
-use super::karcher::karcher_mean;
+use super::karcher::{karcher_mean, try_karcher_mean};
 use super::pairwise::elastic_align_pair;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
@@ -77,6 +77,8 @@ pub struct ShapeCiResult {
 /// does not match `m`.
 /// Returns [`FdarError::InvalidParameter`] if `confidence_level` is not in
 /// `(0, 1)` or `n_bootstrap < 1`.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn shape_confidence_interval(
     data: &FdMatrix,
@@ -114,7 +116,7 @@ pub fn shape_confidence_interval(
     }
 
     // ── Full-sample Karcher mean ──
-    let full_karcher = karcher_mean(data, argvals, config.max_iter, config.tol, config.lambda);
+    let full_karcher = try_karcher_mean(data, argvals, config.max_iter, config.tol, config.lambda)?;
 
     // ── Bootstrap loop ──
     let boot_means: Vec<Vec<f64>> = iter_maybe_parallel!(0..config.n_bootstrap)

@@ -4,10 +4,13 @@
 //! phase variation. This module provides summary statistics and uncertainty
 //! quantification for sets of warping functions.
 
+use super::checks::check_alignment_grid;
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::warping::{
-    exp_map_sphere, gam_to_psi, inv_exp_map_sphere, l2_norm_l2, phase_distance, psi_to_gam,
+    exp_map_sphere, gam_to_psi, inv_exp_map_sphere, l2_norm_l2, phase_distance_unchecked,
+    psi_to_gam,
 };
 
 /// Statistics computed on a set of warping functions.
@@ -67,6 +70,8 @@ fn normal_quantile(p: f64) -> f64 {
 /// # Errors
 /// Returns `FdarError::InvalidDimension` if n < 2 or m does not match.
 /// Returns `FdarError::InvalidParameter` if confidence_level is not in (0, 1).
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn warp_statistics(
     gammas: &FdMatrix,
@@ -105,6 +110,9 @@ pub fn warp_statistics(
             message: format!("must be in (0, 1), got {confidence_level}"),
         });
     }
+
+    check_alignment_grid(argvals, m)?;
+    check_finite_input(gammas.as_slice(), "gammas")?;
 
     let nf = n as f64;
 
@@ -165,7 +173,7 @@ pub fn warp_statistics(
     let geodesic_distances: Vec<f64> = (0..n)
         .map(|i| {
             let row = gammas.row(i);
-            phase_distance(&row, argvals)
+            phase_distance_unchecked(&row, argvals)
         })
         .collect();
 

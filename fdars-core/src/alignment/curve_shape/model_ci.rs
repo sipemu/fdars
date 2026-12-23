@@ -17,7 +17,7 @@ use crate::error::FdarError;
 use crate::helpers::{quantile_sorted, seed_for_thread};
 use crate::iter_maybe_parallel;
 use crate::matrix::{FdCurveSet, FdMatrix};
-use crate::warping::{exp_map_sphere, invert_gamma, psi_to_gam};
+use crate::warping::{exp_map_sphere, invert_gamma_unchecked, psi_to_gam};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -283,7 +283,7 @@ fn draw_warp<R: Rng>(model: &Option<WarpModel>, grid: &Grid, rng: &mut R) -> Vec
         }
     }
     let psi = exp_map_sphere(&wm.mu_psi, &v, &grid.t);
-    invert_gamma(&psi_to_gam(&psi, &grid.t), &grid.t)
+    invert_gamma_unchecked(&psi_to_gam(&psi, &grid.t), &grid.t)
 }
 
 fn draw_rotation<R: Rng>(model: &Option<RotationModel>, d: usize, rng: &mut R) -> FdMatrix {

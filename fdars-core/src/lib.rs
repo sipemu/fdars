@@ -360,6 +360,21 @@ pub use alignment::{
     register_fpca_regular, CurveIncompleteness, ExpFamRegistration, ExpFamily, FpcaType,
     GfpcaConfig, GfpcaResult, NpcCriterion, RegisterFpcaConfig, RegisterFpcaResult, WarpingType,
 };
+pub use alignment::{
+    try_align_to_target, try_alignment_quality, try_amplitude_distance,
+    try_amplitude_distance_at_warp_generic, try_amplitude_self_distance_matrix, try_compose_warps,
+    try_diagnose_pairwise, try_elastic_align_pair_banded, try_elastic_align_pair_nd,
+    try_elastic_cross_distance_matrix, try_elastic_cross_distance_matrix_banded,
+    try_elastic_cross_distance_matrix_with_band, try_elastic_decomposition, try_elastic_distance,
+    try_elastic_distance_banded, try_elastic_distance_nd, try_elastic_self_distance_matrix,
+    try_elastic_self_distance_matrix_banded, try_elastic_self_distance_matrix_with_band,
+    try_karcher_mean, try_karcher_mean_banded, try_karcher_mean_with_band,
+    try_pairwise_consistency, try_phase_distance_pair, try_phase_self_distance_matrix,
+    try_reparameterize_curve, try_srsf_inverse, try_srsf_inverse_nd, try_srsf_transform,
+    try_srsf_transform_nd, try_tsrvf_from_alignment, try_tsrvf_from_alignment_with_method,
+    try_tsrvf_inverse, try_tsrvf_transform, try_tsrvf_transform_with_method, try_warp_complexity,
+    try_warp_inverse_error, try_warp_smoothness,
+};
 pub use regions::{difference_regions, DifferenceRegion};
 
 // Re-export commonly used items
@@ -378,7 +393,9 @@ pub use helpers::{
 // Re-export warping utilities
 pub use warping::{
     exp_map_sphere, gam_to_psi, gam_to_psi_smooth, inner_product_l2, inv_exp_map_sphere,
-    invert_gamma, l2_norm_l2, normalize_warp, phase_distance, psi_to_gam,
+    invert_gamma, l2_norm_l2, normalize_warp, phase_distance, psi_to_gam, try_exp_map_sphere,
+    try_gam_to_psi, try_gam_to_psi_smooth, try_inner_product_l2, try_inv_exp_map_sphere,
+    try_invert_gamma, try_l2_norm_l2, try_normalize_warp, try_phase_distance, try_psi_to_gam,
 };
 
 // Re-export seasonal analysis types
@@ -394,7 +411,7 @@ pub use seasonal::{
 // Re-export landmark registration types
 pub use landmark::{
     detect_and_register, detect_landmarks, landmark_register, try_detect_and_register,
-    try_landmark_register, Landmark, LandmarkKind, LandmarkResult,
+    try_detect_landmarks, try_landmark_register, Landmark, LandmarkKind, LandmarkResult,
 };
 
 // Re-export detrending types
@@ -545,9 +562,9 @@ pub use classification::{
 // Re-export shapelet transform & classification types (finalized public surface)
 pub use shapelet::{
     discover_shapelets, shapelet_classifier_fit, shapelet_distance, shapelet_transform,
-    shapelet_transform_fit, z_normalize_into, z_normalize_window, QualityMeasure, Shapelet,
-    ShapeletClassifier, ShapeletClassifierConfig, ShapeletClassifierFit, ShapeletDiscoveryConfig,
-    ShapeletSet, ShapeletTransformFit,
+    shapelet_transform_fit, try_z_normalize_into, z_normalize_into, z_normalize_window,
+    QualityMeasure, Shapelet, ShapeletClassifier, ShapeletClassifierConfig, ShapeletClassifierFit,
+    ShapeletDiscoveryConfig, ShapeletSet, ShapeletTransformFit,
 };
 
 // Re-export conformal prediction types
@@ -659,6 +676,7 @@ pub use cv::{
 // Re-export distance utilities
 pub use distance::{
     cross_distance_matrix, euclidean_distance_matrix, l2_distance_matrix, pairwise_distance_matrix,
+    try_l2_distance_matrix,
 };
 
 // Re-export validation utilities
@@ -680,13 +698,16 @@ pub use regression::{
 };
 // Re-export automatic-differentiation core — forward-mode (v0.39.0 DIF-04) and
 // reverse-mode (v0.44.0 Phase 94).
-pub use autodiff::{diff, directional_derivative, grad, jacobian, vjp, Dual, Scalar, Var};
+pub use autodiff::{
+    diff, directional_derivative, grad, jacobian, try_directional_derivative, vjp, Dual, Scalar,
+    Var,
+};
 // Re-export specialized FPCA variants (Phase 37)
 pub use fpca_variants::{
     cross_covariance, dynamical_correlation, fpca_der, fsvd, ssvd, FsvdResult,
 };
 #[cfg(feature = "linalg")]
-pub use regression::{ridge_regression_fit, RidgeResult};
+pub use regression::{ridge_regression_fit, try_ridge_regression_fit, RidgeResult};
 
 // Re-export co-clustering types (funLBM latent block model)
 pub use coclustering::{
@@ -748,12 +769,15 @@ pub use metric::{
     soft_dtw_alignment, soft_dtw_barycenter, soft_dtw_barycenter_with_config, soft_dtw_cross,
     soft_dtw_distance, soft_dtw_distance_generic, soft_dtw_distance_windowed, soft_dtw_div_cross,
     soft_dtw_div_self, soft_dtw_divergence, soft_dtw_self, try_basis_coef_cross,
-    try_basis_coef_self, try_deriv_cross, try_deriv_self, try_dtw_cross, try_dtw_self,
-    try_fourier_cross, try_fourier_self, try_hausdorff_cross, try_hausdorff_self, try_hshift_cross,
-    try_hshift_self, try_kl_cross, try_kl_self, try_lp_cross, try_lp_self, try_soft_dtw_cross,
-    try_soft_dtw_div_cross, try_soft_dtw_div_self, try_soft_dtw_self, DbaConfig, DbaInit,
-    DbaMultivariateResult, DbaResult, DtwPath, DtwWindow, GakConfig, GakGramTrain, LpDomain,
-    SbdResult, SoftDtwAlignment, SoftDtwBarycenterConfig, SoftDtwBarycenterResult,
+    try_basis_coef_self, try_deriv_cross, try_deriv_self, try_dtw_cross, try_dtw_distance,
+    try_dtw_self, try_fourier_cross, try_fourier_self, try_gak, try_hausdorff_3d,
+    try_hausdorff_cross, try_hausdorff_self, try_hshift_cross, try_hshift_self, try_kl_cross,
+    try_kl_self, try_lp_cross, try_lp_self, try_sigma_gak, try_soft_dtw_barycenter,
+    try_soft_dtw_barycenter_with_config, try_soft_dtw_cross, try_soft_dtw_distance,
+    try_soft_dtw_distance_generic, try_soft_dtw_div_cross, try_soft_dtw_div_self,
+    try_soft_dtw_divergence, try_soft_dtw_self, DbaConfig, DbaInit, DbaMultivariateResult,
+    DbaResult, DtwPath, DtwWindow, GakConfig, GakGramTrain, LpDomain, SbdResult, SoftDtwAlignment,
+    SoftDtwBarycenterConfig, SoftDtwBarycenterResult,
 };
 // Re-export DTW lower bounds, EAPrunedDTW and exact 1-NN search (GH #58)
 pub use metric::{

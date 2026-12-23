@@ -4,15 +4,18 @@
 //! These functions optimize over circular rotations of the parameterization
 //! in addition to the standard elastic warping.
 
+use super::checks::{check_alignment_grid, check_curve_set};
 use super::dp_alignment_core;
 use super::optim::{check_grid, optimal_warp, WarpOptimConfig};
 use super::pairwise::{elastic_align_pair, elastic_align_pair_with_config};
 use super::periodic_refine::{grid_golden_offset_search, periodic_spline_shift};
-use super::srsf::{reparameterize_curve, srsf_single};
+use super::srsf::{reparameterize_curve_unchecked, srsf_single};
 use crate::error::FdarError;
 use crate::helpers::{l2_distance, simpsons_weights};
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::utility::check_not_negative;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -173,7 +176,7 @@ where
         let f2_rot = circular_shift(f2, k);
         let q2 = srsf_single(&f2_rot, argvals);
         let gamma = warp(&q1, &q2);
-        let f_aligned = reparameterize_curve(&f2_rot, argvals, &gamma);
+        let f_aligned = reparameterize_curve_unchecked(&f2_rot, argvals, &gamma);
         let q_aligned = srsf_single(&f_aligned, argvals);
         l2_distance(&q1, &q_aligned, &weights)
     };
@@ -326,6 +329,8 @@ fn store_align_results(
 ///
 /// # Errors
 /// Returns `FdarError::InvalidDimension` if lengths do not match or m < 2.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_align_pair_closed(
     f1: &[f64],
@@ -348,6 +353,11 @@ pub fn elastic_align_pair_closed(
             actual: format!("length {m}"),
         });
     }
+
+    check_alignment_grid(argvals, m)?;
+    check_finite_input(f1, "f1")?;
+    check_finite_input(f2, "f2")?;
+    check_not_negative(lambda, "lambda")?;
 
     let (best_k, _) = find_best_rotation(f1, f2, argvals, lambda);
 
@@ -376,6 +386,8 @@ pub fn elastic_align_pair_closed(
 ///
 /// # Errors
 /// Returns `FdarError::InvalidDimension` if lengths do not match or m < 2.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_distance_closed(
     f1: &[f64],
@@ -529,6 +541,8 @@ pub fn elastic_distance_closed_with_options(
 ///
 /// # Errors
 /// Returns `FdarError::InvalidDimension` if dimensions are inconsistent or m < 2.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn karcher_mean_closed(
     data: &FdMatrix,
@@ -668,7 +682,7 @@ fn check_closed_data(data: &FdMatrix, argvals: &[f64]) -> Result<(), FdarError> 
             actual: "nrows = 0".to_string(),
         });
     }
-    Ok(())
+    check_curve_set(data, argvals)
 }
 
 /// Shared body of the closed-curve Karcher mean with the pair aligner `align`.
@@ -719,7 +733,7 @@ where
         }
 
         // Reconstruct mean curve from SRSF
-        mu = crate::alignment::srsf::srsf_inverse(&mu_q, argvals, mu[0]);
+        mu = crate::alignment::srsf::srsf_inverse_unchecked(&mu_q, argvals, mu[0]);
     }
 
     // Compute final aligned data
@@ -728,14 +742,14 @@ where
         let fi = data.row(i);
         let f_rotated = rotate_frac(&fi, rotations[i], offsets[i]);
         let gamma_i: Vec<f64> = (0..m).map(|j| gammas[(i, j)]).collect();
-        let f_aligned = reparameterize_curve(&f_rotated, argvals, &gamma_i);
+        let f_aligned = reparameterize_curve_unchecked(&f_rotated, argvals, &gamma_i);
         for j in 0..m {
             aligned_data[(i, j)] = f_aligned[j];
         }
     }
 
     // Reconstruct final mean from SRSF
-    mu = crate::alignment::srsf::srsf_inverse(&mu_q, argvals, mu[0]);
+    mu = crate::alignment::srsf::srsf_inverse_unchecked(&mu_q, argvals, mu[0]);
 
     ClosedKarcherMeanResult {
         mean: mu,

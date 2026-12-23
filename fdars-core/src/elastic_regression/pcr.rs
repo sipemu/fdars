@@ -1,6 +1,6 @@
 //! Elastic principal component regression.
 
-use crate::alignment::{karcher_mean, KarcherMeanResult};
+use crate::alignment::{try_karcher_mean, KarcherMeanResult};
 use crate::elastic_fpca::{
     horiz_fpca, joint_fpca, vert_fpca, HorizFpcaResult, JointFpcaResult, VertFpcaResult,
 };
@@ -83,7 +83,7 @@ pub fn elastic_pcr(
     check_finite_input(argvals, "argvals")?;
 
     // Karcher mean alignment
-    let km = karcher_mean(data, argvals, max_iter, tol, lambda);
+    let km = try_karcher_mean(data, argvals, max_iter, tol, lambda)?;
 
     // FPCA
     let mut stored_vert: Option<VertFpcaResult> = None;

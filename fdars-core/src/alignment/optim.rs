@@ -21,6 +21,8 @@ use super::{
     dp_prune_is_exact, refine_srsf_linear, DpEngineOptions, DpMoves,
 };
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
+use crate::utility::check_length;
 
 /// Which optimiser computes the optimal warp γ (fdasrvf `optim_method` /
 /// fdasrsf `method`).
@@ -415,6 +417,9 @@ impl WarpOptimConfig {
     /// linearly resampled `scl` times finer (as RBFGS does); `φ → 1` as the
     /// grid is refined. See [`WarpLambdaScale`] for the derivation.
     ///
+    /// Different lengths, fewer than 2 values and NaN or infinite values give NaN;
+    /// [`try_rbfgs_lambda_factor`](Self::try_rbfgs_lambda_factor) returns an error instead.
+    ///
     /// # Examples
     ///
     /// ```
@@ -426,7 +431,26 @@ impl WarpOptimConfig {
     /// ```
     #[must_use]
     pub fn rbfgs_lambda_factor(&self, q1: &[f64], q2: &[f64]) -> f64 {
-        lambda_factor(&[q1], &[q2], self.scl, 1.0)
+        self.try_rbfgs_lambda_factor(q1, q2).unwrap_or(f64::NAN)
+    }
+
+    /// Fallible counterpart of [`rbfgs_lambda_factor`](Self::rbfgs_lambda_factor).
+    ///
+    /// # Errors
+    /// * [`FdarError::InvalidDimension`] if `q1` has fewer than 2 values or `q2` another length.
+    /// * [`FdarError::InvalidParameter`] if a value is NaN or infinite.
+    pub fn try_rbfgs_lambda_factor(&self, q1: &[f64], q2: &[f64]) -> Result<f64, FdarError> {
+        if q1.len() < 2 {
+            return Err(FdarError::InvalidDimension {
+                parameter: "q1",
+                expected: "at least 2 values".to_string(),
+                actual: q1.len().to_string(),
+            });
+        }
+        check_length(q2.len(), q1.len(), "q2")?;
+        check_finite_input(q1, "q1")?;
+        check_finite_input(q2, "q2")?;
+        Ok(lambda_factor(&[q1], &[q2], self.scl, 1.0))
     }
 
     /// Penalty weight in `method`'s own convention, converting
@@ -584,13 +608,13 @@ pub(super) fn check_grid(argvals: &[f64], m: usize, what: &'static str) -> Resul
             actual: format!("{m}"),
         });
     }
-    if argvals
+    let increasing = argvals
         .windows(2)
-        .any(|w| w[1].partial_cmp(&w[0]) != Some(std::cmp::Ordering::Greater))
-    {
+        .all(|w| w[1].partial_cmp(&w[0]) == Some(std::cmp::Ordering::Greater));
+    if !(increasing && argvals[0].is_finite() && argvals[m - 1].is_finite()) {
         return Err(FdarError::InvalidParameter {
             parameter: "argvals",
-            message: "must be strictly increasing".to_string(),
+            message: "must be finite and strictly increasing".to_string(),
         });
     }
     Ok(())

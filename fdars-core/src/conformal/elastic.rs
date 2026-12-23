@@ -254,7 +254,7 @@ fn project_vert_pca(
     for i in 0..n_new {
         let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
         let gam = crate::alignment::dp_alignment_core(mean_srsf, &qi, argvals, 0.0);
-        let q_warped = crate::alignment::reparameterize_curve(&qi, argvals, &gam);
+        let q_warped = crate::alignment::reparameterize_curve_unchecked(&qi, argvals, &gam);
         let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
         let gam_deriv = crate::helpers::gradient_uniform(&gam, h);
         for k in 0..ncomp {
@@ -324,7 +324,7 @@ fn project_joint_pca(
     for i in 0..n_new {
         let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
         let gam = crate::alignment::dp_alignment_core(mean_srsf, &qi, argvals, 0.0);
-        let q_warped = crate::alignment::reparameterize_curve(&qi, argvals, &gam);
+        let q_warped = crate::alignment::reparameterize_curve_unchecked(&qi, argvals, &gam);
         let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
         let gam_deriv = crate::helpers::gradient_uniform(&gam, h);
         for k in 0..ncomp {
@@ -360,7 +360,7 @@ fn predict_elastic_reg(
         .map(|i| {
             let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
             let gam = crate::alignment::dp_alignment_core(&result.beta, &qi, argvals, 0.0);
-            let q_warped = crate::alignment::reparameterize_curve(&qi, argvals, &gam);
+            let q_warped = crate::alignment::reparameterize_curve_unchecked(&qi, argvals, &gam);
             let gam_deriv = crate::helpers::gradient_uniform(&gam, h);
 
             let mut pred = result.alpha;

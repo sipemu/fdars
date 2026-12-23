@@ -4,12 +4,14 @@
 //! (Karcher mean or median) and applying a threshold rule: the Tukey fence
 //! (default) or an empirical `(1 − alpha)` quantile (see [`OutlierThreshold`]).
 
-use super::karcher::karcher_mean;
+use super::checks::check_curve_set;
+use super::karcher::try_karcher_mean;
 use super::pairwise::{amplitude_distance, elastic_distance, phase_distance_pair};
 use super::robust_karcher::{karcher_median, RobustKarcherConfig};
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
+use crate::utility::check_not_negative;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -118,6 +120,8 @@ pub struct ElasticOutlierResult {
 /// or `n < 2`, and [`FdarError::InvalidParameter`] if the Tukey `k` is negative
 /// or non-finite, or if `alpha` is not in `(0, 1)` with
 /// [`OutlierThreshold::Quantile`].
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 ///
 /// # Example
 /// ```
@@ -162,6 +166,8 @@ pub fn elastic_outlier_detection(
     }
 
     validate_threshold(config)?;
+    check_curve_set(data, argvals)?;
+    check_not_negative(config.lambda, "lambda")?;
 
     // Step 1: Compute reference curve.
     let reference = if config.use_median {
@@ -174,7 +180,7 @@ pub fn elastic_outlier_detection(
         let result = karcher_median(data, argvals, &median_config)?;
         result.mean
     } else {
-        let result = karcher_mean(data, argvals, 15, 1e-3, config.lambda);
+        let result = try_karcher_mean(data, argvals, 15, 1e-3, config.lambda)?;
         result.mean
     };
 

@@ -1,8 +1,9 @@
 //! Multidimensional (R^d) SRSF transforms and elastic alignment.
 
+use super::checks::check_iterations;
 use super::optim::{check_grid, lambda_factor, optimal_warp, WarpOptimConfig, WarpOptimMethod};
 use super::rbfgs::{rbfgs_warp_multi, RbfgsParams};
-use super::srsf::reparameterize_curve;
+use super::srsf::reparameterize_curve_unchecked;
 use super::{
     band_radius, coprime_nbhd, dp_alignment_core, dp_edge_rslope_span, dp_edge_weight_core,
     dp_edge_weight_linear_core, dp_grid_solve_moves, dp_l2psi_penalty, dp_lambda_penalty,
@@ -11,9 +12,13 @@ use super::{
     WarpObjectivePenalty,
 };
 use crate::error::FdarError;
+use crate::grid::validate_argvals;
 use crate::helpers::{cumulative_trapz, l2_distance, simpsons_weights};
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::{FdCurveSet, FdMatrix};
+use crate::new_data::nan_matrix;
+use crate::utility::{check_length, check_not_negative, check_not_zero};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -35,7 +40,11 @@ fn srsf_scale_point(derivs: &[FdMatrix], result_dims: &mut [FdMatrix], i: usize,
     let d = derivs.len();
     let norm_sq: f64 = derivs.iter().map(|dd| dd[(i, j)].powi(2)).sum();
     let norm = norm_sq.sqrt();
-    if norm < 1e-15 {
+    if norm.is_nan() {
+        for dim in result_dims.iter_mut() {
+            dim[(i, j)] = f64::NAN;
+        }
+    } else if norm < 1e-15 {
         for k in 0..d {
             result_dims[k][(i, j)] = 0.0;
         }
@@ -58,16 +67,62 @@ fn srsf_scale_point(derivs: &[FdMatrix], result_dims: &mut [FdMatrix], i: usize,
 ///
 /// # Returns
 /// `FdCurveSet` of SRSF values with the same shape as input.
+///
+/// Dimensions of different shapes, or an `argvals` that has not one finite, strictly increasing
+/// value per evaluation point, make every value NaN. A NaN in a curve makes the points that use it
+/// NaN in every dimension. [`try_srsf_transform_nd`] returns an error instead.
 pub fn srsf_transform_nd(data: &FdCurveSet, argvals: &[f64]) -> FdCurveSet {
+    if data.ndim() == 0 || data.ncurves() == 0 || data.npoints() == 0 {
+        return data.clone();
+    }
+    if check_same_shape(data).is_err() || validate_argvals(argvals, data.npoints()).is_err() {
+        let nan = |dim: &FdMatrix| nan_matrix(dim.nrows(), dim.ncols());
+        return FdCurveSet {
+            dims: data.dims.iter().map(nan).collect(),
+        };
+    }
+    srsf_transform_nd_unchecked(data, argvals)
+}
+
+/// Fallible counterpart of [`srsf_transform_nd`]: same result on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are no dimensions, no curves or fewer than 2
+///   evaluation points, or the dimensions or `argvals` do not match.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not strictly
+///   increasing.
+pub fn try_srsf_transform_nd(data: &FdCurveSet, argvals: &[f64]) -> Result<FdCurveSet, FdarError> {
+    check_not_zero(data.ndim(), "data")?;
+    check_same_shape(data)?;
+    for dim in &data.dims {
+        crate::utility::check_curves(dim, 2, "data")?;
+    }
+    validate_argvals(argvals, data.npoints())?;
+    Ok(srsf_transform_nd_unchecked(data, argvals))
+}
+
+/// Require the same number of curves and points in every dimension.
+fn check_same_shape(data: &FdCurveSet) -> Result<(), FdarError> {
+    let shape = (data.ncurves(), data.npoints());
+    match data.dims.iter().position(|dim| dim.shape() != shape) {
+        None => Ok(()),
+        Some(k) => Err(FdarError::InvalidDimension {
+            parameter: "data",
+            expected: format!("{} x {} in every dimension", shape.0, shape.1),
+            actual: format!(
+                "{} x {} in dimension {k}",
+                data.dims[k].nrows(),
+                data.dims[k].ncols()
+            ),
+        }),
+    }
+}
+
+fn srsf_transform_nd_unchecked(data: &FdCurveSet, argvals: &[f64]) -> FdCurveSet {
     let d = data.ndim();
     let n = data.ncurves();
     let m = data.npoints();
-
-    if d == 0 || n == 0 || m == 0 || argvals.len() != m {
-        return FdCurveSet {
-            dims: (0..d).map(|_| FdMatrix::zeros(n, m)).collect(),
-        };
-    }
 
     let derivs: Vec<FdMatrix> = data
         .dims
@@ -105,12 +160,21 @@ pub fn srsf_transform_nd(data: &FdCurveSet, argvals: &[f64]) -> FdCurveSet {
 ///
 /// # Returns
 /// Reconstructed curve: d vectors, each length m.
+///
+/// Lengths that do not match and an `argvals` that is not strictly increasing make every value NaN, a NaN in `q` the values from there on.
+/// [`try_srsf_inverse_nd`] returns an error instead.
 pub fn srsf_inverse_nd(q: &[Vec<f64>], argvals: &[f64], f0: &[f64]) -> Vec<Vec<f64>> {
     let d = q.len();
     if d == 0 {
         return Vec::new();
     }
     let m = q[0].len();
+    if q.iter().any(|qk| qk.len() != m)
+        || f0.len() != d
+        || (m > 0 && validate_argvals(argvals, m).is_err())
+    {
+        return q.iter().map(|qk| vec![f64::NAN; qk.len()]).collect();
+    }
     if m == 0 {
         return vec![Vec::new(); d];
     }
@@ -133,6 +197,32 @@ pub fn srsf_inverse_nd(q: &[Vec<f64>], argvals: &[f64], f0: &[f64]) -> Vec<Vec<f
     }
 
     result
+}
+
+/// Fallible counterpart of [`srsf_inverse_nd`]: same result on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `q` is empty, or its vectors, `argvals` or `f0` do not
+///   match.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not strictly
+///   increasing.
+pub fn try_srsf_inverse_nd(
+    q: &[Vec<f64>],
+    argvals: &[f64],
+    f0: &[f64],
+) -> Result<Vec<Vec<f64>>, FdarError> {
+    check_not_zero(q.len(), "q")?;
+    let m = q[0].len();
+    check_not_zero(m, "q")?;
+    for qk in q {
+        check_length(qk.len(), m, "q")?;
+        check_finite_input(qk, "q")?;
+    }
+    validate_argvals(argvals, m)?;
+    check_length(f0.len(), q.len(), "f0")?;
+    check_finite_input(f0, "f0")?;
+    Ok(srsf_inverse_nd(q, argvals, f0))
 }
 
 /// Core DP alignment for R^d SRSFs with the default DP engine (fdasrvf
@@ -306,7 +396,66 @@ fn optimal_warp_nd(
 /// * `f2` — Curves to align (d dimensions)
 /// * `argvals` — Evaluation points (length m)
 /// * `lambda` — Penalty weight (0.0 = no penalty)
+///
+/// Only the first curve of each set is aligned. Input that [`try_elastic_align_pair_nd`] rejects
+/// makes the warp, the aligned curve (`f2.ndim()` vectors) and the distance NaN.
 pub fn elastic_align_pair_nd(
+    f1: &FdCurveSet,
+    f2: &FdCurveSet,
+    argvals: &[f64],
+    lambda: f64,
+) -> AlignmentResultNd {
+    let nan = || vec![f64::NAN; argvals.len()];
+    try_elastic_align_pair_nd(f1, f2, argvals, lambda).unwrap_or_else(|_| AlignmentResultNd {
+        gamma: nan(),
+        f_aligned: vec![nan(); f2.ndim()],
+        distance: f64::NAN,
+    })
+}
+
+/// Fallible counterpart of [`elastic_align_pair_nd`]: same result on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if a set is empty, the sets, their dimensions or `argvals` do
+///   not match, or there are fewer than 2 evaluation points.
+/// * [`FdarError::InvalidParameter`] if a value of the first curves is NaN or infinite, `argvals`
+///   is not strictly increasing, or `lambda` is negative.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{elastic_align_pair_nd, try_elastic_align_pair_nd};
+/// use fdars_core::matrix::{FdCurveSet, FdMatrix};
+///
+/// let t: Vec<f64> = (0..20).map(|i| i as f64 / 19.0).collect();
+/// let dim = |c: f64| {
+///     let x: Vec<f64> = t.iter().map(|&s| (6.0 * (s - c)).sin()).collect();
+///     FdMatrix::from_slice(&x, 1, 20).unwrap()
+/// };
+/// let f1 = FdCurveSet::from_dims(vec![dim(0.0), dim(0.5)]).unwrap();
+/// let f2 = FdCurveSet::from_dims(vec![dim(0.1), dim(0.6)]).unwrap();
+/// let r = try_elastic_align_pair_nd(&f1, &f2, &t, 0.0).unwrap();
+/// assert_eq!(r, elastic_align_pair_nd(&f1, &f2, &t, 0.0));
+///
+/// // A curve in the plane and one on the line have no common alignment.
+/// let line = FdCurveSet::from_dims(vec![dim(0.1)]).unwrap();
+/// assert!(try_elastic_align_pair_nd(&f1, &line, &t, 0.0).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_align_pair_nd(
+    f1: &FdCurveSet,
+    f2: &FdCurveSet,
+    argvals: &[f64],
+    lambda: f64,
+) -> Result<AlignmentResultNd, FdarError> {
+    check_nd_pair(f1, f2, argvals)?;
+    check_not_negative(lambda, "lambda")?;
+    Ok(align_pair_nd_classic(f1, f2, argvals, lambda))
+}
+
+/// [`elastic_align_pair_nd`] without input checks.
+fn align_pair_nd_classic(
     f1: &FdCurveSet,
     f2: &FdCurveSet,
     argvals: &[f64],
@@ -332,8 +481,8 @@ pub fn elastic_align_pair_nd(
 /// # Errors
 /// [`FdarError::InvalidDimension`] if the sets differ in dimension or number
 /// of points, are empty, or `argvals` does not match (or has < 2 points);
-/// [`FdarError::InvalidParameter`] for a non-increasing `argvals` or an
-/// invalid `cfg` ([`WarpOptimConfig::validate`]).
+/// [`FdarError::InvalidParameter`] for a non-increasing `argvals`, a NaN or
+/// infinite value or an invalid `cfg` ([`WarpOptimConfig::validate`]).
 ///
 /// # Examples
 ///
@@ -396,7 +545,7 @@ pub fn elastic_distance_nd_with_config(
     elastic_align_pair_nd_with_config(f1, f2, argvals, cfg).map(|r| r.distance)
 }
 
-/// Shape checks of an R^d curve pair for the `*_with_config` entry points.
+/// Shape and value checks of an R^d curve pair (the first curve of each set).
 fn check_nd_pair(f1: &FdCurveSet, f2: &FdCurveSet, argvals: &[f64]) -> Result<(), FdarError> {
     let (d, m) = (f1.ndim(), f1.npoints());
     if d == 0 || f1.ncurves() == 0 || f2.ncurves() == 0 {
@@ -413,7 +562,15 @@ fn check_nd_pair(f1: &FdCurveSet, f2: &FdCurveSet, argvals: &[f64]) -> Result<()
             actual: format!("d={}, m={}", f2.ndim(), f2.npoints()),
         });
     }
-    check_grid(argvals, m, "f1")
+    check_same_shape(f1)?;
+    check_same_shape(f2)?;
+    check_grid(argvals, m, "f1")?;
+    for (set, parameter) in [(f1, "f1"), (f2, "f2")] {
+        for dim in &set.dims {
+            check_finite_input(&dim.row(0), parameter)?;
+        }
+    }
+    Ok(())
 }
 
 /// Shared body of the R^d pair alignment: SRSFs, the warp from
@@ -447,7 +604,7 @@ where
         .iter()
         .map(|dm| {
             let row = dm.row(0);
-            reparameterize_curve(&row, argvals, &gamma)
+            reparameterize_curve_unchecked(&row, argvals, &gamma)
         })
         .collect();
 
@@ -481,9 +638,24 @@ where
 
 /// Elastic distance between two R^d curves.
 ///
-/// Aligns f2 to f1 and returns the post-alignment SRSF distance.
+/// Aligns f2 to f1 and returns the post-alignment SRSF distance. NaN for input that
+/// [`try_elastic_distance_nd`] rejects.
 pub fn elastic_distance_nd(f1: &FdCurveSet, f2: &FdCurveSet, argvals: &[f64], lambda: f64) -> f64 {
     elastic_align_pair_nd(f1, f2, argvals, lambda).distance
+}
+
+/// Fallible counterpart of [`elastic_distance_nd`]: same distance on valid input.
+///
+/// # Errors
+///
+/// As [`try_elastic_align_pair_nd`].
+pub fn try_elastic_distance_nd(
+    f1: &FdCurveSet,
+    f2: &FdCurveSet,
+    argvals: &[f64],
+    lambda: f64,
+) -> Result<f64, FdarError> {
+    try_elastic_align_pair_nd(f1, f2, argvals, lambda).map(|r| r.distance)
 }
 
 // ─── Karcher Mean for N-d Curves ─────────────────────────────────────────
@@ -610,6 +782,7 @@ fn karcher_mean_nd_validate(
             actual: format!("d={d}, m={m}, argvals.len()={}", argvals.len()),
         });
     }
+    validate_argvals(argvals, m)?;
     for (i, cs) in data.iter().enumerate() {
         if cs.ndim() != d || cs.npoints() != m {
             return Err(FdarError::InvalidDimension {
@@ -617,6 +790,11 @@ fn karcher_mean_nd_validate(
                 expected: format!("all curves d={d}, m={m}"),
                 actual: format!("curve {i}: d={}, m={}", cs.ndim(), cs.npoints()),
             });
+        }
+        check_same_shape(cs)?;
+        check_not_zero(cs.ncurves(), "data")?;
+        for dim in &cs.dims {
+            check_finite_input(&dim.row(0), "data")?;
         }
     }
     Ok((n, d, m))
@@ -709,7 +887,7 @@ fn karcher_mean_nd_recompute_aligned(
     for i in 0..n {
         let gamma_i: Vec<f64> = (0..m).map(|j| gammas[(i, j)]).collect();
         for k in 0..d {
-            let f_aligned = reparameterize_curve(&curves[i][k], argvals, &gamma_i);
+            let f_aligned = reparameterize_curve_unchecked(&curves[i][k], argvals, &gamma_i);
             for j in 0..m {
                 aligned_data[k][(i, j)] = f_aligned[j];
             }
@@ -741,7 +919,9 @@ fn karcher_mean_nd_recompute_aligned(
 /// * `lambda` — Roughness penalty weight (0.0 = no penalty)
 ///
 /// # Errors
-/// Returns `FdarError::InvalidDimension` if inputs are inconsistent.
+/// Returns `FdarError::InvalidDimension` if inputs are inconsistent or `max_iter` is 0, and
+/// `FdarError::InvalidParameter` if a value is NaN or infinite, `argvals` is not strictly
+/// increasing, `tol` is NaN or `lambda` is negative.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn karcher_mean_nd(
     data: &[FdCurveSet],
@@ -751,7 +931,9 @@ pub fn karcher_mean_nd(
     lambda: f64,
 ) -> Result<KarcherMeanResultNd, FdarError> {
     let dims = karcher_mean_nd_validate(data, argvals)?;
-    let align = |a: &FdCurveSet, b: &FdCurveSet| elastic_align_pair_nd(a, b, argvals, lambda);
+    check_iterations(max_iter, tol)?;
+    check_not_negative(lambda, "lambda")?;
+    let align = |a: &FdCurveSet, b: &FdCurveSet| align_pair_nd_classic(a, b, argvals, lambda);
     Ok(karcher_mean_nd_impl(
         data, argvals, max_iter, tol, &align, dims,
     ))
@@ -803,6 +985,7 @@ pub fn karcher_mean_nd_with_config(
 ) -> Result<KarcherMeanResultNd, FdarError> {
     let dims = karcher_mean_nd_validate(data, argvals)?;
     check_grid(argvals, dims.2, "data")?;
+    check_iterations(max_iter, tol)?;
     cfg.validate()?;
     let align = |a: &FdCurveSet, b: &FdCurveSet| {
         align_pair_nd_impl(a, b, argvals, |q1, q2| {
@@ -870,7 +1053,7 @@ where
     let gam_inv = super::sqrt_mean_inverse(&gammas, argvals);
     for i in 0..n {
         let gam_i: Vec<f64> = (0..m).map(|j| gammas[(i, j)]).collect();
-        let gam_centered = reparameterize_curve(&gam_i, argvals, &gam_inv);
+        let gam_centered = reparameterize_curve_unchecked(&gam_i, argvals, &gam_inv);
         for j in 0..m {
             gammas[(i, j)] = gam_centered[j];
         }

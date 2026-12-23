@@ -4,7 +4,7 @@
 //! that reflect how central a curve is within a dataset, after factoring
 //! out phase variation.
 
-use super::pairwise::{amplitude_self_distance_matrix, phase_self_distance_matrix};
+use super::pairwise::{try_amplitude_self_distance_matrix, try_phase_self_distance_matrix};
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 
@@ -38,6 +38,8 @@ pub struct ElasticDepthResult {
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `argvals` length does not match `m`
 /// or `n < 2`.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_depth(
     data: &FdMatrix,
@@ -62,8 +64,8 @@ pub fn elastic_depth(
     }
 
     // Step 1 & 2: Compute distance matrices.
-    let amplitude_distances = amplitude_self_distance_matrix(data, argvals, lambda);
-    let phase_distances = phase_self_distance_matrix(data, argvals, lambda);
+    let amplitude_distances = try_amplitude_self_distance_matrix(data, argvals, lambda)?;
+    let phase_distances = try_phase_self_distance_matrix(data, argvals, lambda)?;
 
     // Step 3: Convert distances to depths.
     let amplitude_depth = distance_matrix_to_depth(&amplitude_distances, n);

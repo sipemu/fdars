@@ -20,7 +20,10 @@ pub use crate::regression::{
 };
 
 // Automatic-differentiation core: forward-mode (v0.39.0 DIF-04) + reverse-mode (v0.44.0 RAD)
-pub use crate::autodiff::{diff, directional_derivative, grad, jacobian, vjp, Dual, Scalar, Var};
+pub use crate::autodiff::{
+    diff, directional_derivative, grad, jacobian, try_directional_derivative, vjp, Dual, Scalar,
+    Var,
+};
 pub use crate::scalar_on_function::{
     predict_curve_generic, try_predict_curve_generic, FregreLmResult, FunctionalLogisticResult,
 };
@@ -54,7 +57,8 @@ pub use crate::metric::{
     dtw_distance_multivariate, dtw_k_nearest_neighbors, dtw_nearest_neighbor, dtw_path,
     dtw_path_multivariate, lp_cross, lp_self, sbd, sbd_distance_matrix,
     soft_dtw_barycenter_with_config, soft_dtw_distance_generic, try_lp_cross, try_lp_self,
-    DbaConfig, DbaInit, DtwPath, DtwWindow, LpDomain, SbdResult, SoftDtwBarycenterConfig,
+    try_soft_dtw_distance_generic, DbaConfig, DbaInit, DtwPath, DtwWindow, LpDomain, SbdResult,
+    SoftDtwBarycenterConfig,
 };
 
 // DTW k-means with DBA centroids
@@ -115,7 +119,9 @@ pub use crate::tolerance::{CurveExceedance, ExceedanceConfig, ExceedanceRegion, 
 pub use crate::cv::{CvMetrics, CvType};
 
 // Alignment
-pub use crate::alignment::amplitude_distance_at_warp_generic;
+pub use crate::alignment::{
+    amplitude_distance_at_warp_generic, try_amplitude_distance_at_warp_generic,
+};
 pub use crate::alignment::{
     AlignmentOutput, AlignmentResult, AmplitudeBoxplot, BayesianAlignmentResult,
     BayesianGroupResult, BoxplotClassification, ClosedKarcherMeanResult, CurveShapeBoxplot,

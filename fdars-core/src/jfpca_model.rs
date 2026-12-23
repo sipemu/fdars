@@ -55,11 +55,12 @@
 //! # Ok::<(), fdars_core::FdarError>(())
 //! ```
 
-use crate::alignment::{align_to_target, karcher_mean, srsf_inverse, srsf_transform};
+use crate::alignment::{align_to_target, srsf_inverse_unchecked, srsf_transform, try_karcher_mean};
 use crate::elastic_fpca::{
     build_augmented_srsfs, center_matrix, horiz_fpca, joint_fpca, shooting_vectors_from_psis,
     warps_to_normalized_psi, JointFpcaResult,
 };
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::warping::{exp_map_sphere, psi_to_gam};
 use crate::FdarError;
@@ -200,6 +201,9 @@ pub struct JfpcaTransform {
 /// - `ncomp < 1`
 /// - `argvals.len() != m`
 ///
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
+///
 /// # Examples
 ///
 /// See the [module-level example](self).
@@ -229,7 +233,7 @@ pub fn jfpca_fit(
     }
 
     // Step 1: Karcher-mean alignment — stores post-centered gammas and aligned_data.
-    let karcher = karcher_mean(data, argvals, max_iter, 1e-4, lambda);
+    let karcher = try_karcher_mean(data, argvals, max_iter, 1e-4, lambda)?;
 
     // Step 2: Joint FPCA — training scores live here; reuse directly so scores
     // are bit-identical (not merely close) to a standalone joint_fpca call.
@@ -316,6 +320,7 @@ impl JfpcaModel {
                 actual: format!("{}", n_new),
             });
         }
+        check_finite_input(new_curves.as_slice(), "new_curves")?;
 
         // Step 1: Align new curves to the FIXED trained Karcher-mean template.
         // Do NOT run a fresh karcher_mean — that changes the coordinate system.
@@ -472,7 +477,7 @@ impl JfpcaModel {
             let q_perturbed: Vec<f64> = (0..m)
                 .map(|l| self.mean_srsf[l] + c * sigma_j * self.vert_component[(pc_index, l)])
                 .collect();
-            let amp = srsf_inverse(&q_perturbed, &self.argvals, f0);
+            let amp = srsf_inverse_unchecked(&q_perturbed, &self.argvals, f0);
             for j in 0..m {
                 amplitude_curves[(ci, j)] = amp[j];
             }

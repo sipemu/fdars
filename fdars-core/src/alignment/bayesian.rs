@@ -1,9 +1,11 @@
 //! Bayesian pairwise alignment via pCN MCMC on the Hilbert sphere.
 
+use super::checks::check_alignment_grid;
 use super::dp_alignment_core;
-use super::srsf::{reparameterize_curve, srsf_single};
+use super::srsf::{reparameterize_curve_unchecked, srsf_single};
 use crate::error::FdarError;
 use crate::helpers::simpsons_weights;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::warping::{
     exp_map_sphere, gam_to_psi, inner_product_l2, inv_exp_map_sphere, l2_norm_l2, normalize_warp,
@@ -157,7 +159,7 @@ fn compute_posterior_stats(
 /// where q2_gamma is the SRSF of f2 composed with gamma (with sqrt(gamma') factor).
 fn log_likelihood(q1: &[f64], q2: &[f64], argvals: &[f64], gamma: &[f64], weights: &[f64]) -> f64 {
     let m = q1.len();
-    let q2_warped = reparameterize_curve(q2, argvals, gamma);
+    let q2_warped = reparameterize_curve_unchecked(q2, argvals, gamma);
 
     // Compute gamma' via finite differences
     let mut gamma_dot = vec![0.0; m];
@@ -203,6 +205,8 @@ fn project_to_tangent(v: &[f64], psi_base: &[f64], time: &[f64]) -> Vec<f64> {
 /// # Errors
 /// Returns `FdarError::InvalidDimension` if lengths don't match or m < 2.
 /// Returns `FdarError::InvalidParameter` if config values are out of range.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn bayesian_align_pair(
     f1: &[f64],
@@ -212,6 +216,9 @@ pub fn bayesian_align_pair(
 ) -> Result<BayesianAlignmentResult, FdarError> {
     let m = f1.len();
     validate_bayesian_inputs(m, f2.len(), argvals.len(), config)?;
+    check_alignment_grid(argvals, m)?;
+    check_finite_input(f1, "f1")?;
+    check_finite_input(f2, "f2")?;
 
     let t0 = argvals[0];
     let t1 = argvals[m - 1];
@@ -312,7 +319,7 @@ pub fn bayesian_align_pair(
         compute_posterior_stats(&stored_gammas, argvals, m);
 
     // Align f2 using posterior mean gamma
-    let f_aligned_mean = reparameterize_curve(f2, argvals, &posterior_mean_gamma);
+    let f_aligned_mean = reparameterize_curve_unchecked(f2, argvals, &posterior_mean_gamma);
 
     Ok(BayesianAlignmentResult {
         posterior_gammas,

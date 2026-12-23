@@ -1,11 +1,14 @@
 //! Geodesic interpolation between curves in the elastic metric.
 
+use super::checks::check_alignment_grid;
 use super::dp_alignment_core;
-use super::nd::{elastic_align_pair_nd, srsf_transform_nd};
-use super::srsf::{reparameterize_curve, srsf_inverse, srsf_single};
+use super::nd::{srsf_transform_nd, try_elastic_align_pair_nd};
+use super::srsf::{reparameterize_curve_unchecked, srsf_inverse_unchecked, srsf_single};
 use crate::error::FdarError;
 use crate::helpers::{l2_distance, simpsons_weights};
+use crate::linalg::check_finite_input;
 use crate::matrix::{FdCurveSet, FdMatrix};
+use crate::utility::check_not_negative;
 use crate::warping::{exp_map_sphere, gam_to_psi, inv_exp_map_sphere, normalize_warp, psi_to_gam};
 
 /// A geodesic path between two 1-D curves in the elastic metric.
@@ -53,6 +56,8 @@ pub struct GeodesicPathNd {
 /// # Errors
 /// Returns `FdarError::InvalidDimension` if lengths mismatch or are < 2.
 /// Returns `FdarError::InvalidParameter` if `n_points < 2`.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn curve_geodesic(
     f1: &[f64],
@@ -92,11 +97,16 @@ pub fn curve_geodesic(
         });
     }
 
+    check_alignment_grid(argvals, m)?;
+    check_finite_input(f1, "f1")?;
+    check_finite_input(f2, "f2")?;
+    check_not_negative(lambda, "lambda")?;
+
     // ── Align f2 to f1 ─────────────────────────────────────────────────
     let q1 = srsf_single(f1, argvals);
     let q2 = srsf_single(f2, argvals);
     let gamma = dp_alignment_core(&q1, &q2, argvals, lambda);
-    let f2_aligned = reparameterize_curve(f2, argvals, &gamma);
+    let f2_aligned = reparameterize_curve_unchecked(f2, argvals, &gamma);
     let q2a = srsf_single(&f2_aligned, argvals);
 
     // ── Phase geodesic setup ────────────────────────────────────────────
@@ -138,7 +148,7 @@ pub fn curve_geodesic(
 
         // Reconstruct curve from SRSF
         let f0_k = (1.0 - t_k) * f1[0] + t_k * f2_aligned[0];
-        let f_k = srsf_inverse(&q_k, argvals, f0_k);
+        let f_k = srsf_inverse_unchecked(&q_k, argvals, f0_k);
 
         // L2 distance from q1 to q_k
         let dist = l2_distance(&q1, &q_k, &weights);
@@ -173,6 +183,8 @@ pub fn curve_geodesic(
 /// # Errors
 /// Returns `FdarError::InvalidDimension` if curve sets have inconsistent dimensions.
 /// Returns `FdarError::InvalidParameter` if `n_points < 2`.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn curve_geodesic_nd(
     f1: &FdCurveSet,
@@ -228,7 +240,7 @@ pub fn curve_geodesic_nd(
     }
 
     // ── Align f2 to f1 ─────────────────────────────────────────────────
-    let result = elastic_align_pair_nd(f1, f2, argvals, lambda);
+    let result = try_elastic_align_pair_nd(f1, f2, argvals, lambda)?;
     let gamma = &result.gamma;
 
     // SRSFs of f1 and aligned f2 per dimension
@@ -341,7 +353,7 @@ fn geodesic_nd_step(
             .map(|j| (1.0 - t_k) * q1[dd][j] + t_k * q2a[dd][j])
             .collect();
         let f0_k = (1.0 - t_k) * f1.dims[dd][(0, 0)] + t_k * f_aligned[dd][0];
-        let f_k = srsf_inverse(&q_k, argvals, f0_k);
+        let f_k = srsf_inverse_unchecked(&q_k, argvals, f0_k);
         let d_k = l2_distance(&q1[dd], &q_k, weights);
         dist_sq += d_k * d_k;
         for j in 0..m {

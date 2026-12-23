@@ -1,6 +1,6 @@
 //! Elastic scalar-on-function regression.
 
-use crate::alignment::{dp_alignment_core, reparameterize_curve, sqrt_mean_inverse};
+use crate::alignment::{dp_alignment_core, reparameterize_curve_unchecked, sqrt_mean_inverse};
 use crate::basis::bspline_basis;
 use crate::helpers::simpsons_weights;
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
@@ -298,7 +298,7 @@ fn compute_predicted_y(
     weights: &[f64],
 ) -> f64 {
     let m = argvals.len();
-    let q_warped = reparameterize_curve(q_i, argvals, gam);
+    let q_warped = reparameterize_curve_unchecked(q_i, argvals, gam);
     let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
     let gam_deriv = crate::helpers::gradient_uniform(gam, h);
 
@@ -480,7 +480,7 @@ fn center_warps(gammas: &mut FdMatrix, argvals: &[f64]) {
     let gam_mu = sqrt_mean_inverse(gammas, argvals);
     for i in 0..n {
         let gam_i: Vec<f64> = (0..m).map(|j| gammas[(i, j)]).collect();
-        let composed = crate::alignment::compose_warps(&gam_i, &gam_mu, argvals);
+        let composed = crate::alignment::compose_warps_unchecked(&gam_i, &gam_mu, argvals);
         for j in 0..m {
             gammas[(i, j)] = composed[j];
         }

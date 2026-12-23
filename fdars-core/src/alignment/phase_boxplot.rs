@@ -11,9 +11,11 @@
 //!   functional data. *Journal of the American Statistical Association*,
 //!   104(486), 718-734.
 
+use super::checks::check_alignment_grid;
 use super::elastic_boxplot::BoxplotRegion;
 use crate::depth::modified_band_1d;
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 
 /// Result of computing a phase (warping) box plot.
@@ -123,6 +125,8 @@ impl PhaseBoxplot {
 /// Returns `FdarError::InvalidDimension` if n < 3 or column count differs
 /// from `argvals`. Returns `FdarError::InvalidParameter` if `factor` is not
 /// positive.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 ///
 /// # Examples
 ///
@@ -175,6 +179,9 @@ pub fn phase_boxplot(
             message: format!("must be positive and finite, got {factor}"),
         });
     }
+
+    check_alignment_grid(argvals, m)?;
+    check_finite_input(gammas.as_slice(), "gammas")?;
 
     // Step 1: Compute modified band depths.
     let depths = modified_band_1d(gammas, gammas);

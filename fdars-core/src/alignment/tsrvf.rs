@@ -4,12 +4,17 @@
 //! sphere. Tangent vectors live in a standard Euclidean space, enabling PCA,
 //! regression, and clustering on elastic-aligned curves.
 
-use super::karcher::karcher_mean;
-use super::srsf::{srsf_inverse, srsf_transform};
+use super::checks::{check_alignment_grid, check_karcher};
+use super::karcher::try_karcher_mean;
+use super::srsf::{srsf_inverse_unchecked, srsf_transform};
 use super::KarcherMeanResult;
+use crate::error::FdarError;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::new_data::nan_matrix;
 use crate::smoothing::nadaraya_watson;
+use crate::utility::{check_finite_value, check_length};
 use crate::warping::{exp_map_sphere, inv_exp_map_sphere, l2_norm_l2};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -162,7 +167,8 @@ pub(super) fn parallel_transport_pole(
 /// * `tol` — Convergence tolerance for Karcher mean
 ///
 /// # Returns
-/// [`TsrvfResult`] containing tangent vectors and associated metadata.
+/// [`TsrvfResult`] containing tangent vectors and associated metadata. Input that
+/// [`try_tsrvf_transform`] rejects makes every value NaN, with `converged = false`.
 pub fn tsrvf_transform(
     data: &FdMatrix,
     argvals: &[f64],
@@ -170,8 +176,52 @@ pub fn tsrvf_transform(
     tol: f64,
     lambda: f64,
 ) -> TsrvfResult {
-    let karcher = karcher_mean(data, argvals, max_iter, tol, lambda);
-    tsrvf_from_alignment(&karcher, argvals)
+    try_tsrvf_transform(data, argvals, max_iter, tol, lambda)
+        .unwrap_or_else(|_| nan_tsrvf(data.shape()))
+}
+
+/// Fallible counterpart of [`tsrvf_transform`]: same result on valid input.
+///
+/// # Errors
+///
+/// As [`try_karcher_mean`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{try_tsrvf_transform, tsrvf_transform};
+/// use fdars_core::simulation::{sim_fundata, EFunType, EValType};
+///
+/// let t: Vec<f64> = (0..30).map(|i| i as f64 / 29.0).collect();
+/// let data = sim_fundata(5, &t, 3, EFunType::Fourier, EValType::Exponential, Some(42));
+/// let r = try_tsrvf_transform(&data, &t, 5, 1e-3, 0.0).unwrap();
+/// assert_eq!(r, tsrvf_transform(&data, &t, 5, 1e-3, 0.0));
+///
+/// assert!(try_tsrvf_transform(&data, &t[..29], 5, 1e-3, 0.0).is_err());
+/// ```
+pub fn try_tsrvf_transform(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_iter: usize,
+    tol: f64,
+    lambda: f64,
+) -> Result<TsrvfResult, FdarError> {
+    let karcher = try_karcher_mean(data, argvals, max_iter, tol, lambda)?;
+    try_tsrvf_from_alignment(&karcher, argvals)
+}
+
+/// All-NaN result, not converged.
+fn nan_tsrvf((n, m): (usize, usize)) -> TsrvfResult {
+    TsrvfResult {
+        tangent_vectors: nan_matrix(n, m),
+        mean: vec![f64::NAN; m],
+        mean_srsf: vec![f64::NAN; m],
+        mean_srsf_norm: f64::NAN,
+        srsf_norms: vec![f64::NAN; n],
+        initial_values: vec![f64::NAN; n],
+        gammas: nan_matrix(n, m),
+        converged: false,
+    }
 }
 
 /// Compute TSRVF from a pre-computed Karcher mean alignment.
@@ -184,8 +234,30 @@ pub fn tsrvf_transform(
 /// * `argvals` — Evaluation points (length m)
 ///
 /// # Returns
-/// [`TsrvfResult`] containing tangent vectors and associated metadata.
+/// [`TsrvfResult`] containing tangent vectors and associated metadata. Input that
+/// [`try_tsrvf_from_alignment`] rejects makes every value NaN, with `converged = false`.
 pub fn tsrvf_from_alignment(karcher: &KarcherMeanResult, argvals: &[f64]) -> TsrvfResult {
+    try_tsrvf_from_alignment(karcher, argvals)
+        .unwrap_or_else(|_| nan_tsrvf(karcher.aligned_data.shape()))
+}
+
+/// Fallible counterpart of [`tsrvf_from_alignment`]: same result on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are no curves, fewer than 2 evaluation points, or
+///   `argvals` or a field of `karcher` does not match `karcher.aligned_data`.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not strictly
+///   increasing.
+pub fn try_tsrvf_from_alignment(
+    karcher: &KarcherMeanResult,
+    argvals: &[f64],
+) -> Result<TsrvfResult, FdarError> {
+    check_karcher(karcher, argvals)?;
+    Ok(log_map_tsrvf(karcher, argvals))
+}
+
+fn log_map_tsrvf(karcher: &KarcherMeanResult, argvals: &[f64]) -> TsrvfResult {
     let (n, m) = karcher.aligned_data.shape();
 
     // Step 1: Compute SRSFs of aligned data
@@ -278,8 +350,38 @@ pub fn tsrvf_from_alignment(karcher: &KarcherMeanResult, argvals: &[f64]) -> Tsr
 /// * `argvals` — Evaluation points (length m)
 ///
 /// # Returns
-/// FdMatrix of reconstructed aligned curves (n × m).
+/// FdMatrix of reconstructed aligned curves (n × m). Input that [`try_tsrvf_inverse`] rejects
+/// makes every value NaN.
 pub fn tsrvf_inverse(tsrvf: &TsrvfResult, argvals: &[f64]) -> FdMatrix {
+    let (n, m) = tsrvf.tangent_vectors.shape();
+    try_tsrvf_inverse(tsrvf, argvals).unwrap_or_else(|_| nan_matrix(n, m))
+}
+
+/// Fallible counterpart of [`tsrvf_inverse`]: same result on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are fewer than 2 evaluation points, or `argvals` or a
+///   field of `tsrvf` does not match `tsrvf.tangent_vectors`.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not strictly
+///   increasing.
+pub fn try_tsrvf_inverse(tsrvf: &TsrvfResult, argvals: &[f64]) -> Result<FdMatrix, FdarError> {
+    let (n, m) = tsrvf.tangent_vectors.shape();
+    check_alignment_grid(argvals, m)?;
+    check_finite_input(tsrvf.tangent_vectors.as_slice(), "tsrvf.tangent_vectors")?;
+    for (values, expected, parameter) in [
+        (&tsrvf.mean_srsf, m, "tsrvf.mean_srsf"),
+        (&tsrvf.srsf_norms, n, "tsrvf.srsf_norms"),
+        (&tsrvf.initial_values, n, "tsrvf.initial_values"),
+    ] {
+        check_length(values.len(), expected, parameter)?;
+        check_finite_input(values, parameter)?;
+    }
+    check_finite_value(tsrvf.mean_srsf_norm, "tsrvf.mean_srsf_norm")?;
+    Ok(tsrvf_inverse_unchecked(tsrvf, argvals))
+}
+
+fn tsrvf_inverse_unchecked(tsrvf: &TsrvfResult, argvals: &[f64]) -> FdMatrix {
     let (n, m) = tsrvf.tangent_vectors.shape();
 
     let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
@@ -306,7 +408,7 @@ pub fn tsrvf_inverse(tsrvf: &TsrvfResult, argvals: &[f64]) -> FdMatrix {
             let qi: Vec<f64> = qi_unit.iter().map(|&q| q * tsrvf.srsf_norms[i]).collect();
 
             // Reconstruct curve from SRSF using per-curve initial value
-            srsf_inverse(&qi, argvals, tsrvf.initial_values[i])
+            srsf_inverse_unchecked(&qi, argvals, tsrvf.initial_values[i])
         })
         .collect();
 
@@ -321,7 +423,8 @@ pub fn tsrvf_inverse(tsrvf: &TsrvfResult, argvals: &[f64]) -> FdMatrix {
 
 /// Full TSRVF pipeline with configurable transport method.
 ///
-/// Like [`tsrvf_transform`] but allows choosing the parallel transport method.
+/// Like [`tsrvf_transform`] but allows choosing the parallel transport method. Invalid input
+/// gives the same NaN result; [`try_tsrvf_transform_with_method`] returns an error instead.
 pub fn tsrvf_transform_with_method(
     data: &FdMatrix,
     argvals: &[f64],
@@ -330,8 +433,25 @@ pub fn tsrvf_transform_with_method(
     lambda: f64,
     method: TransportMethod,
 ) -> TsrvfResult {
-    let karcher = karcher_mean(data, argvals, max_iter, tol, lambda);
-    tsrvf_from_alignment_with_method(&karcher, argvals, method)
+    try_tsrvf_transform_with_method(data, argvals, max_iter, tol, lambda, method)
+        .unwrap_or_else(|_| nan_tsrvf(data.shape()))
+}
+
+/// Fallible counterpart of [`tsrvf_transform_with_method`]: same result on valid input.
+///
+/// # Errors
+///
+/// As [`try_karcher_mean`].
+pub fn try_tsrvf_transform_with_method(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_iter: usize,
+    tol: f64,
+    lambda: f64,
+    method: TransportMethod,
+) -> Result<TsrvfResult, FdarError> {
+    let karcher = try_karcher_mean(data, argvals, max_iter, tol, lambda)?;
+    try_tsrvf_from_alignment_with_method(&karcher, argvals, method)
 }
 
 /// Compute TSRVF from a pre-computed Karcher mean with configurable transport.
@@ -344,15 +464,41 @@ pub fn tsrvf_transform_with_method(
 /// `v` lies on the geodesic `qi → mu`, so its exact parallel transport is
 /// `log_mu(qi)`: all three methods agree up to round-off (the ladders are exact
 /// for geodesic-aligned vectors on the sphere).
+///
+/// Input that [`try_tsrvf_from_alignment_with_method`] rejects gives the NaN result described in
+/// [`tsrvf_from_alignment`].
 pub fn tsrvf_from_alignment_with_method(
     karcher: &KarcherMeanResult,
     argvals: &[f64],
     method: TransportMethod,
 ) -> TsrvfResult {
-    if method == TransportMethod::LogMap {
-        return tsrvf_from_alignment(karcher, argvals);
-    }
+    try_tsrvf_from_alignment_with_method(karcher, argvals, method)
+        .unwrap_or_else(|_| nan_tsrvf(karcher.aligned_data.shape()))
+}
 
+/// Fallible counterpart of [`tsrvf_from_alignment_with_method`]: same result on valid input.
+///
+/// # Errors
+///
+/// As [`try_tsrvf_from_alignment`].
+pub fn try_tsrvf_from_alignment_with_method(
+    karcher: &KarcherMeanResult,
+    argvals: &[f64],
+    method: TransportMethod,
+) -> Result<TsrvfResult, FdarError> {
+    check_karcher(karcher, argvals)?;
+    Ok(match method {
+        TransportMethod::LogMap => log_map_tsrvf(karcher, argvals),
+        _ => ladder_tsrvf(karcher, argvals, method),
+    })
+}
+
+/// TSRVF with a ladder transport (not [`TransportMethod::LogMap`]).
+fn ladder_tsrvf(
+    karcher: &KarcherMeanResult,
+    argvals: &[f64],
+    method: TransportMethod,
+) -> TsrvfResult {
     let (n, m) = karcher.aligned_data.shape();
     let aligned_srsf = srsf_transform(&karcher.aligned_data, argvals);
     let aligned_srsf = smooth_aligned_srsfs(&aligned_srsf, m);

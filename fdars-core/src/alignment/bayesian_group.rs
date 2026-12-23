@@ -172,7 +172,9 @@
 
 use super::karcher::sqrt_mean_inverse;
 use super::optim::{optimal_warp, WarpOptimConfig};
-use super::srsf::{reparameterize_curve, srsf_single};
+#[cfg(test)]
+use super::srsf::reparameterize_curve;
+use super::srsf::{reparameterize_curve_unchecked, srsf_single};
 use crate::error::FdarError;
 use crate::helpers::{gradient_uniform, linear_interp, trapz};
 use crate::iter_maybe_parallel;
@@ -860,7 +862,9 @@ impl Problem {
     fn q_on_grid(&self, i: usize) -> std::borrow::Cow<'_, [f64]> {
         match &self.q_grid {
             None => std::borrow::Cow::Borrowed(&self.q[i]),
-            Some(g) => std::borrow::Cow::Owned(reparameterize_curve(&self.q[i], &g[i], &self.t)),
+            Some(g) => {
+                std::borrow::Cow::Owned(reparameterize_curve_unchecked(&self.q[i], &g[i], &self.t))
+            }
         }
     }
 
@@ -918,7 +922,7 @@ impl Problem {
         gamma.iter_mut().for_each(|g| *g /= total);
         let scale = total.sqrt().recip();
         let psi: Vec<f64> = psi_raw.iter().map(|p| p * scale).collect();
-        let qg = reparameterize_curve(&self.q[i], self.q_abscissae(i), &gamma);
+        let qg = reparameterize_curve_unchecked(&self.q[i], self.q_abscissae(i), &gamma);
         let warped = qg.iter().zip(&psi).map(|(&a, &b)| a * b).collect();
         Some(Warp {
             coef,
@@ -986,7 +990,7 @@ fn centering_warp(warps: &[Warp], t: &[f64]) -> Vec<f64> {
 fn warp_srsf(q: &[f64], t: &[f64], gamma: &[f64]) -> Vec<f64> {
     let h = 1.0 / (t.len() - 1) as f64;
     let dg = gradient_uniform(gamma, h);
-    reparameterize_curve(q, t, gamma)
+    reparameterize_curve_unchecked(q, t, gamma)
         .iter()
         .zip(&dg)
         .map(|(&v, &d)| v * d.max(0.0).sqrt())
@@ -1146,7 +1150,7 @@ impl ChainState {
         let q_new = warp_srsf(&self.template, &prob.t, &gam_i);
         let mut new_warps = Vec::with_capacity(prob.n_curves());
         for (i, w) in self.warps.iter().enumerate() {
-            let g_new = reparameterize_curve(&w.gamma, &prob.t, &gam_i);
+            let g_new = reparameterize_curve_unchecked(&w.gamma, &prob.t, &gam_i);
             match prob.warp_from_coef(i, prob.coef_from_gamma(&g_new)) {
                 Some(nw) => new_warps.push(nw),
                 None => return,
@@ -1516,7 +1520,7 @@ fn realise(prob: &Problem, d: &Draw, center: bool) -> RealDraw {
     let gam_i = centering_warp(&warps, &prob.t);
     let gammas: Vec<Vec<f64>> = warps
         .iter()
-        .map(|w| reparameterize_curve(&w.gamma, &prob.t, &gam_i))
+        .map(|w| reparameterize_curve_unchecked(&w.gamma, &prob.t, &gam_i))
         .collect();
     RealDraw {
         psis: gammas.iter().map(|g| unit_psi(g, &prob.t)).collect(),
@@ -1759,7 +1763,7 @@ fn assemble(
     let tmpl = summarize_template(prob, &real, &out, f0, level);
     let mean_rows: Vec<Vec<f64>> = curves.iter().map(|c| c.mean.clone()).collect();
     let aligned: Vec<Vec<f64>> = (0..n)
-        .map(|i| reparameterize_curve(&data.row(i), argvals, &mean_rows[i]))
+        .map(|i| reparameterize_curve_unchecked(&data.row(i), argvals, &mean_rows[i]))
         .collect();
     let mut sigma2_draws: Vec<f64> = runs
         .iter()

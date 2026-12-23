@@ -4,8 +4,10 @@
 //! after elastic alignment. This provides a hierarchical decomposition
 //! of phase variability by sequentially projecting onto great subspheres.
 
+use super::checks::check_alignment_grid;
 use crate::elastic_fpca::{sphere_karcher_mean, warps_to_normalized_psi};
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::warping::{exp_map_sphere, inner_product_l2, inv_exp_map_sphere, l2_norm_l2};
 
@@ -154,6 +156,8 @@ fn project_to_subsphere(
 ///
 /// # Errors
 /// Returns `FdarError` if inputs are invalid.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn horiz_fpns(
     karcher: &KarcherMeanResult,
@@ -171,6 +175,8 @@ pub fn horiz_fpns(
             ),
         });
     }
+    check_alignment_grid(argvals, m)?;
+    check_finite_input(karcher.gammas.as_slice(), "karcher.gammas")?;
     let ncomp = ncomp.min(n - 1).min(m);
 
     let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();

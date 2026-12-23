@@ -1,16 +1,19 @@
 //! Karcher (Frechet) mean computation in the elastic metric.
 
+use super::checks::{check_band, check_curve_set, check_iterations, nan_karcher};
 use super::optim::{check_grid, optimal_warp, WarpOptimConfig};
 use super::set::apply_stored_warps;
-use super::srsf::{reparameterize_curve, srsf_inverse, srsf_transform};
+use super::srsf::{reparameterize_curve_unchecked, srsf_inverse_unchecked, srsf_transform};
 use super::{band_radius, KarcherMeanResult};
 use crate::error::FdarError;
 use crate::fdata::mean_1d;
 use crate::helpers::{gradient_uniform, linear_interp};
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::utility::check_not_negative;
 use crate::warping::{
-    exp_map_sphere, gam_to_psi, inv_exp_map_sphere, invert_gamma, l2_norm_l2, psi_to_gam,
+    exp_map_sphere, gam_to_psi, inv_exp_map_sphere, invert_gamma_unchecked, l2_norm_l2, psi_to_gam,
 };
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -79,7 +82,7 @@ pub(crate) fn sqrt_mean_inverse(gammas: &FdMatrix, argvals: &[f64]) -> Vec<f64> 
     }
 
     let gam_mu = psi_to_gam(&mu, &time);
-    let gam_inv = invert_gamma(&gam_mu, &time);
+    let gam_inv = invert_gamma_unchecked(&gam_mu, &time);
     gam_inv.iter().map(|&g| t0 + g * domain).collect()
 }
 
@@ -131,7 +134,7 @@ fn align_srsf_pair_cfg(
 /// `(γ, (q2∘γ)·√γ̇)` with γ̇ from finite differences.
 fn warp_srsf_by_gamma(q2: &[f64], argvals: &[f64], gamma: Vec<f64>) -> (Vec<f64>, Vec<f64>) {
     // Warp q2 by gamma and adjust by sqrt(gamma')
-    let q2_warped = reparameterize_curve(q2, argvals, &gamma);
+    let q2_warped = reparameterize_curve_unchecked(q2, argvals, &gamma);
 
     // Compute gamma' via finite differences
     let m = gamma.len();
@@ -215,7 +218,7 @@ fn pre_center_template(
     }
 
     let gam_inv = sqrt_mean_inverse(&init_gammas, argvals);
-    let mu_new = reparameterize_curve(mu, argvals, &gam_inv);
+    let mu_new = reparameterize_curve_unchecked(mu, argvals, &gam_inv);
     let mu_q_new = srsf_single(&mu_new, argvals);
     (mu_q_new, mu_new)
 }
@@ -232,7 +235,7 @@ fn post_center_results(
     let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
     let gam_inv_dev = gradient_uniform(&gam_inv, h);
 
-    let mu_q_warped = reparameterize_curve(mu_q, argvals, &gam_inv);
+    let mu_q_warped = reparameterize_curve_unchecked(mu_q, argvals, &gam_inv);
     let mu_q_centered: Vec<f64> = mu_q_warped
         .iter()
         .zip(gam_inv_dev.iter())
@@ -241,14 +244,14 @@ fn post_center_results(
 
     for i in 0..n {
         let gam_i: Vec<f64> = (0..m).map(|j| final_gammas[(i, j)]).collect();
-        let gam_centered = reparameterize_curve(&gam_i, argvals, &gam_inv);
+        let gam_centered = reparameterize_curve_unchecked(&gam_i, argvals, &gam_inv);
         for j in 0..m {
             final_gammas[(i, j)] = gam_centered[j];
         }
     }
 
     let initial_mean = mean_1d(data);
-    let mu = srsf_inverse(&mu_q_centered, argvals, initial_mean[0]);
+    let mu = srsf_inverse_unchecked(&mu_q_centered, argvals, initial_mean[0]);
     let final_aligned = apply_stored_warps(data, final_gammas, argvals);
     (mu, mu_q_centered, final_aligned)
 }
@@ -302,6 +305,9 @@ fn upsample_to_fine(coarse: &[f64], argvals_coarse: &[f64], argvals_fine: &[f64]
 /// [`KarcherMeanResult::aligned_mean`] for the pointwise mean of `aligned_data`
 /// (see [`KarcherMeanResult::mean`]).
 ///
+/// Input that [`try_karcher_mean`] rejects gives a result of the usual shape with every value NaN,
+/// `n_iter = 0` and `converged = false`.
+///
 /// # Examples
 ///
 /// ```
@@ -323,14 +329,45 @@ pub fn karcher_mean(
     tol: f64,
     lambda: f64,
 ) -> KarcherMeanResult {
-    karcher_mean_impl(
-        data,
-        argvals,
-        max_iter,
-        tol,
-        &WarpOptimConfig::classic_dp(lambda),
-        0.0,
-    )
+    try_karcher_mean(data, argvals, max_iter, tol, lambda)
+        .unwrap_or_else(|_| nan_karcher(data.shape()))
+}
+
+/// Fallible counterpart of [`karcher_mean`]: same result on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are no curves, fewer than 2 evaluation points,
+///   `argvals` has not one value per column, or `max_iter` is 0.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not strictly
+///   increasing, `tol` is NaN, or `lambda` is negative.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{karcher_mean, try_karcher_mean};
+/// use fdars_core::simulation::{sim_fundata, EFunType, EValType};
+///
+/// let t: Vec<f64> = (0..30).map(|i| i as f64 / 29.0).collect();
+/// let mut data = sim_fundata(5, &t, 3, EFunType::Fourier, EValType::Exponential, Some(42));
+/// let mean = try_karcher_mean(&data, &t, 5, 1e-3, 0.0).unwrap();
+/// assert_eq!(mean, karcher_mean(&data, &t, 5, 1e-3, 0.0));
+///
+/// // One NaN makes the mean of all curves unknown.
+/// data[(2, 7)] = f64::NAN;
+/// assert!(try_karcher_mean(&data, &t, 5, 1e-3, 0.0).is_err());
+/// let nan = karcher_mean(&data, &t, 5, 1e-3, 0.0);
+/// assert!(nan.mean.iter().all(|v| v.is_nan()) && !nan.converged);
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_karcher_mean(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_iter: usize,
+    tol: f64,
+    lambda: f64,
+) -> Result<KarcherMeanResult, FdarError> {
+    try_karcher_mean_banded(data, argvals, max_iter, tol, lambda, 0.0)
 }
 
 /// Karcher (Fréchet) mean in the elastic metric, confining every alignment to a
@@ -341,6 +378,9 @@ pub fn karcher_mean(
 /// which bounds the per-alignment DP cost. The band is applied on every grid
 /// (including the internal coarse-to-fine downsampled grid). `band_frac ≤ 0` or
 /// `≥ 1` reproduces the unbanded [`karcher_mean`].
+///
+/// Input that [`try_karcher_mean_banded`] rejects gives a result of the usual shape with every value NaN,
+/// `n_iter = 0` and `converged = false`.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn karcher_mean_banded(
     data: &FdMatrix,
@@ -350,14 +390,36 @@ pub fn karcher_mean_banded(
     lambda: f64,
     band_frac: f64,
 ) -> KarcherMeanResult {
-    karcher_mean_impl(
+    try_karcher_mean_banded(data, argvals, max_iter, tol, lambda, band_frac)
+        .unwrap_or_else(|_| nan_karcher(data.shape()))
+}
+
+/// Fallible counterpart of [`karcher_mean_banded`]: same result on valid input.
+///
+/// # Errors
+///
+/// As [`try_karcher_mean`], and [`FdarError::InvalidParameter`] if `band_frac` is NaN.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_karcher_mean_banded(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_iter: usize,
+    tol: f64,
+    lambda: f64,
+    band_frac: f64,
+) -> Result<KarcherMeanResult, FdarError> {
+    check_curve_set(data, argvals)?;
+    check_iterations(max_iter, tol)?;
+    check_not_negative(lambda, "lambda")?;
+    check_band(band_frac)?;
+    Ok(karcher_mean_impl(
         data,
         argvals,
         max_iter,
         tol,
         &WarpOptimConfig::classic_dp(lambda),
         band_frac,
-    )
+    ))
 }
 
 /// Karcher (Fréchet) mean in the elastic metric with an opt-in Sakoe–Chiba band.
@@ -379,6 +441,9 @@ pub fn karcher_mean_banded(
 ///
 /// Existing callers of [`karcher_mean`] are unaffected; this wrapper adds a new
 /// optional control path without changing any existing signature or default.
+///
+/// Input that [`try_karcher_mean_with_band`] rejects gives a result of the usual shape with every value NaN,
+/// `n_iter = 0` and `converged = false`.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn karcher_mean_with_band(
     data: &FdMatrix,
@@ -388,12 +453,36 @@ pub fn karcher_mean_with_band(
     lambda: f64,
     band_frac: Option<f64>,
 ) -> KarcherMeanResult {
-    karcher_mean_impl(
+    karcher_mean_banded(
         data,
         argvals,
         max_iter,
         tol,
-        &WarpOptimConfig::classic_dp(lambda),
+        lambda,
+        band_frac.unwrap_or(0.0),
+    )
+}
+
+/// Fallible counterpart of [`karcher_mean_with_band`]: same result on valid input.
+///
+/// # Errors
+///
+/// As [`try_karcher_mean_banded`].
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_karcher_mean_with_band(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_iter: usize,
+    tol: f64,
+    lambda: f64,
+    band_frac: Option<f64>,
+) -> Result<KarcherMeanResult, FdarError> {
+    try_karcher_mean_banded(
+        data,
+        argvals,
+        max_iter,
+        tol,
+        lambda,
         band_frac.unwrap_or(0.0),
     )
 }
@@ -407,9 +496,10 @@ pub fn karcher_mean_with_band(
 /// [`karcher_mean`]`(data, argvals, max_iter, tol, cfg.lambda)`.
 ///
 /// # Errors
-/// [`FdarError::InvalidDimension`] if `data` has no rows or `argvals` does not
-/// match `data.ncols()` (or has < 2 points); [`FdarError::InvalidParameter`]
-/// for a non-increasing `argvals` or an invalid `cfg`.
+/// [`FdarError::InvalidDimension`] if `data` has no rows, `argvals` does not
+/// match `data.ncols()` (or has < 2 points) or `max_iter` is 0;
+/// [`FdarError::InvalidParameter`] for a non-increasing `argvals`, a NaN or
+/// infinite value, a NaN `tol` or an invalid `cfg`.
 ///
 /// # Examples
 ///
@@ -447,6 +537,8 @@ pub fn karcher_mean_with_config(
     }
     check_grid(argvals, data.ncols(), "data")?;
     cfg.validate()?;
+    check_finite_input(data.as_slice(), "data")?;
+    check_iterations(max_iter, tol)?;
     Ok(karcher_mean_impl(data, argvals, max_iter, tol, cfg, 0.0))
 }
 
@@ -529,7 +621,7 @@ pub(super) fn karcher_mean_impl(
 
         // Upsample coarse mu_q to fine grid
         mu_q = upsample_to_fine(&mu_q_c, &argvals_coarse, argvals);
-        mu = srsf_inverse(&mu_q, argvals, mu[0]);
+        mu = srsf_inverse_unchecked(&mu_q, argvals, mu[0]);
     }
 
     // Phase 2: fine iterations (or all iterations if m <= 50)
@@ -554,7 +646,7 @@ pub(super) fn karcher_mean_impl(
         }
 
         mu_q = mu_q_new;
-        mu = srsf_inverse(&mu_q, argvals, mu[0]);
+        mu = srsf_inverse_unchecked(&mu_q, argvals, mu[0]);
     }
 
     // If coarse converged but no fine iterations ran, do one fine pass for final_gammas

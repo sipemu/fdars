@@ -1,10 +1,14 @@
 //! Registration failure detection and alignment diagnostics.
 
-use super::quality::{warp_complexity, warp_smoothness};
+use super::checks::{check_alignment_grid, check_curve_set, check_karcher};
+use super::quality::warp_smoothness_unchecked;
 use super::{AlignmentResult, KarcherMeanResult};
 use crate::error::FdarError;
 use crate::helpers::simpsons_weights;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::utility::check_length;
+use crate::warping::phase_distance_unchecked;
 
 // ─── Types ───────────────────────────────────────────────────────────────────
 
@@ -102,8 +106,8 @@ fn build_diagnostic(
     residual: f64,
     config: &DiagnosticConfig,
 ) -> AlignmentDiagnostic {
-    let wc = warp_complexity(gamma, argvals);
-    let ws = warp_smoothness(gamma, argvals);
+    let wc = phase_distance_unchecked(gamma, argvals);
+    let ws = warp_smoothness_unchecked(gamma, argvals);
     let non_mono = is_non_monotone(gamma);
 
     let distance_ratio = if pre_distance > 1e-15 {
@@ -170,7 +174,9 @@ fn build_diagnostic(
 /// * `config`  — Diagnostic thresholds.
 ///
 /// # Errors
-/// Returns `FdarError::InvalidDimension` on shape mismatches.
+/// Returns `FdarError::InvalidDimension` on shape mismatches and
+/// `FdarError::InvalidParameter` if a value of `data` or `karcher` is NaN or infinite or
+/// `argvals` is not strictly increasing.
 pub fn diagnose_alignment(
     data: &FdMatrix,
     karcher: &KarcherMeanResult,
@@ -212,6 +218,10 @@ pub fn diagnose_alignment(
         });
     }
 
+    if n > 0 {
+        check_curve_set(data, argvals)?;
+        check_karcher(karcher, argvals)?;
+    }
     let weights = simpsons_weights(argvals);
 
     let mut diagnostics = Vec::with_capacity(n);
@@ -255,6 +265,10 @@ pub fn diagnose_alignment(
 /// Examines the warp produced by [`super::pairwise::elastic_align_pair`] and
 /// checks for over-alignment, under-alignment, non-monotonicity, and excessive
 /// bending energy.
+///
+/// Input that [`try_diagnose_pairwise`] rejects gives NaN numbers and `flagged = true`, with the
+/// reason in `issues`; `is_under_aligned`, `is_over_aligned` and `has_non_monotone` are then
+/// `false` and mean nothing.
 pub fn diagnose_pairwise(
     f1: &[f64],
     f2: &[f64],
@@ -262,6 +276,47 @@ pub fn diagnose_pairwise(
     argvals: &[f64],
     config: &DiagnosticConfig,
 ) -> AlignmentDiagnostic {
+    try_diagnose_pairwise(f1, f2, result, argvals, config).unwrap_or_else(|e| AlignmentDiagnostic {
+        curve_index: 0,
+        warp_complexity: f64::NAN,
+        warp_smoothness: f64::NAN,
+        is_under_aligned: false,
+        is_over_aligned: false,
+        has_non_monotone: false,
+        residual: f64::NAN,
+        distance_ratio: f64::NAN,
+        flagged: true,
+        issues: vec![format!("not diagnosed: {e}")],
+    })
+}
+
+/// Fallible counterpart of [`diagnose_pairwise`]: same result on valid input. A warp that decreases
+/// is valid and gets flagged.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are fewer than 2 evaluation points or a curve, the
+///   warp or the aligned curve has not one value per evaluation point.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not strictly
+///   increasing.
+pub fn try_diagnose_pairwise(
+    f1: &[f64],
+    f2: &[f64],
+    result: &AlignmentResult,
+    argvals: &[f64],
+    config: &DiagnosticConfig,
+) -> Result<AlignmentDiagnostic, FdarError> {
+    let m = argvals.len();
+    check_alignment_grid(argvals, m)?;
+    for (values, parameter) in [
+        (f1, "f1"),
+        (f2, "f2"),
+        (&result.gamma, "result.gamma"),
+        (&result.f_aligned, "result.f_aligned"),
+    ] {
+        check_length(values.len(), m, parameter)?;
+        check_finite_input(values, parameter)?;
+    }
     let weights = simpsons_weights(argvals);
 
     // Pre-alignment L2 distance
@@ -270,7 +325,14 @@ pub fn diagnose_pairwise(
     // Post-alignment residual: ||f1 - f2_aligned||
     let residual = weighted_l2(f1, &result.f_aligned, &weights);
 
-    build_diagnostic(0, &result.gamma, argvals, pre_distance, residual, config)
+    Ok(build_diagnostic(
+        0,
+        &result.gamma,
+        argvals,
+        pre_distance,
+        residual,
+        config,
+    ))
 }
 
 #[cfg(test)]

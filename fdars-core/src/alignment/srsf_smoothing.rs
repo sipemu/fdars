@@ -21,6 +21,8 @@
 
 use super::srsf::srsf_transform;
 use crate::error::FdarError;
+use crate::grid::validate_argvals;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::smooth_basis::{bspline_penalty_matrix, smooth_basis, BasisType, FdPar};
 
@@ -55,6 +57,8 @@ pub enum SrsfSmoothing {
 /// [`FdarError::InvalidDimension`] if `argvals.len() != m`, `n == 0`, or `m`
 /// is too small for the method (`BoxFilter`: `m >= 3`; `SmoothingSpline`:
 /// `m >= 4`); [`FdarError::ComputationFailed`] if no spline fit succeeds.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 ///
 /// # Example
 /// ```
@@ -149,7 +153,8 @@ fn validate(data: &FdMatrix, argvals: &[f64], smoothing: &SrsfSmoothing) -> Resu
             actual: format!("ncols = {m}"),
         });
     }
-    Ok(())
+    validate_argvals(argvals, m)?;
+    check_finite_input(data.as_slice(), "data")
 }
 
 /// fdasrvf `smooth.data`: vectorised `(1,2,1)/4` sweeps, endpoints fixed.

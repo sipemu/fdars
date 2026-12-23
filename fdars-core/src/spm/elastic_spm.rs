@@ -54,8 +54,9 @@
 //!   elastic alignment; increase toward 1.0 to penalize warping and preserve
 //!   more amplitude structure.
 
-use crate::alignment::{align_to_target, karcher_mean};
+use crate::alignment::{align_to_target, try_align_to_target, try_karcher_mean};
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::new_data::check_curve_length;
 
@@ -182,7 +183,8 @@ pub struct ElasticSpmMonitorResult {
 ///   improving convergence at the cost of incomplete alignment.
 /// - (d) Fall back to standard `spm_phase1` which monitors without alignment.
 ///
-/// Returns `InvalidParameter` if `align_lambda` is outside [0, 1].
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not strictly
+/// increasing, or `align_lambda` is outside [0, 1].
 ///
 /// # Example
 /// ```no_run
@@ -235,13 +237,13 @@ pub fn elastic_spm_phase1(
     }
 
     // Step 1: Karcher mean
-    let km_result = karcher_mean(
+    let km_result = try_karcher_mean(
         data,
         argvals,
         config.max_karcher_iterations,
         config.karcher_tolerance,
         config.align_lambda,
-    );
+    )?;
 
     // Step 2: Align all to Karcher mean
     let alignment = align_to_target(data, &km_result.mean, argvals, config.align_lambda);
@@ -305,6 +307,8 @@ pub fn elastic_spm_phase1(
 ///
 /// Returns [`FdarError::InvalidDimension`] if `new_data` or `argvals` does not have the training
 /// grid length, and errors from alignment or monitoring.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 #[must_use = "monitoring result should not be discarded"]
 pub fn elastic_spm_monitor(
     chart: &ElasticSpmChart,
@@ -322,12 +326,13 @@ pub fn elastic_spm_monitor(
     check_curve_length(argvals.len(), m, "argvals")?;
 
     // Align new data to Karcher mean
-    let alignment = align_to_target(
+    check_finite_input(new_data.as_slice(), "new_data")?;
+    let alignment = try_align_to_target(
         new_data,
         &chart.karcher_mean,
         argvals,
         chart.config.align_lambda,
-    );
+    )?;
 
     // Monitor amplitude
     let amplitude = spm_monitor(&chart.amplitude_chart, &alignment.aligned_data, argvals)?;

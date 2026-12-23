@@ -1,7 +1,9 @@
 //! Elastic logistic regression for binary classification.
 
 use crate::alignment::{dp_alignment_core, srsf_transform};
+use crate::grid::validate_argvals;
 use crate::helpers::simpsons_weights;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_curve_length, check_grid_length, NO_LABEL};
 
@@ -51,6 +53,8 @@ pub struct ElasticLogisticResult {
 ///
 /// Returns [`crate::FdarError::InvalidDimension`] if `n < 2`, `m < 2`,
 /// `y.len() != n`, or `argvals.len() != m`.
+/// Returns [`crate::FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not
+/// strictly increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_logistic(
     data: &FdMatrix,
@@ -75,6 +79,9 @@ pub fn elastic_logistic(
             ),
         });
     }
+
+    validate_argvals(argvals, m)?;
+    check_finite_input(data.as_slice(), "data")?;
 
     let weights = simpsons_weights(argvals);
     let q_all = srsf_transform(data, argvals);

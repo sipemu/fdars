@@ -16,9 +16,13 @@
 //!   Bayesian nonparametrics. *ICML*.
 //! - Tucker, J. D. fdasrsf / fdasrvf `dpmeans_align`.
 
+use super::checks::check_curve_set;
 use super::karcher::sqrt_mean_inverse;
 use super::optim::{optimal_warp, WarpOptimConfig};
-use super::srsf::{compose_warps, reparameterize_curve, srsf_inverse, srsf_single, srsf_transform};
+use super::srsf::{
+    compose_warps_unchecked, reparameterize_curve_unchecked, srsf_inverse_unchecked, srsf_single,
+    srsf_transform,
+};
 use crate::error::FdarError;
 use crate::helpers::trapz;
 use crate::iter_maybe_parallel;
@@ -125,7 +129,7 @@ impl Problem<'_> {
                 } else {
                     t.to_vec()
                 };
-                let fw = reparameterize_curve(&self.f[i], t, &gam);
+                let fw = reparameterize_curve_unchecked(&self.f[i], t, &gam);
                 let qw = srsf_single(&fw, t);
                 let d = l2_dist(&qw, tq, t);
                 (gam, fw, qw, d)
@@ -298,9 +302,9 @@ fn normalize_and_update(st: &mut State, asg: &mut Assigned, t: &[f64]) -> Vec<Ve
         let mut tq = vec![0.0; m];
         let mut f0 = 0.0;
         for &i in &idx {
-            asg.fw[i] = reparameterize_curve(&asg.fw[i], t, &gi);
+            asg.fw[i] = reparameterize_curve_unchecked(&asg.fw[i], t, &gi);
             asg.qw[i] = srsf_single(&asg.fw[i], t);
-            asg.gam[i] = compose_warps(&asg.gam[i], &gi, t);
+            asg.gam[i] = compose_warps_unchecked(&asg.gam[i], &gi, t);
             for j in 0..m {
                 tq[j] += asg.qw[i][j];
             }
@@ -308,7 +312,7 @@ fn normalize_and_update(st: &mut State, asg: &mut Assigned, t: &[f64]) -> Vec<Ve
         }
         let cnt = idx.len() as f64;
         tq.iter_mut().for_each(|x| *x /= cnt);
-        st.templates[c] = srsf_inverse(&tq, t, f0 / cnt);
+        st.templates[c] = srsf_inverse_unchecked(&tq, t, f0 / cnt);
         st.templates_q[c] = tq;
         gam_inv.push(gi);
     }
@@ -341,6 +345,7 @@ fn validate(data: &FdMatrix, argvals: &[f64], cfg: &DpMeansConfig) -> Result<(),
             actual: format!("length {}", argvals.len()),
         });
     }
+    check_curve_set(data, argvals)?;
     validate_params(cfg)
 }
 
@@ -418,6 +423,8 @@ fn initial_state(p: &Problem<'_>) -> State {
 /// [`FdarError::InvalidDimension`] if n < 2, m < 3 or `argvals` length
 /// differs; [`FdarError::InvalidParameter`] for a negative/non-finite
 /// penalty or lambda, `max_iter == 0` or negative `tol`.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+/// increasing.
 ///
 /// # Examples
 ///

@@ -13,7 +13,9 @@
 //! `beta` is the shape index function, `h` is a link function, `g` captures
 //! the amplitude (mean-level) effect, and `f0_i` is the mean of curve `i`.
 
-use crate::alignment::{compose_warps, dp_alignment_core, sqrt_mean_inverse, srsf_transform};
+use crate::alignment::{
+    compose_warps_unchecked, dp_alignment_core, sqrt_mean_inverse, srsf_transform,
+};
 use crate::basis::fourier_basis;
 use crate::helpers::simpsons_weights;
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
@@ -462,7 +464,7 @@ fn center_warps(gammas: &mut FdMatrix, argvals: &[f64]) {
     let gam_mu = sqrt_mean_inverse(gammas, argvals);
     for i in 0..n {
         let gam_i: Vec<f64> = (0..m).map(|j| gammas[(i, j)]).collect();
-        let composed = compose_warps(&gam_i, &gam_mu, argvals);
+        let composed = compose_warps_unchecked(&gam_i, &gam_mu, argvals);
         for j in 0..m {
             gammas[(i, j)] = composed[j];
         }

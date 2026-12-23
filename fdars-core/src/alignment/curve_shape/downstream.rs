@@ -14,7 +14,7 @@ use crate::alignment::OutlierThreshold;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::matrix::{FdCurveSet, FdMatrix};
-use crate::warping::phase_distance;
+use crate::warping::phase_distance_unchecked;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -270,7 +270,7 @@ fn pairwise_amp_phase(
         .map(|(i, j)| {
             let c = align_to_srvf(&prepared[i].q, &prepared[j].beta, cfg, grid);
             let amp = total_distance(c.distance, prepared[i].length, prepared[j].length, cfg);
-            (amp, phase_distance(&c.gamma, &grid.t))
+            (amp, phase_distance_unchecked(&c.gamma, &grid.t))
         })
         .collect();
     let mut amp = FdMatrix::zeros(n, n);
@@ -512,7 +512,7 @@ pub fn curve_shape_outlier_detection(
     let m = centre.gammas.ncols();
     let t: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
     let phase_distances = (0..centre.gammas.nrows())
-        .map(|i| phase_distance(&centre.gammas.row(i), &t))
+        .map(|i| phase_distance_unchecked(&centre.gammas.row(i), &t))
         .collect();
     let threshold = match config.threshold_method {
         OutlierThreshold::TukeyFence { k } => tukey_fence(&distances, k),

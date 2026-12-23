@@ -332,11 +332,20 @@ pub struct ExpFamRegistration {
 impl ExpFamRegistration {
     /// Registered data: the input values on the registered times `t̂`.
     ///
-    /// # Panics
-    ///
-    /// Panics if `data` is not the data that was registered.
+    /// If `data` does not have the curves and numbers of points that were registered, the values
+    /// are NaN. [`Self::try_registered_data`] returns an error instead.
     #[must_use]
     pub fn registered_data(&self, data: &IrregFdata) -> IrregFdata {
+        registered(&self.t_hat, data).unwrap_or_else(|_| registered_nan(&self.t_hat))
+    }
+
+    /// Fallible counterpart of `registered_data`: same result for the registered data.
+    ///
+    /// # Errors
+    ///
+    /// [`FdarError::InvalidDimension`] if `data` has another number of curves, or a curve another
+    /// number of points, than the registered data.
+    pub fn try_registered_data(&self, data: &IrregFdata) -> Result<IrregFdata, FdarError> {
         registered(&self.t_hat, data)
     }
 }
@@ -364,20 +373,55 @@ pub struct RegisterFpcaResult {
 impl RegisterFpcaResult {
     /// Registered data: the input values on the registered times `t̂`.
     ///
-    /// # Panics
-    ///
-    /// Panics if `data` is not the data that was registered.
+    /// If `data` does not have the curves and numbers of points that were registered, the values
+    /// are NaN. [`Self::try_registered_data`] returns an error instead.
     #[must_use]
     pub fn registered_data(&self, data: &IrregFdata) -> IrregFdata {
+        registered(&self.registration.t_hat, data)
+            .unwrap_or_else(|_| registered_nan(&self.registration.t_hat))
+    }
+
+    /// Fallible counterpart of `registered_data`: same result for the registered data.
+    ///
+    /// # Errors
+    ///
+    /// [`FdarError::InvalidDimension`] if `data` has another number of curves, or a curve another
+    /// number of points, than the registered data.
+    pub fn try_registered_data(&self, data: &IrregFdata) -> Result<IrregFdata, FdarError> {
         registered(&self.registration.t_hat, data)
     }
 }
 
-fn registered(t_hat: &[Vec<f64>], data: &IrregFdata) -> IrregFdata {
+fn registered_nan(t_hat: &[Vec<f64>]) -> IrregFdata {
+    let values: Vec<Vec<f64>> = t_hat.iter().map(|t| vec![f64::NAN; t.len()]).collect();
+    IrregFdata::from_lists(t_hat, &values)
+}
+
+fn registered(t_hat: &[Vec<f64>], data: &IrregFdata) -> Result<IrregFdata, FdarError> {
+    let mismatch = |expected: String, actual: String| FdarError::InvalidDimension {
+        parameter: "data",
+        expected,
+        actual,
+    };
+    if data.n_obs() != t_hat.len() {
+        return Err(mismatch(
+            format!("{} curves", t_hat.len()),
+            data.n_obs().to_string(),
+        ));
+    }
+    for (i, t) in t_hat.iter().enumerate() {
+        let points = data.get_obs(i).1.len();
+        if points != t.len() {
+            return Err(mismatch(
+                format!("{} points in curve {i}", t.len()),
+                points.to_string(),
+            ));
+        }
+    }
     let values: Vec<Vec<f64>> = (0..data.n_obs())
         .map(|i| data.get_obs(i).1.to_vec())
         .collect();
-    IrregFdata::from_lists(t_hat, &values)
+    Ok(IrregFdata::from_lists(t_hat, &values))
 }
 
 /// Template used by one registration pass.

@@ -1,12 +1,16 @@
 //! Pairwise elastic alignment, distance computation, and distance matrices.
 
+use super::checks::{check_band, check_matrix_params, nan_pair};
+use super::constrained::validate_pair_inputs;
 use super::optim::{check_grid, optimal_warp, WarpOptimConfig};
-use super::srsf::{reparameterize_curve, srsf_single, srsf_transform};
+use super::srsf::{reparameterize_curve_unchecked, srsf_single, srsf_transform};
 use super::{band_radius, AlignmentResult};
 use crate::error::FdarError;
 use crate::helpers::{l2_distance, simpsons_weights};
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::metric::checks::Distances;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -37,8 +41,10 @@ use rayon::iter::ParallelIterator;
 /// This function does not return errors. If `f1`, `f2` and `argvals` differ in
 /// length it no longer panics (GH #114) but returns a NaN-flagged result: `gamma`
 /// is the identity (`argvals`), `f_aligned` is all NaN (length `argvals.len()`)
-/// and `distance` is NaN. Use [`try_elastic_align_pair`] to get a contextual
-/// [`FdarError`] instead.
+/// and `distance` is NaN. A NaN or infinite value, an `argvals` with fewer than 2
+/// points or that is not strictly increasing, and a NaN `lambda` make every value
+/// NaN, `gamma` included. A negative `lambda` is no penalty, as before. Use
+/// [`try_elastic_align_pair`] to get a contextual [`FdarError`] in all these cases.
 ///
 /// # Examples
 ///
@@ -57,16 +63,8 @@ pub fn elastic_align_pair(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) 
     if let Some(r) = mismatched_pair_result(f1, f2, argvals) {
         return r;
     }
-    let q1 = srsf_single(f1, argvals);
-    let q2 = srsf_single(f2, argvals);
-    elastic_align_pair_from_srsf(
-        f2,
-        &q1,
-        &q2,
-        argvals,
-        None,
-        &WarpOptimConfig::classic_dp(lambda),
-    )
+    let lambda = if lambda < 0.0 { 0.0 } else { lambda };
+    try_elastic_align_pair(f1, f2, argvals, lambda).unwrap_or_else(|_| nan_pair(argvals.len()))
 }
 
 /// Align curve f2 to curve f1, confining the warp to a Sakoe–Chiba band.
@@ -78,8 +76,8 @@ pub fn elastic_align_pair(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) 
 /// at the cost of disallowing warps larger than the band. `band_frac ≤ 0` or
 /// `≥ 1` falls back to the full unbanded search.
 ///
-/// Curves whose length differs from `argvals.len()` give the NaN-flagged result
-/// described in [`elastic_align_pair`] instead of a panic.
+/// Invalid input, including a NaN `band_frac` and a negative `lambda`, gives the NaN results
+/// described in [`elastic_align_pair`]; [`try_elastic_align_pair_banded`] returns an error instead.
 ///
 /// # Examples
 ///
@@ -104,17 +102,35 @@ pub fn elastic_align_pair_banded(
     if let Some(r) = mismatched_pair_result(f1, f2, argvals) {
         return r;
     }
+    try_elastic_align_pair_banded(f1, f2, argvals, lambda, band_frac)
+        .unwrap_or_else(|_| nan_pair(argvals.len()))
+}
+
+/// Fallible counterpart of [`elastic_align_pair_banded`]: same result on valid input.
+///
+/// # Errors
+/// As [`try_elastic_align_pair`], and [`FdarError::InvalidParameter`] if `band_frac` is NaN.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_align_pair_banded(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    lambda: f64,
+    band_frac: f64,
+) -> Result<AlignmentResult, FdarError> {
+    validate_pair_inputs(f1, f2, argvals, lambda)?;
+    check_band(band_frac)?;
     let q1 = srsf_single(f1, argvals);
     let q2 = srsf_single(f2, argvals);
     let band = band_radius(band_frac, argvals.len());
-    elastic_align_pair_from_srsf(
+    Ok(elastic_align_pair_from_srsf(
         f2,
         &q1,
         &q2,
         argvals,
         band,
         &WarpOptimConfig::classic_dp(lambda),
-    )
+    ))
 }
 
 /// NaN-flagged result of the infallible pairwise functions for curves whose
@@ -175,8 +191,13 @@ pub fn try_elastic_align_pair(
     argvals: &[f64],
     lambda: f64,
 ) -> Result<AlignmentResult, FdarError> {
-    super::constrained::validate_pair_inputs(f1, f2, argvals, lambda)?;
-    Ok(elastic_align_pair(f1, f2, argvals, lambda))
+    validate_pair_inputs(f1, f2, argvals, lambda)?;
+    Ok(align_pair_cfg(
+        f1,
+        f2,
+        argvals,
+        &WarpOptimConfig::classic_dp(lambda),
+    ))
 }
 
 /// Compute the elastic distance between two curves.
@@ -188,6 +209,8 @@ pub fn try_elastic_align_pair(
 /// * `f2` — Second curve (length m)
 /// * `argvals` — Evaluation points (length m)
 /// * `lambda` — Penalty weight on warp deviation from identity (0.0 = no penalty)
+///
+/// Input that [`try_elastic_distance`] rejects gives NaN.
 ///
 /// # Examples
 ///
@@ -202,13 +225,46 @@ pub fn try_elastic_align_pair(
 /// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_distance(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) -> f64 {
-    elastic_align_pair(f1, f2, argvals, lambda).distance
+    try_elastic_distance(f1, f2, argvals, lambda).unwrap_or(f64::NAN)
+}
+
+/// Fallible counterpart of [`elastic_distance`]: same distance on valid input.
+///
+/// # Errors
+/// As [`try_elastic_align_pair`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{elastic_distance, try_elastic_distance};
+///
+/// let t: Vec<f64> = (0..20).map(|i| i as f64 / 19.0).collect();
+/// let f1: Vec<f64> = t.iter().map(|&s| (s * 6.0).sin()).collect();
+/// let mut f2: Vec<f64> = t.iter().map(|&s| ((s + 0.1) * 6.0).sin()).collect();
+/// assert_eq!(
+///     try_elastic_distance(&f1, &f2, &t, 0.0).unwrap(),
+///     elastic_distance(&f1, &f2, &t, 0.0)
+/// );
+///
+/// f2[3] = f64::NAN;
+/// assert!(try_elastic_distance(&f1, &f2, &t, 0.0).is_err());
+/// assert!(elastic_distance(&f1, &f2, &t, 0.0).is_nan());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_distance(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    lambda: f64,
+) -> Result<f64, FdarError> {
+    try_elastic_align_pair(f1, f2, argvals, lambda).map(|r| r.distance)
 }
 
 /// Elastic distance between two curves using a Sakoe–Chiba band.
 ///
 /// Shorthand for [`elastic_align_pair_banded`] returning only the distance.
-/// See that function for the meaning of `band_frac`.
+/// See that function for the meaning of `band_frac`. Input that
+/// [`try_elastic_distance_banded`] rejects gives NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_distance_banded(
     f1: &[f64],
@@ -218,6 +274,21 @@ pub fn elastic_distance_banded(
     band_frac: f64,
 ) -> f64 {
     elastic_align_pair_banded(f1, f2, argvals, lambda, band_frac).distance
+}
+
+/// Fallible counterpart of [`elastic_distance_banded`]: same distance on valid input.
+///
+/// # Errors
+/// As [`try_elastic_align_pair_banded`].
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_distance_banded(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    lambda: f64,
+    band_frac: f64,
+) -> Result<f64, FdarError> {
+    try_elastic_align_pair_banded(f1, f2, argvals, lambda, band_frac).map(|r| r.distance)
 }
 
 // ─── Configurable optimiser / in-objective penalty ───────────────────────────
@@ -238,7 +309,8 @@ pub fn elastic_distance_banded(
 /// # Errors
 /// [`FdarError::InvalidDimension`] if `f1`, `f2` and `argvals` differ in length
 /// or have fewer than 2 points; [`FdarError::InvalidParameter`] if `argvals` is
-/// not strictly increasing or `cfg` is invalid ([`WarpOptimConfig::validate`]).
+/// not strictly increasing, a value is NaN or infinite, or `cfg` is invalid
+/// ([`WarpOptimConfig::validate`]).
 ///
 /// # Examples
 ///
@@ -273,11 +345,9 @@ pub fn elastic_align_pair_with_config(
     check_grid(argvals, f1.len(), "f1")?;
     check_grid(argvals, f2.len(), "f2")?;
     cfg.validate()?;
-    let q1 = srsf_single(f1, argvals);
-    let q2 = srsf_single(f2, argvals);
-    Ok(elastic_align_pair_from_srsf(
-        f2, &q1, &q2, argvals, None, cfg,
-    ))
+    check_finite_input(f1, "f1")?;
+    check_finite_input(f2, "f2")?;
+    Ok(align_pair_cfg(f1, f2, argvals, cfg))
 }
 
 /// Elastic distance between two curves under a [`WarpOptimConfig`].
@@ -317,7 +387,7 @@ pub fn elastic_distance_with_config(
 ///
 /// # Errors
 /// [`FdarError::InvalidDimension`] / [`FdarError::InvalidParameter`] for a
-/// mismatched or non-increasing `argvals` or an invalid `cfg`.
+/// mismatched or non-increasing `argvals`, a NaN or infinite value or an invalid `cfg`.
 ///
 /// # Examples
 ///
@@ -348,6 +418,7 @@ pub fn elastic_self_distance_matrix_with_config(
 ) -> Result<FdMatrix, FdarError> {
     check_grid(argvals, data.ncols(), "data")?;
     cfg.validate()?;
+    check_finite_input(data.as_slice(), "data")?;
     Ok(self_distance_matrix_impl(data, argvals, None, cfg))
 }
 
@@ -383,6 +454,8 @@ pub fn elastic_cross_distance_matrix_with_config(
     check_grid(argvals, data1.ncols(), "data1")?;
     check_grid(argvals, data2.ncols(), "data2")?;
     cfg.validate()?;
+    check_finite_input(data1.as_slice(), "data1")?;
+    check_finite_input(data2.as_slice(), "data2")?;
     Ok(cross_distance_matrix_impl(data1, data2, argvals, None, cfg))
 }
 
@@ -419,7 +492,7 @@ fn elastic_align_pair_from_srsf(
     let gamma = optimal_warp(q1, q2, argvals, cfg, band);
 
     // Apply warping to f2
-    let f_aligned = reparameterize_curve(f2, argvals, &gamma);
+    let f_aligned = reparameterize_curve_unchecked(f2, argvals, &gamma);
 
     // Compute elastic distance: L2 distance between q1 and aligned q2 SRSF
     let q_aligned = srsf_single(&f_aligned, argvals);
@@ -450,7 +523,7 @@ fn elastic_distance_from_srsf(
     cfg: &WarpOptimConfig,
 ) -> f64 {
     let gamma = optimal_warp(q1, q2, argvals, cfg, band);
-    let f_aligned = reparameterize_curve(f2, argvals, &gamma);
+    let f_aligned = reparameterize_curve_unchecked(f2, argvals, &gamma);
     let q_aligned = srsf_single(&f_aligned, argvals);
     l2_distance(q1, &q_aligned, weights)
 }
@@ -472,8 +545,52 @@ fn elastic_distance_from_srsf(
 ///
 /// # Returns
 /// Symmetric n × n distance matrix.
+///
+/// A NaN or infinite value in a curve makes the distances of this curve NaN; a grid that is not
+/// finite and strictly increasing with one point per column (at least 2), a negative `lambda` or a
+/// NaN band make every distance NaN. [`try_elastic_self_distance_matrix`] returns an error instead.
 pub fn elastic_self_distance_matrix(data: &FdMatrix, argvals: &[f64], lambda: f64) -> FdMatrix {
-    self_distance_matrix_impl(data, argvals, None, &WarpOptimConfig::classic_dp(lambda))
+    elastic_self_distance_matrix_with_band(data, argvals, lambda, None)
+}
+
+/// Fallible counterpart of [`elastic_self_distance_matrix`]: same distances on valid input.
+///
+/// # Errors
+/// * [`FdarError::InvalidDimension`] if `argvals` has not one value per column or there are fewer
+///   than 2 evaluation points.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not strictly
+///   increasing, or `lambda` is negative.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{elastic_self_distance_matrix, try_elastic_self_distance_matrix};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let t: Vec<f64> = (0..15).map(|i| i as f64 / 14.0).collect();
+/// let mut data = FdMatrix::zeros(3, 15);
+/// for i in 0..3 {
+///     for j in 0..15 {
+///         data[(i, j)] = ((t[j] + 0.05 * i as f64) * 6.0).sin();
+///     }
+/// }
+/// let d = try_elastic_self_distance_matrix(&data, &t, 0.0).unwrap();
+/// assert_eq!(d, elastic_self_distance_matrix(&data, &t, 0.0));
+///
+/// // Only the distances of the curve with the NaN are unknown.
+/// data[(2, 4)] = f64::NAN;
+/// assert!(try_elastic_self_distance_matrix(&data, &t, 0.0).is_err());
+/// let e = elastic_self_distance_matrix(&data, &t, 0.0);
+/// assert_eq!(e[(0, 1)], d[(0, 1)]);
+/// assert!(e[(0, 2)].is_nan() && e[(2, 2)].is_nan());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_self_distance_matrix(
+    data: &FdMatrix,
+    argvals: &[f64],
+    lambda: f64,
+) -> Result<FdMatrix, FdarError> {
+    try_elastic_self_distance_matrix_with_band(data, argvals, lambda, None)
 }
 
 /// Symmetric elastic distance matrix using a Sakoe–Chiba band (see
@@ -482,6 +599,10 @@ pub fn elastic_self_distance_matrix(data: &FdMatrix, argvals: &[f64], lambda: f6
 /// Because the band bounds every pairwise alignment to a diagonal corridor,
 /// this is the fastest way to build an elastic distance matrix over many curves
 /// when warps are moderate — the O(n²) pairs each drop from O(m²) to O(m·band).
+///
+/// A NaN or infinite value in a curve makes the distances of this curve NaN; a grid that is not
+/// finite and strictly increasing with one point per column (at least 2), a negative `lambda` or a
+/// NaN band make every distance NaN. [`try_elastic_self_distance_matrix_banded`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_self_distance_matrix_banded(
     data: &FdMatrix,
@@ -489,8 +610,22 @@ pub fn elastic_self_distance_matrix_banded(
     lambda: f64,
     band_frac: f64,
 ) -> FdMatrix {
-    let band = band_radius(band_frac, argvals.len());
-    self_distance_matrix_impl(data, argvals, band, &WarpOptimConfig::classic_dp(lambda))
+    elastic_self_distance_matrix_with_band(data, argvals, lambda, Some(band_frac))
+}
+
+/// Fallible counterpart of [`elastic_self_distance_matrix_banded`]: same distances on valid input.
+///
+/// # Errors
+/// As [`try_elastic_self_distance_matrix`], and [`FdarError::InvalidParameter`] if `band_frac` is
+/// NaN.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_self_distance_matrix_banded(
+    data: &FdMatrix,
+    argvals: &[f64],
+    lambda: f64,
+    band_frac: f64,
+) -> Result<FdMatrix, FdarError> {
+    try_elastic_self_distance_matrix_with_band(data, argvals, lambda, Some(band_frac))
 }
 
 /// Symmetric elastic distance matrix with an opt-in Sakoe–Chiba band.
@@ -510,8 +645,40 @@ pub fn elastic_self_distance_matrix_banded(
 ///   that means `m < 200`). For `m >= 200`, use `None` for exact results.
 ///
 /// Existing callers of [`elastic_self_distance_matrix`] are unaffected.
+///
+/// A NaN or infinite value in a curve makes the distances of this curve NaN; a grid that is not
+/// finite and strictly increasing with one point per column (at least 2), a negative `lambda` or a
+/// NaN band make every distance NaN. [`try_elastic_self_distance_matrix_with_band`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_self_distance_matrix_with_band(
+    data: &FdMatrix,
+    argvals: &[f64],
+    lambda: f64,
+    band_frac: Option<f64>,
+) -> FdMatrix {
+    let params = check_matrix_params(argvals, data.ncols(), lambda, band_frac);
+    Distances::within(data, params).matrix(|| self_matrix_classic(data, argvals, lambda, band_frac))
+}
+
+/// Fallible counterpart of [`elastic_self_distance_matrix_with_band`]: same distances on valid
+/// input.
+///
+/// # Errors
+/// As [`try_elastic_self_distance_matrix_banded`].
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_self_distance_matrix_with_band(
+    data: &FdMatrix,
+    argvals: &[f64],
+    lambda: f64,
+    band_frac: Option<f64>,
+) -> Result<FdMatrix, FdarError> {
+    let params = check_matrix_params(argvals, data.ncols(), lambda, band_frac);
+    Distances::within(data, params).try_matrix("elastic_self_distance_matrix", || {
+        self_matrix_classic(data, argvals, lambda, band_frac)
+    })
+}
+
+fn self_matrix_classic(
     data: &FdMatrix,
     argvals: &[f64],
     lambda: f64,
@@ -572,23 +739,40 @@ fn self_distance_matrix_impl(
 ///
 /// # Returns
 /// n1 × n2 distance matrix.
+///
+/// A NaN or infinite value in a curve makes the distances of this curve NaN; a grid that is not
+/// finite and strictly increasing with one point per column (at least 2), a negative `lambda` or a
+/// NaN band make every distance NaN. [`try_elastic_cross_distance_matrix`] returns an error instead.
 pub fn elastic_cross_distance_matrix(
     data1: &FdMatrix,
     data2: &FdMatrix,
     argvals: &[f64],
     lambda: f64,
 ) -> FdMatrix {
-    cross_distance_matrix_impl(
-        data1,
-        data2,
-        argvals,
-        None,
-        &WarpOptimConfig::classic_dp(lambda),
-    )
+    elastic_cross_distance_matrix_with_band(data1, data2, argvals, lambda, None)
+}
+
+/// Fallible counterpart of [`elastic_cross_distance_matrix`]: same distances on valid input.
+///
+/// # Errors
+/// As [`try_elastic_self_distance_matrix`], and [`FdarError::InvalidDimension`] if the sets have
+/// different numbers of evaluation points.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_cross_distance_matrix(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    argvals: &[f64],
+    lambda: f64,
+) -> Result<FdMatrix, FdarError> {
+    try_elastic_cross_distance_matrix_with_band(data1, data2, argvals, lambda, None)
 }
 
 /// Elastic distance matrix between two datasets using a Sakoe–Chiba band (see
 /// [`elastic_align_pair_banded`] for `band_frac`).
+///
+/// A NaN or infinite value in a curve makes the distances of this curve NaN; a grid that is not
+/// finite and strictly increasing with one point per column (at least 2), a negative `lambda` or a
+/// NaN band make every distance NaN. [`try_elastic_cross_distance_matrix_banded`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_cross_distance_matrix_banded(
     data1: &FdMatrix,
@@ -597,14 +781,24 @@ pub fn elastic_cross_distance_matrix_banded(
     lambda: f64,
     band_frac: f64,
 ) -> FdMatrix {
-    let band = band_radius(band_frac, argvals.len());
-    cross_distance_matrix_impl(
-        data1,
-        data2,
-        argvals,
-        band,
-        &WarpOptimConfig::classic_dp(lambda),
-    )
+    elastic_cross_distance_matrix_with_band(data1, data2, argvals, lambda, Some(band_frac))
+}
+
+/// Fallible counterpart of [`elastic_cross_distance_matrix_banded`]: same distances on valid
+/// input.
+///
+/// # Errors
+/// As [`try_elastic_cross_distance_matrix`], and [`FdarError::InvalidParameter`] if `band_frac` is
+/// NaN.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_cross_distance_matrix_banded(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    argvals: &[f64],
+    lambda: f64,
+    band_frac: f64,
+) -> Result<FdMatrix, FdarError> {
+    try_elastic_cross_distance_matrix_with_band(data1, data2, argvals, lambda, Some(band_frac))
 }
 
 /// Elastic distance matrix between two datasets with an opt-in Sakoe–Chiba band.
@@ -624,8 +818,47 @@ pub fn elastic_cross_distance_matrix_banded(
 ///   that means `m < 200`). For `m >= 200`, use `None` for exact results.
 ///
 /// Existing callers of [`elastic_cross_distance_matrix`] are unaffected.
+///
+/// A NaN or infinite value in a curve makes the distances of this curve NaN; a grid that is not
+/// finite and strictly increasing with one point per column (at least 2), a negative `lambda` or a
+/// NaN band make every distance NaN. [`try_elastic_cross_distance_matrix_with_band`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_cross_distance_matrix_with_band(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    argvals: &[f64],
+    lambda: f64,
+    band_frac: Option<f64>,
+) -> FdMatrix {
+    if data1.nrows() == 0 || data2.nrows() == 0 {
+        return FdMatrix::zeros(data1.nrows(), data2.nrows());
+    }
+    let params = check_matrix_params(argvals, data1.ncols(), lambda, band_frac);
+    Distances::between_aligned(data1, data2, params)
+        .matrix(|| cross_matrix_classic(data1, data2, argvals, lambda, band_frac))
+}
+
+/// Fallible counterpart of [`elastic_cross_distance_matrix_with_band`]: same distances on valid
+/// input.
+///
+/// # Errors
+/// As [`try_elastic_cross_distance_matrix_banded`].
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_elastic_cross_distance_matrix_with_band(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    argvals: &[f64],
+    lambda: f64,
+    band_frac: Option<f64>,
+) -> Result<FdMatrix, FdarError> {
+    let params = check_matrix_params(argvals, data1.ncols(), lambda, band_frac);
+    Distances::between_aligned(data1, data2, params)
+        .try_matrix("elastic_cross_distance_matrix", || {
+            cross_matrix_classic(data1, data2, argvals, lambda, band_frac)
+        })
+}
+
+fn cross_matrix_classic(
     data1: &FdMatrix,
     data2: &FdMatrix,
     argvals: &[f64],
@@ -680,18 +913,92 @@ fn cross_distance_matrix_impl(
 }
 
 /// Compute the amplitude distance between two curves (= elastic distance after alignment).
+///
+/// Input that [`try_amplitude_distance`] rejects gives NaN.
 pub fn amplitude_distance(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) -> f64 {
     elastic_distance(f1, f2, argvals, lambda)
 }
 
+/// Fallible counterpart of [`amplitude_distance`]: same distance on valid input.
+///
+/// # Errors
+/// As [`try_elastic_align_pair`].
+pub fn try_amplitude_distance(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    lambda: f64,
+) -> Result<f64, FdarError> {
+    try_elastic_distance(f1, f2, argvals, lambda)
+}
+
 /// Compute the phase distance between two curves (geodesic distance of optimal warp from identity).
+///
+/// Input that [`try_phase_distance_pair`] rejects gives NaN.
 pub fn phase_distance_pair(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) -> f64 {
-    let alignment = elastic_align_pair(f1, f2, argvals, lambda);
-    crate::warping::phase_distance(&alignment.gamma, argvals)
+    try_phase_distance_pair(f1, f2, argvals, lambda).unwrap_or(f64::NAN)
+}
+
+/// Fallible counterpart of [`phase_distance_pair`]: same distance on valid input.
+///
+/// # Errors
+/// As [`try_elastic_align_pair`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{phase_distance_pair, try_phase_distance_pair};
+///
+/// let t: Vec<f64> = (0..20).map(|i| i as f64 / 19.0).collect();
+/// let f1: Vec<f64> = t.iter().map(|&s| (s * 6.0).sin()).collect();
+/// let f2: Vec<f64> = t.iter().map(|&s| ((s + 0.1) * 6.0).sin()).collect();
+/// assert!(try_phase_distance_pair(&f1, &f2, &t, 0.0).unwrap() > 0.0);
+///
+/// // Curves of different lengths have no phase distance.
+/// assert!(try_phase_distance_pair(&f1, &f2[..19], &t, 0.0).is_err());
+/// assert!(phase_distance_pair(&f1, &f2[..19], &t, 0.0).is_nan());
+/// ```
+pub fn try_phase_distance_pair(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    lambda: f64,
+) -> Result<f64, FdarError> {
+    validate_pair_inputs(f1, f2, argvals, lambda)?;
+    Ok(phase_distance_unchecked(f1, f2, argvals, lambda))
+}
+
+fn phase_distance_unchecked(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) -> f64 {
+    let alignment = align_pair_cfg(f1, f2, argvals, &WarpOptimConfig::classic_dp(lambda));
+    crate::warping::phase_distance_unchecked(&alignment.gamma, argvals)
 }
 
 /// Compute the symmetric phase distance matrix for a set of curves.
+///
+/// A NaN or infinite value in a curve makes the distances of this curve NaN; a grid that is not
+/// finite and strictly increasing with one point per column (at least 2), a negative `lambda` or a
+/// NaN band make every distance NaN. [`try_phase_self_distance_matrix`] returns an error instead.
 pub fn phase_self_distance_matrix(data: &FdMatrix, argvals: &[f64], lambda: f64) -> FdMatrix {
+    let params = check_matrix_params(argvals, data.ncols(), lambda, None);
+    Distances::within(data, params).matrix(|| phase_matrix_unchecked(data, argvals, lambda))
+}
+
+/// Fallible counterpart of [`phase_self_distance_matrix`]: same distances on valid input.
+///
+/// # Errors
+/// As [`try_elastic_self_distance_matrix`].
+pub fn try_phase_self_distance_matrix(
+    data: &FdMatrix,
+    argvals: &[f64],
+    lambda: f64,
+) -> Result<FdMatrix, FdarError> {
+    let params = check_matrix_params(argvals, data.ncols(), lambda, None);
+    Distances::within(data, params).try_matrix("phase_self_distance_matrix", || {
+        phase_matrix_unchecked(data, argvals, lambda)
+    })
+}
+
+fn phase_matrix_unchecked(data: &FdMatrix, argvals: &[f64], lambda: f64) -> FdMatrix {
     let n = data.nrows();
 
     let upper_vals: Vec<f64> = iter_maybe_parallel!(0..n)
@@ -700,7 +1007,7 @@ pub fn phase_self_distance_matrix(data: &FdMatrix, argvals: &[f64], lambda: f64)
             ((i + 1)..n)
                 .map(|j| {
                     let fj = data.row(j);
-                    phase_distance_pair(&fi, &fj, argvals, lambda)
+                    phase_distance_unchecked(&fi, &fj, argvals, lambda)
                 })
                 .collect::<Vec<_>>()
         })
@@ -720,8 +1027,23 @@ pub fn phase_self_distance_matrix(data: &FdMatrix, argvals: &[f64], lambda: f64)
 }
 
 /// Compute the symmetric amplitude distance matrix (= elastic self distance matrix).
+///
+/// Invalid input gives NaN as in [`elastic_self_distance_matrix`];
+/// [`try_amplitude_self_distance_matrix`] returns an error instead.
 pub fn amplitude_self_distance_matrix(data: &FdMatrix, argvals: &[f64], lambda: f64) -> FdMatrix {
     elastic_self_distance_matrix(data, argvals, lambda)
+}
+
+/// Fallible counterpart of [`amplitude_self_distance_matrix`]: same distances on valid input.
+///
+/// # Errors
+/// As [`try_elastic_self_distance_matrix`].
+pub fn try_amplitude_self_distance_matrix(
+    data: &FdMatrix,
+    argvals: &[f64],
+    lambda: f64,
+) -> Result<FdMatrix, FdarError> {
+    try_elastic_self_distance_matrix(data, argvals, lambda)
 }
 
 // ─── Higher-Order Warp Penalties ─────────────────────────────────────────────
@@ -815,10 +1137,8 @@ fn tikhonov_smooth_gamma(gamma: &[f64], argvals: &[f64], alpha: f64, n_iter: usi
 /// [`elastic_align_pair_with_config`] (`WarpOptimMethod::Rbfgs` +
 /// `WarpObjectivePenalty::Roughness`); see [`WarpPenaltyType`].
 ///
-/// This function does not validate its input (non-finite values or a negative
-/// `second_order_weight` are not reported; curves whose length differs from
-/// `argvals.len()` give the NaN-flagged result described in
-/// [`elastic_align_pair`] — they used to panic, GH #114). Prefer
+/// Invalid input, including a `second_order_weight` that is negative or not
+/// finite, gives the NaN results described in [`elastic_align_pair`]. Prefer
 /// [`try_elastic_align_pair_penalized`], which returns a contextual
 /// [`FdarError`] instead and gives the same result on valid input; it is the
 /// candidate to replace this function at 1.0.
@@ -861,8 +1181,20 @@ pub fn elastic_align_pair_penalized(
     if let Some(r) = mismatched_pair_result(f1, f2, argvals) {
         return r;
     }
+    try_elastic_align_pair_penalized(f1, f2, argvals, lambda, penalty_type)
+        .unwrap_or_else(|_| nan_pair(argvals.len()))
+}
+
+/// [`elastic_align_pair_penalized`] without input validation.
+fn align_pair_penalized(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    lambda: f64,
+    penalty_type: WarpPenaltyType,
+) -> AlignmentResult {
     // Step 1: Run standard first-order DP alignment.
-    let initial = elastic_align_pair(f1, f2, argvals, lambda);
+    let initial = align_pair_cfg(f1, f2, argvals, &WarpOptimConfig::classic_dp(lambda));
 
     let smoothing_alpha = match penalty_type {
         WarpPenaltyType::FirstOrder => return initial,
@@ -877,7 +1209,7 @@ pub fn elastic_align_pair_penalized(
         tikhonov_smooth_gamma(&initial.gamma, argvals, smoothing_alpha, TIKHONOV_ITERS);
 
     // Step 3: Recompute aligned curve and distance with smoothed gamma.
-    let f_aligned = reparameterize_curve(f2, argvals, &gamma_smooth);
+    let f_aligned = reparameterize_curve_unchecked(f2, argvals, &gamma_smooth);
     let q1 = srsf_single(f1, argvals);
     let q_aligned = srsf_single(&f_aligned, argvals);
     let weights = simpsons_weights(argvals);
@@ -945,7 +1277,7 @@ pub fn try_elastic_align_pair_penalized(
     lambda: f64,
     penalty_type: WarpPenaltyType,
 ) -> Result<AlignmentResult, FdarError> {
-    super::constrained::validate_pair_inputs(f1, f2, argvals, lambda)?;
+    validate_pair_inputs(f1, f2, argvals, lambda)?;
     if let WarpPenaltyType::Combined {
         second_order_weight,
     } = penalty_type
@@ -957,13 +1289,7 @@ pub fn try_elastic_align_pair_penalized(
             });
         }
     }
-    Ok(elastic_align_pair_penalized(
-        f1,
-        f2,
-        argvals,
-        lambda,
-        penalty_type,
-    ))
+    Ok(align_pair_penalized(f1, f2, argvals, lambda, penalty_type))
 }
 
 #[cfg(test)]

@@ -4,8 +4,10 @@
 //! (`skfda.preprocessing.registration.validation`, 0.10.1), which follows
 //! Kneip & Ramsay (2008) and Ramsay, Hooker & Graves (2009, §8.5).
 
+use super::checks::check_alignment_grid;
 use crate::error::FdarError;
 use crate::helpers::simpsons_weights;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 
 /// Result of [`amplitude_phase_decomposition`]: the Kneip–Ramsay split of the
@@ -81,6 +83,8 @@ pub struct AmplitudePhaseDecomposition {
 /// * [`FdarError::InvalidParameter`] — fewer than 2 evaluation points
 /// * [`FdarError::ComputationFailed`] — the registered curves have zero total
 ///   L2 energy (`C_R` undefined)
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
+///   increasing.
 ///
 /// # Examples
 ///
@@ -198,7 +202,9 @@ fn validate_inputs(
             message: "must have at least 2 evaluation points".to_string(),
         });
     }
-    Ok(())
+    check_alignment_grid(argvals, m)?;
+    check_finite_input(data.as_slice(), "data")?;
+    check_finite_input(registered.as_slice(), "registered")
 }
 
 #[cfg(test)]

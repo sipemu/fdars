@@ -9,11 +9,13 @@
 //! - [`horiz_fpca`] — Phase FPCA via shooting vectors on the Hilbert sphere
 //! - [`joint_fpca`] — Combined amplitude + phase FPCA
 
-use crate::alignment::{srsf_inverse, srsf_transform, KarcherMeanResult};
+use crate::alignment::{srsf_inverse_unchecked, srsf_transform, KarcherMeanResult};
 use crate::iter_maybe_parallel;
 use crate::linalg::{check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
-use crate::warping::{exp_map_sphere, inv_exp_map_sphere, invert_gamma, l2_norm_l2, psi_to_gam};
+use crate::warping::{
+    exp_map_sphere, inv_exp_map_sphere, invert_gamma_unchecked, l2_norm_l2, psi_to_gam,
+};
 use nalgebra::SVD;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -184,7 +186,7 @@ pub fn vert_fpca(
             .collect();
         let aug_val = mean_q[m] + eigenfunctions_q[(k, m)];
         let f0 = aug_val.signum() * aug_val * aug_val;
-        let f_k = srsf_inverse(&q_k, argvals, f0);
+        let f_k = srsf_inverse_unchecked(&q_k, argvals, f0);
         for j in 0..m {
             eigenfunctions_f[(k, j)] = f_k[j];
         }
@@ -471,7 +473,7 @@ pub fn vert_fpca_from_alignment(
             .collect();
         let aug_val = mean_q[m] + eigenfunctions_q[(k, m)];
         let f0 = aug_val.signum() * aug_val * aug_val;
-        let f_k = srsf_inverse(&q_k, argvals, f0);
+        let f_k = srsf_inverse_unchecked(&q_k, argvals, f0);
         for j in 0..m {
             eigenfunctions_f[(k, j)] = f_k[j];
         }
@@ -1088,7 +1090,7 @@ fn warp_srsf_01(q: &[f64], argvals: &[f64], gam01: &[f64], time: &[f64]) -> Vec<
     let t0 = argvals[0];
     let domain = argvals[m - 1] - t0;
     let gam_abs: Vec<f64> = gam01.iter().map(|&g| t0 + g * domain).collect();
-    let q_warped = crate::alignment::reparameterize_curve(q, argvals, &gam_abs);
+    let q_warped = crate::alignment::reparameterize_curve_unchecked(q, argvals, &gam_abs);
     let gdot = crate::helpers::gradient_uniform(gam01, time[1] - time[0]);
     q_warped
         .iter()
@@ -1117,7 +1119,7 @@ impl<'a> BalanceCProblem<'a> {
         let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
         let q0 = map_indexed(n, 8 * n * m, |i| {
             let gam01: Vec<f64> = (0..m).map(|j| (gammas[(i, j)] - t0) / domain).collect();
-            let gam_inv = invert_gamma(&gam01, &time);
+            let gam_inv = invert_gamma_unchecked(&gam01, &time);
             warp_srsf_01(&qn.row(i), argvals, &gam_inv, &time)
         });
         Self {
@@ -1157,7 +1159,7 @@ impl<'a> BalanceCProblem<'a> {
         let v_hat: Vec<f64> = (0..m).map(|j| rec[m_aug + j] / c).collect();
         let psi_hat = exp_map_sphere(self.mu_psi, &v_hat, &self.time);
         let gam_hat = psi_to_gam(&psi_hat, &self.time);
-        let gam_inv = invert_gamma(&gam_hat, &self.time);
+        let gam_inv = invert_gamma_unchecked(&gam_hat, &self.time);
         let q_tilde = warp_srsf_01(&q_hat, self.argvals, &gam_inv, &self.time);
         let diff2: Vec<f64> = q_tilde
             .iter()

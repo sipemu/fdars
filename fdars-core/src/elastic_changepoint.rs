@@ -9,7 +9,7 @@
 //! - [`elastic_ph_changepoint`] — Phase changepoint via CUSUM on shooting vectors
 //! - [`elastic_fpca_changepoint`] — FPCA-based changepoint via Hotelling CUSUM
 
-use crate::alignment::{karcher_mean, KarcherMeanResult};
+use crate::alignment::{try_karcher_mean, KarcherMeanResult};
 use crate::elastic_fpca::{
     horiz_fpca, joint_fpca, shooting_vectors_from_psis, sphere_karcher_mean, vert_fpca,
     warps_to_normalized_psi,
@@ -74,6 +74,10 @@ pub enum FpcaChangepointMethod {
 /// * `max_iter` — Karcher mean iterations
 /// * `n_mc` — Number of Monte Carlo simulations for p-value
 /// * `seed` — Random seed for reproducibility
+///
+/// # Errors
+/// Returns [`crate::FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not
+/// strictly increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_amp_changepoint(
     data: &FdMatrix,
@@ -93,7 +97,7 @@ pub fn elastic_amp_changepoint(
     }
 
     // Alignment
-    let km = karcher_mean(data, argvals, max_iter, 1e-4, lambda);
+    let km = try_karcher_mean(data, argvals, max_iter, 1e-4, lambda)?;
 
     // CUSUM on aligned curves
     let weights = simpsons_weights(argvals);
@@ -117,6 +121,10 @@ pub fn elastic_amp_changepoint(
 /// Detect a changepoint in the phase (warping) of functional data.
 ///
 /// Same as amplitude changepoint but on shooting vectors from the warping functions.
+///
+/// # Errors
+/// Returns [`crate::FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not
+/// strictly increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_ph_changepoint(
     data: &FdMatrix,
@@ -135,7 +143,7 @@ pub fn elastic_ph_changepoint(
         });
     }
 
-    let km = karcher_mean(data, argvals, max_iter, 1e-4, lambda);
+    let km = try_karcher_mean(data, argvals, max_iter, 1e-4, lambda)?;
 
     // Compute shooting vectors from warps (live on uniform [0,1] grid, not argvals)
     let shooting = compute_shooting_vectors(&km, argvals).ok_or_else(|| {
@@ -176,6 +184,10 @@ pub fn elastic_ph_changepoint(
 /// * `max_iter` — Karcher mean iterations
 /// * `n_mc` — Monte Carlo simulations
 /// * `seed` — Random seed
+///
+/// # Errors
+/// Returns [`crate::FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not
+/// strictly increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_fpca_changepoint(
     data: &FdMatrix,
@@ -202,7 +214,7 @@ pub fn elastic_fpca_changepoint(
         });
     }
 
-    let km = karcher_mean(data, argvals, max_iter, 1e-4, lambda);
+    let km = try_karcher_mean(data, argvals, max_iter, 1e-4, lambda)?;
 
     // Get PC scores
     let scores = match pca_method {
