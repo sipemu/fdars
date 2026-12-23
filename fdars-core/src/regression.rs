@@ -30,9 +30,10 @@ use crate::autodiff::Scalar;
 use crate::error::FdarError;
 use crate::grid::fpca_weights;
 use crate::helpers::simpsons_weights;
-use crate::linalg::check_finite;
+#[cfg(not(feature = "linalg"))]
+use crate::linalg::svd_checked;
 #[cfg(feature = "linalg")]
-use crate::linalg::check_finite_input;
+use crate::linalg::{check_finite, check_finite_input};
 use crate::matrix::FdMatrix;
 #[cfg(feature = "linalg")]
 use anofox_regression::solvers::RidgeRegressor;
@@ -462,13 +463,12 @@ pub fn fdata_to_pc(
     // Scale centered data by sqrt(weights) for weighted SVD
     let weighted = scale_by_sqrt_weights(&centered, &sqrt_weights, n, m);
 
-    // Neither backend may see a NaN: nalgebra never returns, faer's result is undefined.
-    check_finite(weighted.as_slice(), n, "fdata_to_pc SVD")?;
-
     // Feature-gated SVD: faer thin_svd (zero-copy MatRef) under `linalg`,
     // retained nalgebra path under `cfg(not(feature = "linalg"))`.
     #[cfg(feature = "linalg")]
     let (singular_values, mut rotation, mut scores) = {
+        // faer's result is undefined for NaN.
+        check_finite(weighted.as_slice(), n, "fdata_to_pc SVD")?;
         let mat_ref = MatRef::<f64>::from_column_major_slice(weighted.as_slice(), n, m);
         let svd = FaerSvd::new_thin(mat_ref).map_err(|_| FdarError::ComputationFailed {
             operation: "SVD (faer)",
@@ -499,7 +499,7 @@ pub fn fdata_to_pc(
 
     #[cfg(not(feature = "linalg"))]
     let (singular_values, mut rotation, mut scores) = {
-        let svd = SVD::new(weighted.to_dmatrix(), true, true);
+        let svd = svd_checked(weighted.to_dmatrix(), true, true, "fdata_to_pc SVD")?;
         let (sv, rot, sc) =
             extract_pc_components(&svd, n, m, ncomp).ok_or_else(|| FdarError::ComputationFailed {
                 operation: "SVD",

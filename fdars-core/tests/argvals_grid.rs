@@ -459,7 +459,10 @@ fn tolerance_bands_on_nonuniform_grid() {
     let b = exponential_family_tolerance_band_with_argvals(&x, &t, g, 1, 50, 0.9, 1).unwrap();
     assert_eq!(a, b);
 
-    // The amplitude band is the FPCA band of the aligned curves on the caller's grid.
+    // The amplitude band is the FPCA band of the aligned curves on the caller's grid. The
+    // comparison is exact on any grid; a coarse one keeps the alignment cheap.
+    let t = quadratic_grid(51);
+    let x = bumps(&t);
     let aligned = fdars_core::alignment::karcher_mean(&x, &t, 2, 1e-4, 0.0).aligned_data;
     let a = fpca_tolerance_band_with_argvals(&aligned, &t, 1, 50, 0.9, pw, 1).unwrap();
     let b = elastic_tolerance_band(&x, &t, 1, 50, 0.9, pw, 2, 1).unwrap();

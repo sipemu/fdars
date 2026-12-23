@@ -39,6 +39,14 @@ Changed below).
 
 ### Fixed
 
+- **Wrong SVDs and eigendecompositions of (nearly) rank-deficient matrices** (GH #120). For such
+  matrices nalgebra can return factors that do not reproduce the matrix, without an error. In the
+  default build `fdata_to_pc` was affected, and with it the FPC-based models; for noise-free
+  curves of rank 1 the reconstruction could be off by the size of the curves. The other functions
+  that use an SVD or a symmetric eigendecomposition (elastic FPCA, PACE, SSA, k-Shape, penalized
+  fits and others) were exposed in every build, including `linalg`. Each decomposition is now
+  checked against its matrix and recomputed with another algorithm if it is inaccurate. Accurate
+  results do not change, bit for bit.
 - **`fclassif_cv` and `fclassif_cv_with_config` use the `argvals` they are given** (GH #116). The
   FPCA of every fold ran on a uniform `[0, 1]` grid instead. Error rates change on non-uniform
   grids, and for k-NN with scalar covariates also on uniform grids of another length. `argvals` is

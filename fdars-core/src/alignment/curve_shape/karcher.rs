@@ -634,13 +634,7 @@ pub fn curve_shape_pca(
     let grid = Grid::new(m);
     let (x, mean) = weighted_centered(result, &grid);
     let g = gram(&x);
-    crate::linalg::check_finite(g.as_slice(), n, "curve_shape_pca")?;
-    let eig = nalgebra::SymmetricEigen::try_new(g, 1e-14, 10_000).ok_or_else(|| {
-        FdarError::ComputationFailed {
-            operation: "curve_shape_pca",
-            detail: "eigen-decomposition of the Gram matrix failed".to_string(),
-        }
-    })?;
+    let eig = crate::linalg::symmetric_eigen_checked_eps(g, 1e-14, "curve_shape_pca")?;
     let mut order: Vec<usize> = (0..n).collect();
     order.sort_by(|&a, &b| eig.eigenvalues[b].total_cmp(&eig.eigenvalues[a]));
     let total: f64 = eig.eigenvalues.iter().map(|&l| l.max(0.0)).sum();

@@ -730,11 +730,11 @@ fn sse(a: &[f64], b: &[f64]) -> f64 {
 }
 
 /// Least-squares solver for the template coefficients (pseudo-inverse of B).
-/// `cols` are basis functions on an internal uniform grid, so always finite.
 fn pseudo_inverse(cols: &[Vec<f64>]) -> Result<nalgebra::DMatrix<f64>, FdarError> {
     let t_len = cols[0].len();
     let b = nalgebra::DMatrix::from_fn(t_len, cols.len(), |r, c| cols[c][r]);
-    b.pseudo_inverse(1e-12)
+    crate::linalg::svd_unordered_checked(b, "bayesian_align_group")?
+        .pseudo_inverse(1e-12)
         .map_err(|e| FdarError::ComputationFailed {
             operation: "bayesian_align_group",
             detail: format!("template basis pseudo-inverse failed: {e}"),

@@ -5,13 +5,14 @@ use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 use nalgebra::{DMatrix, Dyn, SymmetricEigen, SVD};
 
+mod decomp;
+
 /// Fail with [`FdarError::ComputationFailed`] if the `nrows`-row column-major
 /// matrix `values` has a NaN or infinite entry.
 ///
 /// Every SVD / symmetric eigendecomposition of the crate goes through this check
-/// (GH #115). nalgebra iterates until convergence without an iteration limit, so a
-/// NaN makes its SVD run forever (or panic while sorting the singular values) and
-/// its symmetric eigendecomposition return NaN. The matrix is checked rather than
+/// (GH #115). A NaN makes nalgebra's SVD iterate forever (or panic while sorting the
+/// singular values) and its symmetric eigendecomposition return NaN. The matrix is checked rather than
 /// the caller's input because finite input can also turn non-finite on the way
 /// (overflow, square roots of negative quadrature weights on a decreasing grid).
 /// A finite matrix is safe: both routines first divide by the largest entry.
@@ -68,26 +69,65 @@ pub(crate) fn check_finite_regression(
     }
 }
 
-/// `SVD::new(mat, compute_u, compute_v)` guarded by [`check_finite`]; bit-identical
-/// to the plain call for finite matrices.
+fn inaccurate(operation: &'static str) -> FdarError {
+    FdarError::ComputationFailed {
+        operation,
+        detail: "the matrix decomposition did not reach the required accuracy; \
+                 check the data for extreme differences in scale"
+            .to_string(),
+    }
+}
+
+/// Thin SVD with singular values in descending order. Every SVD of the crate goes through
+/// this function or [`svd_unordered_checked`].
+///
+/// Fails for matrices with NaN or infinite entries (see [`check_finite`]). The result of
+/// nalgebra is verified and returned bit-identical to `SVD::new(mat, compute_u, compute_v)`
+/// if accurate; for (nearly) rank-deficient matrices, where it can be wrong, it is replaced
+/// (GH #120, see [`decomp`]). All singular vectors are orthonormal, including those of the
+/// null space.
 pub(crate) fn svd_checked(
     mat: DMatrix<f64>,
     compute_u: bool,
     compute_v: bool,
     operation: &'static str,
 ) -> Result<SVD<f64, Dyn, Dyn>, FdarError> {
-    check_finite(mat.as_slice(), mat.nrows(), operation)?;
-    Ok(SVD::new(mat, compute_u, compute_v))
+    let mut svd = svd_unordered_checked(mat, operation)?;
+    svd.sort_by_singular_values();
+    // Both sides are needed for the verification.
+    svd.u = svd.u.filter(|_| compute_u);
+    svd.v_t = svd.v_t.filter(|_| compute_v);
+    Ok(svd)
 }
 
-/// `SymmetricEigen::new(mat)` guarded by [`check_finite`]; bit-identical to the plain
-/// call for finite matrices.
+/// [`svd_checked`] with both sides and the singular values in the order of
+/// `SVD::new_unordered`, which nalgebra's `pseudo_inverse` uses.
+pub(crate) fn svd_unordered_checked(
+    mat: DMatrix<f64>,
+    operation: &'static str,
+) -> Result<SVD<f64, Dyn, Dyn>, FdarError> {
+    check_finite(mat.as_slice(), mat.nrows(), operation)?;
+    decomp::verified_svd(mat).ok_or_else(|| inaccurate(operation))
+}
+
+/// Eigendecomposition of a symmetric matrix (only the lower triangle is read), eigenvalues
+/// in no particular order. Same guarantees as [`svd_checked`]: bit-identical to
+/// `SymmetricEigen::new(mat)` where that is accurate.
 pub(crate) fn symmetric_eigen_checked(
     mat: DMatrix<f64>,
     operation: &'static str,
 ) -> Result<SymmetricEigen<f64, Dyn>, FdarError> {
+    symmetric_eigen_checked_eps(mat, f64::EPSILON, operation)
+}
+
+/// [`symmetric_eigen_checked`] with nalgebra's convergence tolerance `eps`.
+pub(crate) fn symmetric_eigen_checked_eps(
+    mat: DMatrix<f64>,
+    eps: f64,
+    operation: &'static str,
+) -> Result<SymmetricEigen<f64, Dyn>, FdarError> {
     check_finite(mat.as_slice(), mat.nrows(), operation)?;
-    Ok(SymmetricEigen::new(mat))
+    decomp::verified_symmetric_eigen(mat, eps).ok_or_else(|| inaccurate(operation))
 }
 
 /// Cholesky factorization of a d×d row-major symmetric positive-definite matrix.
