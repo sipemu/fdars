@@ -59,10 +59,85 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `try_detect_outliers_lrt`.
   - Utility: `try_integrate_simpson`, `try_inner_product`, `try_inner_product_matrix`,
     `try_compute_adot`, `try_pcvm_statistic`, `try_rp_stat`, `try_knn_predict`, `try_knn_loocv`.
+- **`try_*` versions of the seasonal, detrending, basis, smoothing, cross-validation, helper,
+  irregular-data, simulation, streaming-depth and equivalence functions that do not return
+  `Result`** (GH #118). They return `FdarError` for mismatched lengths, empty input, invalid
+  parameters, data with NaN and, where a method needs even spacing, uneven grids, and otherwise
+  the same values as the existing functions, bit for bit.
+  - Seasonal: all functions of `seasonal` that take data, for example `try_estimate_period_fft`,
+    `try_autoperiod`, `try_sazed`, `try_lomb_scargle`, `try_ssa`, `try_matrix_profile`,
+    `try_detect_peaks`, `try_seasonal_strength_variance` and `try_classify_seasonality`.
+  - Detrending: `try_auto_detrend`, `try_detrend_linear`, `_loess`, `_diff` and `_polynomial`,
+    `try_decompose_additive` and `_multiplicative`, `try_stl_decompose`,
+    `try_stl_decompose_with_config`, `try_stl_fdata`.
+  - Basis: `try_bspline_basis`, `try_bspline_basis_from_knots`, `try_fourier_basis`,
+    `try_fourier_basis_with_period`, `try_fourier_basis_eval`, `try_fdata_to_basis` and
+    `try_basis_to_fdata` with their `_1d` and `_with_range` versions, `try_pspline_fit`,
+    `try_pspline_fit_gcv`, `try_pspline_evaluate`, `try_select_basis_auto`,
+    `try_select_fourier_nbasis_gcv`.
+  - Smoothing: `try_smooth_basis_gcv`, `try_smooth_basis_aic`, `try_basis_nbasis_cv`,
+    `try_bspline_penalty_matrix`, `try_penalty_value_generic`, `try_cv_smoother`,
+    `try_gcv_smoother`, `try_aic_smoother`, `try_optim_bandwidth`, `try_knn_gcv`, `try_knn_lcv`.
+  - Cross-validation: `try_cv_fdata`, `try_cv_fdata_with_metrics`, `try_create_stratified_folds` and
+    one for each `metric_*` function.
+  - Helpers and `fdata`: `try_l2_distance`, `try_linear_interp`, `try_trapz`,
+    `try_cumulative_trapz`, `try_gradient`, `try_gradient_nonuniform`, `try_r_squared`,
+    `try_r_squared_adj`, `try_bandwidth_candidates_from_dists`, `try_fdata_interpolate`,
+    `try_deriv`, `try_geometric_median`, `try_normalize_with_argvals`.
+  - Other: `IrregFdata::try_from_lists`, `try_mean_irreg`, `try_cov_irreg`, the simulation functions
+    `try_sim_kl`, `try_sim_fundata` and `try_eigenfunctions` with its three variants,
+    `try_from_reference` of the streaming reference states, `StreamingDepth::try_depth_one` and
+    `try_depth_batch`, `RollingReference::try_push` and `try_mbd_one`, `try_equivalence_test`,
+    `try_equivalence_test_one_sample`, `try_conformal_prediction_band`.
 - `rpd_depth_1d_seeded` is re-exported from the crate root (GH #118).
 
 ### Fixed
 
+- **Seasonal methods that need an even grid no longer answer on an uneven one** (GH #118). The FFT,
+  the autocorrelation, the Hilbert and wavelet transforms and moving windows use only the mean step
+  of `argvals`. For a true period of 2.5, `estimate_period_fft` gave values between 1.5 and 5.0
+  without an error. Such functions now give NaN, or an error in their `try_*` version, if a point is
+  more than a fifth of a step from its even position; rounded times and calendar months still pass.
+  `lomb_scargle` is the function for uneven grids; `estimate_period_regression` and
+  `seasonal_strength_variance` also use the times themselves and accept them.
+- **`smooth_basis`, `fourier_fit` and `pspline_fit` reject data with NaN or infinite values**
+  (GH #118). They returned a fit whose affected curve and whose GCV, AIC and BIC were NaN.
+  `smooth_basis` also gives an error for a negative `lambda` and a penalty matrix of the wrong size,
+  which panicked. `smooth_basis_gcv`, `smooth_basis_aic`, `basis_nbasis_cv` and `pspline_fit_gcv`
+  return `None` for such data.
+- **Seasonal, detrending, basis, smoothing, cross-validation and other functions give NaN for
+  invalid input instead of a plausible value or a panic** (GH #118). Results for valid input do not
+  change, bit for bit, except as noted.
+  - Detrending a curve with NaN gives NaN for that curve; it gave a zero trend. `rss` is NaN if no
+    trend could be fitted, not 0.
+  - Seasonal strengths and amplitudes that cannot be computed are NaN, not 0.
+    `estimate_period_acf` gives NaN for `max_lag < 4`, `ssa` no components for `n_components = 0`,
+    and `detect_peaks` no peaks for an invalid `smooth_nbasis`; it used the unsmoothed curve.
+  - `basis_to_fdata` and its variants give NaN if the number of coefficients does not match the
+    basis; they used the first ones. `pspline_evaluate` gives NaN outside the fitted domain, where
+    the splines fall to 0.
+  - Basis functions, penalties and eigenfunctions give NaN for NaN or infinite points; the constant
+    function was 1 there and some splines 0. `penalty_value_generic` gives NaN if the matrix does
+    not have the size of the coefficients.
+  - `select_basis_auto` marks a curve without a fit with `edf` NaN and an infinite score.
+  - The kernel and k-NN smoothers give an error for NaN or infinite points or bandwidths; NaN points
+    were ignored or gave 0. `optim_bandwidth` and `knn_gcv` give NaN for data with NaN, the criteria
+    `cv_smoother`, `gcv_smoother` and `aic_smoother` infinity, and `knn_lcv` 0 neighbours.
+  - The `metric_*` functions, `r_squared`, `l2_distance`, `trapz`, `linear_interp`,
+    `cumulative_trapz` and `gradient` give NaN if the lengths differ. The metrics compared only the
+    first values, and precision, recall and F1 were 0 without data.
+  - `cv_fdata` gives NaN for a curve without a prediction; it was predicted as 0. The accuracy of
+    predictions with NaN is NaN.
+  - `fdata_interpolate` and `deriv` give NaN for a grid of the wrong length; they gave plausible
+    curves or zeros. `normalize_with_argvals` gives NaN for an invalid order `p`, for which it
+    returned the data unchanged, and for a curve with NaN.
+  - `mean_irreg` and `cov_irreg` give NaN for a negative bandwidth. **Changed for valid input:**
+    `cov_irreg` gives NaN, not 0, at points without observations near them, as `mean_irreg` does.
+  - Streaming depths are NaN for a curve of the wrong length or with NaN, and for a reference with
+    NaN. A NaN pushed into a `RollingReference` stayed in its sorted columns after its curve had left
+    the window, so that all later depths were wrong.
+  - `equivalence_test`, `equivalence_test_one_sample` and `conformal_prediction_band` return `None`
+    for data with NaN.
 - **Depths, distances, cluster-validity scores, outlier flags and k-NN predictions of invalid
   input no longer look valid** (GH #118). Results for valid input do not change, bit for bit.
   - Functions that do not return `Result` now return NaN of the usual shape. The depths gave

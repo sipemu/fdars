@@ -3,12 +3,14 @@
 
 use crate::error::FdarError;
 use crate::helpers::{lp_order_is_valid, max_abs_nan, validate_lp_order};
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::new_data::nan_matrix;
 use crate::{iter_maybe_parallel, slice_maybe_parallel};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
-use super::kernels::{kernel_gaussian, mean_irreg, KernelType};
+use super::kernels::{check_smoothing_input, kernel_gaussian, mean_irreg, KernelType};
 use super::{linear_interp, IrregFdata};
 
 // =============================================================================
@@ -121,6 +123,11 @@ pub fn norm_lp_irreg(ifd: &IrregFdata, p: f64) -> Vec<f64> {
 
 /// Estimate covariance at a grid of points using local linear smoothing.
 ///
+/// A pair of grid points without two observations of one curve near it gets NaN. Everything is NaN if
+/// `ifd` has no observations or a point that is not finite, or `bandwidth` is not finite and
+/// positive. [`try_cov_irreg`] returns an error in the last two cases, and if a value or grid point
+/// is not finite.
+///
 /// # Arguments
 /// * `ifd` - Irregular functional data
 /// * `s_grid` - First grid points for covariance
@@ -130,6 +137,40 @@ pub fn norm_lp_irreg(ifd: &IrregFdata, p: f64) -> Vec<f64> {
 /// # Returns
 /// Covariance matrix estimate at (s_grid, t_grid) points as `FdMatrix`
 pub fn cov_irreg(ifd: &IrregFdata, s_grid: &[f64], t_grid: &[f64], bandwidth: f64) -> FdMatrix {
+    if check_smoothing_input(ifd, bandwidth).is_err() {
+        return nan_matrix(s_grid.len(), t_grid.len());
+    }
+    cov_irreg_or(ifd, s_grid, t_grid, bandwidth, f64::NAN)
+}
+
+/// Fallible counterpart of [`cov_irreg`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `ifd` has no observations, and [`FdarError::InvalidParameter`] if
+/// the points or values of `ifd` or a grid are not finite or `bandwidth` is not finite
+/// and positive.
+pub fn try_cov_irreg(
+    ifd: &IrregFdata,
+    s_grid: &[f64],
+    t_grid: &[f64],
+    bandwidth: f64,
+) -> Result<FdMatrix, FdarError> {
+    check_smoothing_input(ifd, bandwidth)?;
+    check_finite_input(&ifd.values, "ifd.values")?;
+    check_finite_input(s_grid, "s_grid")?;
+    check_finite_input(t_grid, "t_grid")?;
+    Ok(cov_irreg(ifd, s_grid, t_grid, bandwidth))
+}
+
+/// [`cov_irreg`] with `no_weight` at the pairs of points without observations near them.
+pub(crate) fn cov_irreg_or(
+    ifd: &IrregFdata,
+    s_grid: &[f64],
+    t_grid: &[f64],
+    bandwidth: f64,
+    no_weight: f64,
+) -> FdMatrix {
     let n = ifd.n_obs();
     let ns = s_grid.len();
     let nt = t_grid.len();
@@ -184,7 +225,7 @@ pub fn cov_irreg(ifd: &IrregFdata, s_grid: &[f64], t_grid: &[f64], bandwidth: f6
             cov[si + ti * ns] = if sum_weights > 0.0 {
                 sum_products / sum_weights
             } else {
-                0.0
+                no_weight
             };
         }
     }
@@ -199,7 +240,8 @@ pub fn cov_irreg(ifd: &IrregFdata, s_grid: &[f64], t_grid: &[f64], bandwidth: f6
 /// grids, then bit-copies the mirror (`cov[ti + si*m] = val`). Upper-triangle values
 /// are bit-identical to those produced by `cov_irreg(ifd, grid, grid, bandwidth)`.
 ///
-/// Called exclusively from `face_covariance`. The public `cov_irreg` is unchanged.
+/// Called exclusively from `face_covariance`. A pair of points without observations near it gets 0,
+/// where `cov_irreg` gives NaN.
 pub(crate) fn sym_cov_irreg(ifd: &IrregFdata, grid: &[f64], bandwidth: f64) -> FdMatrix {
     let n = ifd.n_obs();
     let m = grid.len();

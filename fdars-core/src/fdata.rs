@@ -2,12 +2,16 @@
 
 use crate::dim::Dim;
 use crate::error::FdarError;
+use crate::grid::{validate_argvals, validate_weight_grid};
 use crate::helpers::{
     lp_order_is_valid, max_abs_nan, simpsons_weights, simpsons_weights_2d, validate_lp_order,
     NUMERICAL_EPS,
 };
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
+use crate::metric::checks::check_points;
+use crate::new_data::nan_matrix;
+use crate::utility::{check_curves, check_not_negative, check_not_zero};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -630,6 +634,11 @@ pub fn normalize(data: &FdMatrix, method: NormalizationMethod) -> FdMatrix {
 /// Same as [`normalize`] but accepts `argvals` for integration-based methods
 /// (`CurveLp`). For non-Lp methods, `argvals` is ignored.
 ///
+/// The per-curve methods give NaN for a curve with a NaN, the others for a grid point with one. With
+/// `CurveLp` everything is NaN if `p` is not positive, or if `argvals` has the wrong length, is not
+/// finite or decreases (for `p = f64::INFINITY` it is not used). [`try_normalize_with_argvals`]
+/// returns an error instead.
+///
 /// # Examples
 ///
 /// ```
@@ -663,6 +672,28 @@ pub fn normalize_with_argvals(
         NormalizationMethod::CurveRange => row_normalize(data, n, m, RowNorm::Range),
         NormalizationMethod::CurveLp(p) => curve_lp_normalize(data, argvals, n, m, p),
     }
+}
+
+/// Fallible counterpart of [`normalize_with_argvals`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `data` is empty or `argvals`, for `CurveLp`, has the wrong
+/// length, and [`FdarError::InvalidParameter`] if `data` is not finite or, for `CurveLp`, `p` is not
+/// positive or `argvals` is not finite and increasing.
+pub fn try_normalize_with_argvals(
+    data: &FdMatrix,
+    argvals: &[f64],
+    method: NormalizationMethod,
+) -> Result<FdMatrix, FdarError> {
+    check_curves(data, 1, "data")?;
+    if let NormalizationMethod::CurveLp(p) = method {
+        validate_lp_order(p)?;
+        if p.is_finite() {
+            validate_weight_grid(argvals, data.ncols())?;
+        }
+    }
+    Ok(normalize_with_argvals(data, argvals, method))
 }
 
 #[derive(Clone, Copy)]
@@ -733,8 +764,9 @@ fn row_normalize(data: &FdMatrix, n: usize, m: usize, kind: RowNorm) -> FdMatrix
             RowNorm::Range => {
                 let min = row.iter().copied().fold(f64::INFINITY, f64::min);
                 let max = row.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-                let range = max - min;
-                let denom = if range > 1e-15 { range } else { 1.0 };
+                // f64::min and f64::max skip NaN; the mean does not.
+                let range = if mean.is_nan() { f64::NAN } else { max - min };
+                let denom = if range <= 1e-15 { 1.0 } else { range };
                 for j in 0..m {
                     result[(i, j)] = (row[j] - min) / denom;
                 }
@@ -746,12 +778,16 @@ fn row_normalize(data: &FdMatrix, n: usize, m: usize, kind: RowNorm) -> FdMatrix
 
 /// Per-curve Lp normalization: divide each curve by its Lp norm.
 fn curve_lp_normalize(data: &FdMatrix, argvals: &[f64], n: usize, m: usize, p: f64) -> FdMatrix {
+    let sup_norm = p == f64::INFINITY;
+    if !sup_norm && validate_weight_grid(argvals, m).is_err() {
+        return nan_matrix(n, m);
+    }
     let mut result = FdMatrix::zeros(n, m);
-    if p.is_infinite() {
+    if sup_norm {
         // L-infinity: divide by max|f(t)|
         for i in 0..n {
-            let max_abs = (0..m).map(|j| data[(i, j)].abs()).fold(0.0f64, f64::max);
-            let denom = if max_abs > 1e-15 { max_abs } else { 1.0 };
+            let max_abs = max_abs_nan((0..m).map(|j| data[(i, j)]));
+            let denom = if max_abs <= 1e-15 { 1.0 } else { max_abs };
             for j in 0..m {
                 result[(i, j)] = data[(i, j)] / denom;
             }
@@ -759,7 +795,7 @@ fn curve_lp_normalize(data: &FdMatrix, argvals: &[f64], n: usize, m: usize, p: f
     } else {
         let norms = norm_lp_1d(data, argvals, p);
         for i in 0..n {
-            let denom = if norms[i] > 1e-15 { norms[i] } else { 1.0 };
+            let denom = if norms[i] <= 1e-15 { 1.0 } else { norms[i] };
             for j in 0..m {
                 result[(i, j)] = data[(i, j)] / denom;
             }
@@ -994,6 +1030,10 @@ pub enum DerivResult {
 /// `TwoD` routes to 2D partial differentiation. Numeric output is identical to the former
 /// suffixed 1D/2D differentiation functions.
 ///
+/// In 1D the result is NaN if `argvals` has the wrong length or is not finite, or if there is only one
+/// point; in 2D it is [`DerivResult::None`]. A NaN in `data` gives NaN next to it. [`try_deriv`]
+/// returns an error instead.
+///
 /// # Arguments
 /// * `data` - Functional data matrix
 /// * `domain` - Grid specification (1D or 2D) with dimension-specific parameters
@@ -1030,16 +1070,71 @@ pub fn deriv(data: &FdMatrix, domain: DerivDomain<'_>) -> DerivResult {
             argvals_t,
             m1,
             m2,
-        } => deriv_2d_impl(data, argvals_s, argvals_t, m1, m2)
-            .map(DerivResult::TwoD)
-            .unwrap_or(DerivResult::None),
+        } if [argvals_s, argvals_t]
+            .iter()
+            .all(|t| t.iter().all(|v| v.is_finite())) =>
+        {
+            deriv_2d_impl(data, argvals_s, argvals_t, m1, m2)
+                .map(DerivResult::TwoD)
+                .unwrap_or(DerivResult::None)
+        }
+        DerivDomain::TwoD { .. } => DerivResult::None,
     }
+}
+
+/// Fallible counterpart of [`deriv`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are no curves, too few points or grid sizes that do not
+/// match, and [`FdarError::InvalidParameter`] if `data` or a grid is not finite or a grid is not
+/// strictly increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::fdata::{try_deriv, DerivDomain};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let data = FdMatrix::from_column_major(vec![0.0, 1.0, 2.0], 1, 3).unwrap();
+/// let on = |argvals| DerivDomain::OneD { argvals, nderiv: 1 };
+/// assert!(try_deriv(&data, on(&[0.0, 0.5, 1.0])).is_ok());
+/// assert!(try_deriv(&data, on(&[0.0, 1.0])).is_err());
+/// ```
+pub fn try_deriv(data: &FdMatrix, domain: DerivDomain<'_>) -> Result<DerivResult, FdarError> {
+    match &domain {
+        DerivDomain::OneD { argvals, .. } => {
+            check_curves(data, 2, "data")?;
+            validate_argvals(argvals, data.ncols())?;
+        }
+        DerivDomain::TwoD {
+            argvals_s,
+            argvals_t,
+            m1,
+            m2,
+        } => {
+            check_curves(data, 4, "data")?;
+            validate_argvals(argvals_s, *m1)?;
+            validate_argvals(argvals_t, *m2)?;
+            if *m1 < 2 || *m2 < 2 || m1 * m2 != data.ncols() {
+                return Err(FdarError::InvalidDimension {
+                    parameter: "m1/m2",
+                    expected: format!("at least 2 each, with product {}", data.ncols()),
+                    actual: format!("{m1} and {m2}"),
+                });
+            }
+        }
+    }
+    Ok(deriv(data, domain))
 }
 
 fn deriv_1d_impl(data: &FdMatrix, argvals: &[f64], nderiv: usize) -> FdMatrix {
     let (n, m) = data.shape();
-    if n == 0 || m < 2 || argvals.len() != m {
+    if n == 0 || m == 0 {
         return FdMatrix::zeros(n, m);
+    }
+    if m < 2 || check_points(argvals, m, "argvals").is_err() {
+        return nan_matrix(n, m);
     }
     if nderiv == 0 {
         return data.clone();
@@ -1175,12 +1270,40 @@ fn deriv_2d_impl(
     })
 }
 
+/// Require finite curves, increasing grids whose sizes multiply to the number of points, at least one
+/// iteration and a valid tolerance.
+fn check_median_input(
+    data: &FdMatrix,
+    grids: &[&[f64]],
+    max_iter: usize,
+    tol: f64,
+) -> Result<(), FdarError> {
+    check_curves(data, 1, "data")?;
+    let points: usize = grids.iter().map(|g| g.len()).product();
+    if points != data.ncols() {
+        return Err(FdarError::InvalidDimension {
+            parameter: "argvals",
+            expected: format!("{} points (matching data columns)", data.ncols()),
+            actual: points.to_string(),
+        });
+    }
+    for grid in grids {
+        validate_weight_grid(grid, grid.len())?;
+    }
+    check_not_zero(max_iter, "max_iter")?;
+    check_not_negative(tol, "tol")
+}
+
 /// Compute the geometric median (L1 median) of functional data using Weiszfeld's algorithm.
 ///
 /// The geometric median minimizes the sum of L2 distances to all curves. Dispatches on
 /// [`Dim`]: `Dim::One` uses Simpson's 1D integration weights over `argvals`; `Dim::Two`
 /// treats each row as a flattened `argvals` (s) x `argvals_t` (t) surface and uses the
 /// 2D Simpson's weights.
+///
+/// The result is empty if there are no curves or the grid size does not match, and NaN if `data` or a
+/// grid is not finite, a grid decreases, `max_iter` is zero or `tol` is negative or not finite.
+/// [`try_geometric_median`] returns an error instead.
 ///
 /// # Arguments
 /// * `data` - Functional data matrix (n x m)
@@ -1205,6 +1328,36 @@ pub fn geometric_median(
     }
 }
 
+/// Fallible counterpart of [`geometric_median`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `data` is empty, the grid size does not match or `max_iter` is
+/// zero, and [`FdarError::InvalidParameter`] if `data` or a grid is not finite, a grid decreases, `tol`
+/// is negative or not finite, or `argvals_t` is missing for `Dim::Two`.
+pub fn try_geometric_median(
+    data: &FdMatrix,
+    argvals: &[f64],
+    argvals_t: Option<&[f64]>,
+    max_iter: usize,
+    tol: f64,
+    dim: Dim,
+) -> Result<Vec<f64>, FdarError> {
+    match (dim, argvals_t) {
+        (Dim::One, _) => check_median_input(data, &[argvals], max_iter, tol)?,
+        (Dim::Two, Some(t)) => check_median_input(data, &[argvals, t], max_iter, tol)?,
+        (Dim::Two, None) => {
+            return Err(FdarError::InvalidParameter {
+                parameter: "argvals_t",
+                message: "is required for Dim::Two".to_string(),
+            })
+        }
+    }
+    Ok(geometric_median(
+        data, argvals, argvals_t, max_iter, tol, dim,
+    ))
+}
+
 /// Compute the geometric median (L1 median) of functional data using Weiszfeld's algorithm.
 ///
 /// The geometric median minimizes sum of L2 distances to all curves.
@@ -1223,6 +1376,9 @@ fn geometric_median_1d_impl(
     let (n, m) = data.shape();
     if n == 0 || m == 0 || argvals.len() != m {
         return Vec::new();
+    }
+    if check_median_input(data, &[argvals], max_iter, tol).is_err() {
+        return vec![f64::NAN; m];
     }
 
     let weights = simpsons_weights(argvals);
@@ -1250,6 +1406,9 @@ fn geometric_median_2d_impl(
     let expected_cols = argvals_s.len() * argvals_t.len();
     if n == 0 || m == 0 || m != expected_cols {
         return Vec::new();
+    }
+    if check_median_input(data, &[argvals_s, argvals_t], max_iter, tol).is_err() {
+        return vec![f64::NAN; m];
     }
 
     let weights = simpsons_weights_2d(argvals_s, argvals_t);

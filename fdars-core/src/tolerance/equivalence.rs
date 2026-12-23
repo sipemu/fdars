@@ -1,9 +1,12 @@
 use super::degras::{generate_multiplier_weights, residual_sigma};
 use super::helpers::{build_band, percentile_sorted};
 use super::{EquivalenceBootstrap, EquivalenceTestResult, MultiplierDistribution};
+use crate::error::FdarError;
 use crate::fdata::mean_1d;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::utility::{check_curves, check_length, check_not_zero, check_positive};
 use rand::prelude::*;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -118,8 +121,27 @@ fn equivalence_one_sample_percentile_stats(
 }
 
 /// Validate common equivalence test parameters.
-fn valid_equivalence_params(delta: f64, alpha: f64, nb: usize) -> bool {
-    delta > 0.0 && alpha > 0.0 && alpha < 0.5 && nb > 0
+fn check_equivalence_params(delta: f64, alpha: f64, nb: usize) -> Result<(), FdarError> {
+    check_positive(delta, "delta")?;
+    if !(alpha > 0.0 && alpha < 0.5) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "alpha",
+            message: format!("must be in (0, 0.5), got {alpha}"),
+        });
+    }
+    check_not_zero(nb, "nb")
+}
+
+/// Require at least three finite curves.
+fn check_sample(data: &FdMatrix, parameter: &'static str) -> Result<(), FdarError> {
+    if data.nrows() < 3 {
+        return Err(FdarError::InvalidDimension {
+            parameter,
+            expected: "at least 3 curves".to_string(),
+            actual: data.nrows().to_string(),
+        });
+    }
+    check_curves(data, 1, parameter)
 }
 
 /// Build an [`EquivalenceTestResult`] from bootstrap sup-norm statistics.
@@ -178,6 +200,9 @@ fn build_equivalence_result(
 /// Determines whether the mean difference between two groups of functional
 /// observations lies entirely within the margin \[-delta, delta\] using the sup-norm.
 ///
+/// NaN or infinite data are invalid too. [`try_equivalence_test`] returns an error that names the
+/// invalid argument.
+///
 /// # Arguments
 /// * `data1` — Functional data matrix for group 1 (n1 x m)
 /// * `data2` — Functional data matrix for group 2 (n2 x m)
@@ -198,12 +223,37 @@ pub fn equivalence_test(
     bootstrap: EquivalenceBootstrap,
     seed: u64,
 ) -> Option<EquivalenceTestResult> {
-    let (n1, m1) = data1.shape();
-    let (n2, m2) = data2.shape();
-    if n1 < 3 || n2 < 3 || m1 != m2 || m1 == 0 || !valid_equivalence_params(delta, alpha, nb) {
-        return None;
+    try_equivalence_test(data1, data2, delta, alpha, nb, bootstrap, seed).ok()
+}
+
+/// Fallible counterpart of [`equivalence_test`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if a group has fewer than three curves, the groups have different
+/// numbers of points or `nb` is zero, and [`FdarError::InvalidParameter`] if a value is not finite,
+/// `delta` is not finite and positive or `alpha` is not in (0, 0.5).
+pub fn try_equivalence_test(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    delta: f64,
+    alpha: f64,
+    nb: usize,
+    bootstrap: EquivalenceBootstrap,
+    seed: u64,
+) -> Result<EquivalenceTestResult, FdarError> {
+    check_sample(data1, "data1")?;
+    check_sample(data2, "data2")?;
+    if data2.ncols() != data1.ncols() {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data2",
+            expected: format!("{} columns (as data1)", data1.ncols()),
+            actual: data2.ncols().to_string(),
+        });
     }
-    let m = m1;
+    check_equivalence_params(delta, alpha, nb)?;
+    let (n1, m) = data1.shape();
+    let n2 = data2.nrows();
 
     let mean1 = mean_1d(data1);
     let mean2 = mean_1d(data2);
@@ -231,7 +281,7 @@ pub fn equivalence_test(
         }
     };
 
-    Some(build_equivalence_result(
+    Ok(build_equivalence_result(
         sup_stats, &d_hat, &se, delta, alpha, nb,
     ))
 }
@@ -240,6 +290,9 @@ pub fn equivalence_test(
 ///
 /// Determines whether the mean of functional observations differs from
 /// a reference function mu_0 by at most delta in sup-norm.
+///
+/// NaN or infinite data are invalid too. [`try_equivalence_test_one_sample`] returns an error that
+/// names the invalid argument.
 ///
 /// # Arguments
 /// * `data` — Functional data matrix (n x m)
@@ -261,10 +314,30 @@ pub fn equivalence_test_one_sample(
     bootstrap: EquivalenceBootstrap,
     seed: u64,
 ) -> Option<EquivalenceTestResult> {
+    try_equivalence_test_one_sample(data, mu0, delta, alpha, nb, bootstrap, seed).ok()
+}
+
+/// Fallible counterpart of [`equivalence_test_one_sample`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than three curves, `mu0` has the wrong length or
+/// `nb` is zero, and [`FdarError::InvalidParameter`] if a value is not finite, `delta` is not finite
+/// and positive or `alpha` is not in (0, 0.5).
+pub fn try_equivalence_test_one_sample(
+    data: &FdMatrix,
+    mu0: &[f64],
+    delta: f64,
+    alpha: f64,
+    nb: usize,
+    bootstrap: EquivalenceBootstrap,
+    seed: u64,
+) -> Result<EquivalenceTestResult, FdarError> {
+    check_sample(data, "data")?;
     let (n, m) = data.shape();
-    if n < 3 || m == 0 || mu0.len() != m || !valid_equivalence_params(delta, alpha, nb) {
-        return None;
-    }
+    check_length(mu0.len(), m, "mu0")?;
+    check_finite_input(mu0, "mu0")?;
+    check_equivalence_params(delta, alpha, nb)?;
 
     let mean = mean_1d(data);
     let d_hat: Vec<f64> = (0..m).map(|j| mean[j] - mu0[j]).collect();
@@ -287,7 +360,7 @@ pub fn equivalence_test_one_sample(
         }
     };
 
-    Some(build_equivalence_result(
+    Ok(build_equivalence_result(
         sup_stats, &d_hat, &se, delta, alpha, nb,
     ))
 }

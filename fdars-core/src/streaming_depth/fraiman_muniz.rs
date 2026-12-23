@@ -35,6 +35,9 @@ impl StreamingFraimanMuniz {
         if t_len == 0 {
             return 0.0;
         }
+        if !self.state.can_rank(curve.iter().copied()) {
+            return f64::NAN;
+        }
         let scale_factor = if self.scale { 2.0 } else { 1.0 };
         let mut depth_sum = 0.0;
         for t in 0..t_len {
@@ -56,6 +59,12 @@ impl StreamingFraimanMuniz {
         let t_len = self.state.n_points;
         if t_len == 0 {
             return 0.0;
+        }
+        if !self
+            .state
+            .can_rank((0..data.ncols()).map(|t| data[(row, t)]))
+        {
+            return f64::NAN;
         }
         let scale_factor = if self.scale { 2.0 } else { 1.0 };
         let mut depth_sum = 0.0;

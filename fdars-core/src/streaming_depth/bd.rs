@@ -1,5 +1,6 @@
 //! Streaming Band Depth (BD) estimator.
 
+use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
@@ -22,6 +23,9 @@ pub struct FullReferenceState {
 
 impl FullReferenceState {
     /// Build from a column-major reference matrix.
+    ///
+    /// With a NaN in `data_ori` every depth computed from the state is NaN;
+    /// [`FullReferenceState::try_from_reference`] returns an error instead.
     #[must_use = "expensive computation whose result should not be discarded"]
     pub fn from_reference(data_ori: &FdMatrix) -> Self {
         let nori = data_ori.nrows();
@@ -34,6 +38,17 @@ impl FullReferenceState {
             sorted,
             values_by_curve,
         }
+    }
+
+    /// Fallible counterpart of [`FullReferenceState::from_reference`]: same result on valid input.
+    ///
+    /// # Errors
+    ///
+    /// [`FdarError::InvalidDimension`] if `data_ori` is empty, and [`FdarError::InvalidParameter`]
+    /// if it contains a NaN.
+    pub fn try_from_reference(data_ori: &FdMatrix) -> Result<Self, FdarError> {
+        super::check_reference(data_ori)?;
+        Ok(Self::from_reference(data_ori))
     }
 }
 
@@ -56,22 +71,25 @@ impl StreamingBd {
 
     #[inline]
     fn bd_one_inner(&self, curve: &[f64]) -> f64 {
-        self.bd_one_by(|t| curve[t])
+        self.bd_one_by(curve.len(), |t| curve[t])
     }
 
     /// Compute BD for row `row` of `data` without allocating a temporary Vec.
     #[inline]
     fn bd_one_from_row(&self, data: &FdMatrix, row: usize) -> f64 {
-        self.bd_one_by(|t| data[(row, t)])
+        self.bd_one_by(data.ncols(), |t| data[(row, t)])
     }
 
-    /// BD of the curve whose value at time point `t` is `x_at(t)`: the
+    /// BD of the curve of `len` points whose value at time point `t` is `x_at(t)`: the
     /// fraction of reference pairs whose band contains it at ALL time points.
     #[inline]
-    fn bd_one_by(&self, x_at: impl Fn(usize) -> f64) -> f64 {
+    fn bd_one_by(&self, len: usize, x_at: impl Fn(usize) -> f64) -> f64 {
         let n = self.state.sorted.nori;
         if n < 2 {
             return 0.0;
+        }
+        if !self.state.sorted.can_rank((0..len).map(&x_at)) {
+            return f64::NAN;
         }
         let n_pairs = c2(n);
 

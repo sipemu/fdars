@@ -1,6 +1,9 @@
 //! Kernel functions and mean estimation for irregular functional data.
 
+use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::slice_maybe_parallel;
+use crate::utility::{check_not_zero, check_positive};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -42,10 +45,22 @@ impl KernelType {
     }
 }
 
+/// Require observations at finite points and a positive bandwidth. The values are not checked: a NaN
+/// value gives NaN.
+pub(super) fn check_smoothing_input(ifd: &IrregFdata, bandwidth: f64) -> Result<(), FdarError> {
+    check_not_zero(ifd.total_points(), "ifd")?;
+    check_finite_input(&ifd.argvals, "ifd.argvals")?;
+    check_positive(bandwidth, "bandwidth")
+}
+
 /// Estimate mean function at specified target points using kernel smoothing.
 ///
 /// Uses local weighted averaging (Nadaraya-Watson estimator) at each target point:
 /// mu_hat(t) = sum_{i,j} K_h(t - t_{ij}) x_{ij} / sum_{i,j} K_h(t - t_{ij})
+///
+/// A target without observations within reach of the kernel gets NaN. Everything is NaN if `ifd` has no
+/// observations or a point that is not finite, or `bandwidth` is not finite and positive.
+/// [`try_mean_irreg`] returns an error in the last two cases, and if a value or target is not finite.
 ///
 /// # Arguments
 /// * `ifd` - Irregular functional data
@@ -61,6 +76,9 @@ pub fn mean_irreg(
     bandwidth: f64,
     kernel_type: KernelType,
 ) -> Vec<f64> {
+    if check_smoothing_input(ifd, bandwidth).is_err() {
+        return vec![f64::NAN; target_argvals.len()];
+    }
     let n = ifd.n_obs();
     let kernel = kernel_type.as_fn();
 
@@ -87,4 +105,23 @@ pub fn mean_irreg(
             }
         })
         .collect()
+}
+
+/// Fallible counterpart of [`mean_irreg`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `ifd` has no observations, and [`FdarError::InvalidParameter`] if
+/// the points or values of `ifd` or the target points are not finite or `bandwidth` is not finite
+/// and positive.
+pub fn try_mean_irreg(
+    ifd: &IrregFdata,
+    target_argvals: &[f64],
+    bandwidth: f64,
+    kernel_type: KernelType,
+) -> Result<Vec<f64>, FdarError> {
+    check_smoothing_input(ifd, bandwidth)?;
+    check_finite_input(&ifd.values, "ifd.values")?;
+    check_finite_input(target_argvals, "target_argvals")?;
+    Ok(mean_irreg(ifd, target_argvals, bandwidth, kernel_type))
 }

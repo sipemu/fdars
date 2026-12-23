@@ -29,11 +29,15 @@ mod tests;
 
 // Re-export all public items
 pub use face::{face_covariance, face_trajectory, mface_covariance, MfaceCovResult};
-pub use kernels::{mean_irreg, KernelType};
+pub use kernels::{mean_irreg, try_mean_irreg, KernelType};
 pub use smoothing::{
-    cov_irreg, integrate_irreg, metric_lp_irreg, norm_lp_irreg, to_regular_grid,
+    cov_irreg, integrate_irreg, metric_lp_irreg, norm_lp_irreg, to_regular_grid, try_cov_irreg,
     try_metric_lp_irreg, try_norm_lp_irreg,
 };
+
+use crate::error::FdarError;
+use crate::linalg::check_finite_input;
+use crate::utility::check_length;
 
 /// Compressed storage for irregular functional data.
 ///
@@ -61,6 +65,7 @@ impl IrregFdata {
     ///
     /// # Panics
     /// Panics if the lists have different lengths or if any pair has mismatched lengths.
+    /// [`IrregFdata::try_from_lists`] returns an error instead, and also checks the points.
     pub fn from_lists(argvals_list: &[Vec<f64>], values_list: &[Vec<f64>]) -> Self {
         let n = argvals_list.len();
         assert_eq!(
@@ -102,6 +107,50 @@ impl IrregFdata {
             values,
             rangeval: [range_min, range_max],
         }
+    }
+
+    /// Fallible counterpart of [`IrregFdata::from_lists`]: same result on valid input.
+    ///
+    /// The values may contain NaN as a marker for missing observations.
+    ///
+    /// # Errors
+    ///
+    /// [`FdarError::InvalidDimension`] if the lists have different lengths, a pair has different
+    /// lengths or there is no observation point at all, and [`FdarError::InvalidParameter`] if the
+    /// points of a curve are not finite and increasing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::irreg_fdata::IrregFdata;
+    ///
+    /// let t = [vec![0.0, 0.4, 1.0]];
+    /// assert!(IrregFdata::try_from_lists(&t, &[vec![1.0, 2.0, 3.0]]).is_ok());
+    /// assert!(IrregFdata::try_from_lists(&t, &[vec![1.0, 2.0]]).is_err());
+    /// ```
+    pub fn try_from_lists(
+        argvals_list: &[Vec<f64>],
+        values_list: &[Vec<f64>],
+    ) -> Result<Self, FdarError> {
+        check_length(values_list.len(), argvals_list.len(), "values_list")?;
+        for (t, x) in argvals_list.iter().zip(values_list) {
+            check_length(x.len(), t.len(), "values_list")?;
+            check_finite_input(t, "argvals_list")?;
+            if t.windows(2).any(|w| w[1] < w[0]) {
+                return Err(FdarError::InvalidParameter {
+                    parameter: "argvals_list",
+                    message: "the points of a curve must not decrease".to_string(),
+                });
+            }
+        }
+        if argvals_list.iter().all(Vec::is_empty) {
+            return Err(FdarError::InvalidDimension {
+                parameter: "argvals_list",
+                expected: "at least 1 observation point".to_string(),
+                actual: "0".to_string(),
+            });
+        }
+        Ok(Self::from_lists(argvals_list, values_list))
     }
 
     /// Create from flattened representation (for R interop).

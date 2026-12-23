@@ -20,8 +20,12 @@
 //! - **Legendre**: Orthonormal Legendre polynomials on \[0,1\]
 //! - **Wiener**: Eigenfunctions of the Wiener process
 
+use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::maybe_par_chunks_mut_enumerate;
+use crate::new_data::nan_matrix;
+use crate::utility::check_not_zero;
 use rand::prelude::*;
 use rand_distr::Normal;
 use std::f64::consts::PI;
@@ -87,12 +91,56 @@ impl EValType {
 // Eigenfunction Computation
 // =============================================================================
 
+fn fill_row_nan(phi: &mut FdMatrix, row: usize) {
+    for j in 0..phi.ncols() {
+        phi[(row, j)] = f64::NAN;
+    }
+}
+
+/// Require at least one eigenfunction and finite evaluation points.
+fn check_eigen_input(t: &[f64], m: usize, m_name: &'static str) -> Result<(), FdarError> {
+    check_not_zero(t.len(), "t")?;
+    check_finite_input(t, "t")?;
+    check_not_zero(m, m_name)
+}
+
+/// Require `big_m >= 1` finite eigenfunctions and as many finite, non-negative eigenvalues.
+fn check_kl_input(n: usize, phi: &FdMatrix, big_m: usize, lambda: &[f64]) -> Result<(), FdarError> {
+    check_not_zero(n, "n")?;
+    check_not_zero(big_m, "big_m")?;
+    if phi.nrows() == 0 || phi.ncols() < big_m {
+        return Err(FdarError::InvalidDimension {
+            parameter: "phi",
+            expected: format!("at least 1 row and {big_m} columns"),
+            actual: format!("{} x {}", phi.nrows(), phi.ncols()),
+        });
+    }
+    if lambda.len() < big_m {
+        return Err(FdarError::InvalidDimension {
+            parameter: "lambda",
+            expected: format!("at least {big_m} values"),
+            actual: lambda.len().to_string(),
+        });
+    }
+    check_finite_input(phi.as_slice(), "phi")?;
+    check_finite_input(lambda, "lambda")?;
+    match lambda.iter().find(|&&l| l < 0.0) {
+        None => Ok(()),
+        Some(l) => Err(FdarError::InvalidParameter {
+            parameter: "lambda",
+            message: format!("must not be negative, got {l}"),
+        }),
+    }
+}
+
 /// Compute Fourier eigenfunctions on \[0,1\].
 ///
 /// The Fourier basis consists of:
 /// - φ_1(t) = 1
 /// - φ_{2k}(t) = √2 cos(2πkt) for k = 1, 2, ...
 /// - φ_{2k+1}(t) = √2 sin(2πkt) for k = 1, 2, ...
+///
+/// The row of a NaN or infinite point is NaN. [`try_fourier_eigenfunctions`] returns an error instead.
 ///
 /// # Arguments
 /// * `t` - Evaluation points in \[0,1\]
@@ -106,6 +154,10 @@ pub fn fourier_eigenfunctions(t: &[f64], m: usize) -> FdMatrix {
     let sqrt2 = 2.0_f64.sqrt();
 
     for (i, &ti) in t.iter().enumerate() {
+        if m == 0 || !ti.is_finite() {
+            fill_row_nan(&mut phi, i);
+            continue;
+        }
         // φ_1(t) = 1
         phi[(i, 0)] = 1.0;
 
@@ -129,10 +181,23 @@ pub fn fourier_eigenfunctions(t: &[f64], m: usize) -> FdMatrix {
     phi
 }
 
+/// Fallible counterpart of [`fourier_eigenfunctions`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `t` is empty or `m` is zero, and
+/// [`FdarError::InvalidParameter`] if `t` is not finite.
+pub fn try_fourier_eigenfunctions(t: &[f64], m: usize) -> Result<FdMatrix, FdarError> {
+    check_eigen_input(t, m, "m")?;
+    Ok(fourier_eigenfunctions(t, m))
+}
+
 /// Compute Legendre polynomial eigenfunctions on \[0,1\].
 ///
 /// Uses orthonormalized Legendre polynomials. The normalization factor is
 /// √(2n+1) where n is the polynomial degree, which ensures unit L² norm on \[0,1\].
+///
+/// The row of a NaN or infinite point is NaN. [`try_legendre_eigenfunctions`] returns an error instead.
 ///
 /// # Arguments
 /// * `t` - Evaluation points in \[0,1\]
@@ -147,6 +212,10 @@ pub fn legendre_eigenfunctions(t: &[f64], m: usize, high: bool) -> FdMatrix {
     let start_deg = if high { 2 } else { 0 };
 
     for (i, &ti) in t.iter().enumerate() {
+        if !ti.is_finite() {
+            fill_row_nan(&mut phi, i);
+            continue;
+        }
         // Transform from \[0,1\] to \[-1,1\]
         let x = 2.0 * ti - 1.0;
 
@@ -160,6 +229,17 @@ pub fn legendre_eigenfunctions(t: &[f64], m: usize, high: bool) -> FdMatrix {
         }
     }
     phi
+}
+
+/// Fallible counterpart of [`legendre_eigenfunctions`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `t` is empty or `m` is zero, and
+/// [`FdarError::InvalidParameter`] if `t` is not finite.
+pub fn try_legendre_eigenfunctions(t: &[f64], m: usize, high: bool) -> Result<FdMatrix, FdarError> {
+    check_eigen_input(t, m, "m")?;
+    Ok(legendre_eigenfunctions(t, m, high))
 }
 
 /// Compute Legendre polynomial P_n(x) using recurrence relation.
@@ -192,6 +272,8 @@ fn legendre_p(x: f64, n: usize) -> f64 {
 ///
 /// These are the eigenfunctions of the covariance kernel K(s,t) = min(s,t).
 ///
+/// The row of a NaN or infinite point is NaN. [`try_wiener_eigenfunctions`] returns an error instead.
+///
 /// # Arguments
 /// * `t` - Evaluation points in \[0,1\]
 /// * `m` - Number of eigenfunctions
@@ -213,7 +295,20 @@ pub fn wiener_eigenfunctions(t: &[f64], m: usize) -> FdMatrix {
     phi
 }
 
+/// Fallible counterpart of [`wiener_eigenfunctions`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `t` is empty or `m` is zero, and
+/// [`FdarError::InvalidParameter`] if `t` is not finite.
+pub fn try_wiener_eigenfunctions(t: &[f64], m: usize) -> Result<FdMatrix, FdarError> {
+    check_eigen_input(t, m, "m")?;
+    Ok(wiener_eigenfunctions(t, m))
+}
+
 /// Unified eigenfunction computation.
+///
+/// The row of a NaN or infinite point is NaN. [`try_eigenfunctions`] returns an error instead.
 ///
 /// # Arguments
 /// * `t` - Evaluation points
@@ -229,6 +324,17 @@ pub fn eigenfunctions(t: &[f64], m: usize, efun_type: EFunType) -> FdMatrix {
         EFunType::PolyHigh => legendre_eigenfunctions(t, m, true),
         EFunType::Wiener => wiener_eigenfunctions(t, m),
     }
+}
+
+/// Fallible counterpart of [`eigenfunctions`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `t` is empty or `m` is zero, and
+/// [`FdarError::InvalidParameter`] if `t` is not finite.
+pub fn try_eigenfunctions(t: &[f64], m: usize, efun_type: EFunType) -> Result<FdMatrix, FdarError> {
+    check_eigen_input(t, m, "m")?;
+    Ok(eigenfunctions(t, m, efun_type))
 }
 
 // =============================================================================
@@ -289,6 +395,9 @@ pub fn eigenvalues(m: usize, eval_type: EValType) -> Vec<f64> {
 /// f_i(t) = Σ_{k=1}^{M} ξ_{ik} φ_k(t)
 /// where ξ_{ik} ~ N(0, λ_k)
 ///
+/// The curves are NaN if `big_m` is zero or larger than the number of eigenfunctions or eigenvalues, or
+/// an eigenvalue is negative. [`try_sim_kl`] returns an error instead.
+///
 /// # Arguments
 /// * `n` - Number of curves to generate
 /// * `phi` - Eigenfunctions matrix (m × big_m) as `FdMatrix`
@@ -306,6 +415,12 @@ pub fn sim_kl(
     seed: Option<u64>,
 ) -> FdMatrix {
     let m = phi.nrows();
+    if n == 0 || m == 0 {
+        return FdMatrix::zeros(n, m);
+    }
+    if big_m == 0 || phi.ncols() < big_m || lambda.len() < big_m {
+        return nan_matrix(n, m);
+    }
 
     // Create RNG
     let mut rng = match seed {
@@ -345,10 +460,31 @@ pub fn sim_kl(
     FdMatrix::from_column_major(data, n, m).expect("dimension invariant: data.len() == n * m")
 }
 
+/// Fallible counterpart of [`sim_kl`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `n` or `big_m` is zero, or `big_m` is larger than the number of
+/// eigenfunctions or eigenvalues, and [`FdarError::InvalidParameter`] if `phi` or `lambda` is not
+/// finite or an eigenvalue is negative.
+pub fn try_sim_kl(
+    n: usize,
+    phi: &FdMatrix,
+    big_m: usize,
+    lambda: &[f64],
+    seed: Option<u64>,
+) -> Result<FdMatrix, FdarError> {
+    check_kl_input(n, phi, big_m, lambda)?;
+    Ok(sim_kl(n, phi, big_m, lambda, seed))
+}
+
 /// Simulate functional data with specified eigenfunction and eigenvalue types.
 ///
 /// Convenience function that combines eigenfunction and eigenvalue generation
 /// with KL simulation.
+///
+/// The column of a NaN or infinite point is NaN, and everything is NaN if `big_m` is zero.
+/// [`try_sim_fundata`] returns an error instead.
 ///
 /// # Arguments
 /// * `n` - Number of curves to generate
@@ -382,6 +518,35 @@ pub fn sim_fundata(
     let phi = eigenfunctions(t, big_m, efun_type);
     let lambda = eigenvalues(big_m, eval_type);
     sim_kl(n, &phi, big_m, &lambda, seed)
+}
+
+/// Fallible counterpart of [`sim_fundata`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `n` or `big_m` is zero or `t` is empty, and
+/// [`FdarError::InvalidParameter`] if `t` is not finite.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::simulation::{try_sim_fundata, EFunType, EValType};
+///
+/// let (basis, decay) = (EFunType::Fourier, EValType::Linear);
+/// assert!(try_sim_fundata(5, &[0.0, 0.5, 1.0], 3, basis, decay, Some(1)).is_ok());
+/// assert!(try_sim_fundata(5, &[0.0, f64::NAN], 3, basis, decay, Some(1)).is_err());
+/// ```
+pub fn try_sim_fundata(
+    n: usize,
+    t: &[f64],
+    big_m: usize,
+    efun_type: EFunType,
+    eval_type: EValType,
+    seed: Option<u64>,
+) -> Result<FdMatrix, FdarError> {
+    check_not_zero(n, "n")?;
+    check_eigen_input(t, big_m, "big_m")?;
+    Ok(sim_fundata(n, t, big_m, efun_type, eval_type, seed))
 }
 
 // =============================================================================

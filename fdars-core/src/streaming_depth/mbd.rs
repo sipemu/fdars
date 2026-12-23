@@ -35,6 +35,9 @@ impl StreamingMbd {
         if n < 2 {
             return 0.0;
         }
+        if !self.state.can_rank(curve.iter().copied()) {
+            return f64::NAN;
+        }
         let cn2 = c2(n);
         let t_len = self.state.n_points;
         let mut total = 0usize;
@@ -51,6 +54,12 @@ impl StreamingMbd {
         let n = self.state.nori;
         if n < 2 {
             return 0.0;
+        }
+        if !self
+            .state
+            .can_rank((0..data.ncols()).map(|t| data[(row, t)]))
+        {
+            return f64::NAN;
         }
         let cn2 = c2(n);
         let t_len = self.state.n_points;

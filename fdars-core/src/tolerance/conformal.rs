@@ -1,7 +1,9 @@
 use super::helpers::{build_band, percentile_sorted};
 use super::{NonConformityScore, ToleranceBand};
+use crate::error::FdarError;
 use crate::fdata::mean_1d;
 use crate::matrix::FdMatrix;
+use crate::utility::check_curves;
 use rand::prelude::*;
 
 // ─── Conformal Prediction Band ──────────────────────────────────────────────
@@ -40,11 +42,25 @@ fn subset_rows(data: &FdMatrix, indices: &[usize], m: usize) -> FdMatrix {
     sub
 }
 
+/// Require a value strictly between 0 and 1.
+fn check_fraction(value: f64, parameter: &'static str) -> Result<(), FdarError> {
+    if value > 0.0 && value < 1.0 {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter,
+        message: format!("must be in (0, 1), got {value}"),
+    })
+}
+
 /// Compute a distribution-free conformal prediction band.
 ///
 /// Splits data into training and calibration sets, computes a non-conformity
 /// score on calibration curves, and uses the conformal quantile to build
 /// a prediction band.
+///
+/// NaN or infinite data are invalid too. [`try_conformal_prediction_band`] returns an error that names
+/// the invalid argument.
 ///
 /// # Arguments
 /// * `data` — Functional data matrix (n x m)
@@ -77,6 +93,23 @@ pub fn conformal_prediction_band(
     score_type: NonConformityScore,
     seed: u64,
 ) -> Option<ToleranceBand> {
+    try_conformal_prediction_band(data, cal_fraction, coverage, score_type, seed).ok()
+}
+
+/// Fallible counterpart of [`conformal_prediction_band`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than four curves or no points, and
+/// [`FdarError::InvalidParameter`] if `data` is not finite, `cal_fraction` or `coverage` is not in
+/// (0, 1) or `score_type` is an elastic score.
+pub fn try_conformal_prediction_band(
+    data: &FdMatrix,
+    cal_fraction: f64,
+    coverage: f64,
+    score_type: NonConformityScore,
+    seed: u64,
+) -> Result<ToleranceBand, FdarError> {
     // Elastic variants require a reference template — not supported by the band function.
     if matches!(
         score_type,
@@ -84,19 +117,23 @@ pub fn conformal_prediction_band(
             | NonConformityScore::PhaseElastic
             | NonConformityScore::CombinedElastic
     ) {
-        return None;
+        return Err(FdarError::InvalidParameter {
+            parameter: "score_type",
+            message: "must be SupNorm or L2; elastic scores need a template".to_string(),
+        });
     }
 
     let (n, m) = data.shape();
-    if n < 4
-        || m == 0
-        || cal_fraction <= 0.0
-        || cal_fraction >= 1.0
-        || coverage <= 0.0
-        || coverage >= 1.0
-    {
-        return None;
+    if n < 4 {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data",
+            expected: "at least 4 curves".to_string(),
+            actual: n.to_string(),
+        });
     }
+    check_curves(data, 1, "data")?;
+    check_fraction(cal_fraction, "cal_fraction")?;
+    check_fraction(coverage, "coverage")?;
 
     let n_cal = ((n as f64) * cal_fraction).max(1.0).min((n - 2) as f64) as usize;
     let n_train = n - n_cal;
@@ -129,5 +166,5 @@ pub fn conformal_prediction_band(
         ),
     };
 
-    Some(build_band(center, half_width))
+    Ok(build_band(center, half_width))
 }

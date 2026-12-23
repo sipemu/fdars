@@ -45,7 +45,7 @@ mod phase_band_tests;
 mod tests;
 
 // Re-export all public items so lib.rs doesn't change
-pub use conformal::conformal_prediction_band;
+pub use conformal::{conformal_prediction_band, try_conformal_prediction_band};
 pub use conformal_anomaly::{
     elastic_conformal_anomaly, elastic_nonconformity, ConformalAnomalyConfig,
     ConformalAnomalyResult,
@@ -59,7 +59,10 @@ pub use elastic_pca_region::{
     elastic_pca_tolerance_region, elastic_pca_tolerance_region_from_karcher,
     ElasticPcaToleranceConfig, ElasticPcaToleranceRegion,
 };
-pub use equivalence::{equivalence_test, equivalence_test_one_sample};
+pub use equivalence::{
+    equivalence_test, equivalence_test_one_sample, try_equivalence_test,
+    try_equivalence_test_one_sample,
+};
 pub use exceedance::{
     band_exceedance_regions, BandExceedanceResult, CurveExceedance, ExceedanceConfig,
     ExceedanceRegion, ExceedanceSide,

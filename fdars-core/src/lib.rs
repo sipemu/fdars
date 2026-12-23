@@ -416,7 +416,8 @@ pub use tolerance::{
     equivalence_test_one_sample, exponential_family_tolerance_band,
     exponential_family_tolerance_band_with_argvals, fpca_tolerance_band,
     fpca_tolerance_band_with_argvals, mvnorm_tolerance_factor, phase_tolerance_band,
-    scb_mean_degras, BandType, ConformalAnomalyConfig, ConformalAnomalyResult,
+    scb_mean_degras, try_conformal_prediction_band, try_equivalence_test,
+    try_equivalence_test_one_sample, BandType, ConformalAnomalyConfig, ConformalAnomalyResult,
     ElasticPcaToleranceConfig, ElasticPcaToleranceRegion, ElasticToleranceBandResult,
     ElasticToleranceConfig, EquivalenceBootstrap, EquivalenceTestResult, ExponentialFamily,
     MultiplierDistribution, MvTolMethod, NonConformityScore, PhaseToleranceBand, ToleranceBand,
@@ -829,8 +830,9 @@ pub use utility::{
 // Re-export functional data operation types and functions.
 pub use fdata::{
     center, depth_based_median, deriv, functional_covariance, functional_std, functional_variance,
-    geometric_median, mean, norm_lp, normalize, normalize_with_argvals, trim_mean, try_norm_lp,
-    Deriv2DResult, DerivDomain, DerivResult, NormalizationMethod,
+    geometric_median, mean, norm_lp, normalize, normalize_with_argvals, trim_mean, try_deriv,
+    try_geometric_median, try_norm_lp, try_normalize_with_argvals, Deriv2DResult, DerivDomain,
+    DerivResult, NormalizationMethod,
 };
 
 // Re-export basis representation types and functions

@@ -3,7 +3,8 @@
 //! Implements the Yao–Müller–Wang (2005) PACE estimator via a six-step pipeline:
 //!
 //! 1. **Mean:** kernel-smoothed mean µ̂(t) on the work grid via [`mean_irreg`].
-//! 2. **Covariance surface:** kernel-smoothed bivariate covariance Ĝ(s,t) via [`cov_irreg`].
+//! 2. **Covariance surface:** kernel-smoothed bivariate covariance Ĝ(s,t) via
+//!    [`cov_irreg`](crate::irreg_fdata::cov_irreg).
 //! 3. **Eigendecomposition:** symmetric eigendecomposition of W^{½} Ĝ W^{½} (Simpson-weighted)
 //!    to obtain functional eigenvalues λ_k and orthonormal eigenfunctions φ_k.
 //! 4. **BLUP scores:** per-curve conditional-expectation (BLUP/PACE) scores
@@ -32,7 +33,8 @@
 
 use crate::error::FdarError;
 use crate::helpers::{linear_interp, simpsons_weights};
-use crate::irreg_fdata::{cov_irreg, mean_irreg, IrregFdata, KernelType};
+use crate::irreg_fdata::smoothing::cov_irreg_or;
+use crate::irreg_fdata::{mean_irreg, IrregFdata, KernelType};
 use crate::iter_maybe_parallel;
 use crate::linalg::cholesky_solve;
 use crate::linalg::symmetric_eigen_checked;
@@ -482,7 +484,13 @@ fn pace_fpca_smooth_moments(
     }
 
     // Step 2: Smoothed covariance surface on the work grid (m×m)
-    let cov = cov_irreg(data, &config.work_grid, &config.work_grid, config.bandwidth);
+    let cov = cov_irreg_or(
+        data,
+        &config.work_grid,
+        &config.work_grid,
+        config.bandwidth,
+        0.0,
+    );
 
     // Step 3: Symmetric eigendecomposition of W^{1/2} C W^{1/2}
     //         (Simpson-weighted) → top positive eigenpairs, sign-fixed
