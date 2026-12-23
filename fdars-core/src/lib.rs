@@ -381,9 +381,11 @@ pub use warping::{
 // Re-export seasonal analysis types
 pub use seasonal::{
     autoperiod, autoperiod_fdata, cfd_autoperiod, cfd_autoperiod_fdata, hilbert_transform, sazed,
-    sazed_fdata, AutoperiodCandidate, AutoperiodResult, CfdAutoperiodResult, ChangeDetectionResult,
-    ChangePoint, ChangeType, DetectedPeriod, InstantaneousPeriod, Peak, PeakDetectionResult,
-    PeriodEstimate, SazedComponents, SazedResult, StrengthMethod,
+    sazed_fdata, try_autoperiod, try_autoperiod_fdata, try_cfd_autoperiod,
+    try_cfd_autoperiod_fdata, try_sazed, try_sazed_fdata, AutoperiodCandidate, AutoperiodResult,
+    CfdAutoperiodResult, ChangeDetectionResult, ChangePoint, ChangeType, DetectedPeriod,
+    InstantaneousPeriod, Peak, PeakDetectionResult, PeriodEstimate, SazedComponents, SazedResult,
+    StrengthMethod,
 };
 
 // Re-export landmark registration types

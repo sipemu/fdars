@@ -1,4 +1,8 @@
+use super::checks::{check_even_curves, check_series};
+use crate::error::FdarError;
+use crate::grid::validate_even_grid;
 use crate::matrix::FdMatrix;
+use crate::utility::{check_not_negative, check_not_zero};
 
 use super::{
     autocorrelation, cluster_periods, compute_mean_curve, find_spectral_peaks, periodogram,
@@ -83,6 +87,14 @@ fn build_autoperiod_candidate(
 /// filters out spurious spectral peaks that don't correspond to
 /// true periodicity.
 ///
+/// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
+/// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
+/// (every point within a fifth of a step of its even position). For an uneven grid use
+/// [`lomb_scargle`](crate::seasonal::lomb_scargle).
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, too few
+/// points) gives a NaN period with confidence 0; [`try_autoperiod`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Input signal (1D time series)
 /// * `argvals` - Time points corresponding to data
@@ -97,13 +109,46 @@ pub fn autoperiod(
     n_candidates: Option<usize>,
     gradient_steps: Option<usize>,
 ) -> AutoperiodResult {
+    try_autoperiod(data, argvals, n_candidates, gradient_steps)
+        .unwrap_or_else(|_| empty_autoperiod_result())
+}
+
+/// Fallible counterpart of [`autoperiod`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are fewer than 8 points or `argvals` has a different
+///   length than the data, or `n_candidates` is 0.
+/// - [`FdarError::InvalidParameter`] if the data are not finite or `argvals` is not finite,
+///   strictly increasing and evenly spaced.
+///
+/// Valid data without a period give `Ok` with a NaN period.
+pub fn try_autoperiod(
+    data: &[f64],
+    argvals: &[f64],
+    n_candidates: Option<usize>,
+    gradient_steps: Option<usize>,
+) -> Result<AutoperiodResult, FdarError> {
+    check_series(data, 8, "data")?;
+    validate_even_grid(argvals, data.len())?;
+    check_not_zero(n_candidates.unwrap_or(5), "n_candidates")?;
+    Ok(compute_autoperiod(
+        data,
+        argvals,
+        n_candidates,
+        gradient_steps,
+    ))
+}
+
+fn compute_autoperiod(
+    data: &[f64],
+    argvals: &[f64],
+    n_candidates: Option<usize>,
+    gradient_steps: Option<usize>,
+) -> AutoperiodResult {
     let n = data.len();
     let max_candidates = n_candidates.unwrap_or(5);
     let steps = gradient_steps.unwrap_or(10);
-
-    if n < 8 || argvals.len() != n {
-        return empty_autoperiod_result();
-    }
 
     let dt = (argvals[n - 1] - argvals[0]) / (n - 1) as f64;
     let max_lag = (n / 2).max(4);
@@ -168,25 +213,47 @@ pub fn autoperiod(
 }
 
 /// Autoperiod for functional data (matrix format)
+///
+/// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
+/// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
+/// (every point within a fifth of a step of its even position). For an uneven grid use
+/// [`lomb_scargle`](crate::seasonal::lomb_scargle).
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, too few
+/// points) gives a NaN period with confidence 0; [`try_autoperiod_fdata`] returns an error instead.
 pub fn autoperiod_fdata(
     data: &FdMatrix,
     argvals: &[f64],
     n_candidates: Option<usize>,
     gradient_steps: Option<usize>,
 ) -> AutoperiodResult {
-    let (n, m) = data.shape();
-    if n == 0 || m < 8 || argvals.len() != m {
-        return AutoperiodResult {
-            period: f64::NAN,
-            confidence: 0.0,
-            fft_power: 0.0,
-            acf_validation: 0.0,
-            candidates: Vec::new(),
-        };
-    }
+    try_autoperiod_fdata(data, argvals, n_candidates, gradient_steps)
+        .unwrap_or_else(|_| empty_autoperiod_result())
+}
 
-    let mean_curve = compute_mean_curve(data);
-    autoperiod(&mean_curve, argvals, n_candidates, gradient_steps)
+/// Fallible counterpart of [`autoperiod_fdata`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are fewer than 8 points or `argvals` has a different
+///   length than the data, there are no curves, or `n_candidates` is 0.
+/// - [`FdarError::InvalidParameter`] if the data are not finite or `argvals` is not finite,
+///   strictly increasing and evenly spaced.
+///
+/// Valid data without a period give `Ok` with a NaN period.
+pub fn try_autoperiod_fdata(
+    data: &FdMatrix,
+    argvals: &[f64],
+    n_candidates: Option<usize>,
+    gradient_steps: Option<usize>,
+) -> Result<AutoperiodResult, FdarError> {
+    check_even_curves(data, argvals, 8)?;
+    try_autoperiod(
+        &compute_mean_curve(data),
+        argvals,
+        n_candidates,
+        gradient_steps,
+    )
 }
 
 /// Result of CFDAutoperiod detection.
@@ -340,6 +407,14 @@ fn extract_cfd_spectral_candidates(data: &[f64], argvals: &[f64]) -> Option<Vec<
 /// This method is particularly effective for signals with strong trends
 /// and handles multiple periodicities by detecting clusters of candidate periods.
 ///
+/// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
+/// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
+/// (every point within a fifth of a step of its even position). For an uneven grid use
+/// [`lomb_scargle`](crate::seasonal::lomb_scargle).
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, too few
+/// points) gives a NaN period with confidence 0; [`try_cfd_autoperiod`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Input signal (1D time series)
 /// * `argvals` - Time points corresponding to data
@@ -354,13 +429,47 @@ pub fn cfd_autoperiod(
     cluster_tolerance: Option<f64>,
     min_cluster_size: Option<usize>,
 ) -> CfdAutoperiodResult {
+    try_cfd_autoperiod(data, argvals, cluster_tolerance, min_cluster_size)
+        .unwrap_or_else(|_| empty_cfd_result())
+}
+
+/// Fallible counterpart of [`cfd_autoperiod`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are fewer than 8 points or `argvals` has a different
+///   length than the data.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, or
+///   `cluster_tolerance` is not finite and `>= 0`.
+///
+/// Valid data without a period give `Ok` with a NaN period.
+pub fn try_cfd_autoperiod(
+    data: &[f64],
+    argvals: &[f64],
+    cluster_tolerance: Option<f64>,
+    min_cluster_size: Option<usize>,
+) -> Result<CfdAutoperiodResult, FdarError> {
+    check_series(data, 8, "data")?;
+    validate_even_grid(argvals, data.len())?;
+    check_not_negative(cluster_tolerance.unwrap_or(0.1), "cluster_tolerance")?;
+    Ok(compute_cfd_autoperiod(
+        data,
+        argvals,
+        cluster_tolerance,
+        min_cluster_size,
+    ))
+}
+
+fn compute_cfd_autoperiod(
+    data: &[f64],
+    argvals: &[f64],
+    cluster_tolerance: Option<f64>,
+    min_cluster_size: Option<usize>,
+) -> CfdAutoperiodResult {
     let n = data.len();
     let tol = cluster_tolerance.unwrap_or(0.1);
     let min_size = min_cluster_size.unwrap_or(1);
-
-    if n < 8 || argvals.len() != n {
-        return empty_cfd_result();
-    }
 
     let dt = (argvals[n - 1] - argvals[0]) / (n - 1) as f64;
     let max_lag = (n / 2).max(4);
@@ -389,23 +498,46 @@ pub fn cfd_autoperiod(
 }
 
 /// CFDAutoperiod for functional data (matrix format)
+///
+/// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
+/// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
+/// (every point within a fifth of a step of its even position). For an uneven grid use
+/// [`lomb_scargle`](crate::seasonal::lomb_scargle).
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, too few
+/// points) gives a NaN period with confidence 0; [`try_cfd_autoperiod_fdata`] returns an error instead.
 pub fn cfd_autoperiod_fdata(
     data: &FdMatrix,
     argvals: &[f64],
     cluster_tolerance: Option<f64>,
     min_cluster_size: Option<usize>,
 ) -> CfdAutoperiodResult {
-    let (n, m) = data.shape();
-    if n == 0 || m < 8 || argvals.len() != m {
-        return CfdAutoperiodResult {
-            period: f64::NAN,
-            confidence: 0.0,
-            acf_validation: 0.0,
-            periods: Vec::new(),
-            confidences: Vec::new(),
-        };
-    }
+    try_cfd_autoperiod_fdata(data, argvals, cluster_tolerance, min_cluster_size)
+        .unwrap_or_else(|_| empty_cfd_result())
+}
 
-    let mean_curve = compute_mean_curve(data);
-    cfd_autoperiod(&mean_curve, argvals, cluster_tolerance, min_cluster_size)
+/// Fallible counterpart of [`cfd_autoperiod_fdata`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are fewer than 8 points or `argvals` has a different
+///   length than the data, there are no curves.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, or
+///   `cluster_tolerance` is not finite and `>= 0`.
+///
+/// Valid data without a period give `Ok` with a NaN period.
+pub fn try_cfd_autoperiod_fdata(
+    data: &FdMatrix,
+    argvals: &[f64],
+    cluster_tolerance: Option<f64>,
+    min_cluster_size: Option<usize>,
+) -> Result<CfdAutoperiodResult, FdarError> {
+    check_even_curves(data, argvals, 8)?;
+    try_cfd_autoperiod(
+        &compute_mean_curve(data),
+        argvals,
+        cluster_tolerance,
+        min_cluster_size,
+    )
 }

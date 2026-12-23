@@ -1,18 +1,39 @@
+use super::checks::{check_any_curves, check_even_curves, check_flat};
 use super::strength::seasonal_strength_variance;
 use super::{
     compute_mean_curve, find_peaks_1d, fit_and_subtract_sinusoid, periodogram, DetectedPeriod,
     PeriodEstimate,
 };
 use crate::basis::fourier_basis_with_period;
+use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 use crate::slice_maybe_parallel;
+use crate::utility::{check_finite_value, check_not_zero, check_positive};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
+
+/// Failure value: no period.
+fn no_period() -> PeriodEstimate {
+    PeriodEstimate {
+        period: f64::NAN,
+        frequency: f64::NAN,
+        power: 0.0,
+        confidence: 0.0,
+    }
+}
 
 /// Estimate period using FFT periodogram.
 ///
 /// Finds the dominant frequency in the periodogram (excluding DC) and
 /// returns the corresponding period.
+///
+/// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
+/// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
+/// (every point within a fifth of a step of its even position). For an uneven grid use
+/// [`lomb_scargle`](crate::seasonal::lomb_scargle).
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, too few
+/// points) gives a NaN period with confidence 0; [`try_estimate_period_fft`] returns an error instead.
 ///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
@@ -21,28 +42,54 @@ use rayon::iter::ParallelIterator;
 /// # Returns
 /// Period estimate with confidence measure
 pub fn estimate_period_fft(data: &FdMatrix, argvals: &[f64]) -> PeriodEstimate {
-    let (n, m) = data.shape();
-    if n == 0 || m < 4 || argvals.len() != m {
-        return PeriodEstimate {
-            period: f64::NAN,
-            frequency: f64::NAN,
-            power: 0.0,
-            confidence: 0.0,
-        };
-    }
+    try_estimate_period_fft(data, argvals).unwrap_or_else(|_| no_period())
+}
 
+/// Fallible counterpart of [`estimate_period_fft`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 4 points.
+/// - [`FdarError::InvalidParameter`] if the data are not finite or `argvals` is not finite,
+///   strictly increasing and evenly spaced.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::seasonal::{lomb_scargle, try_estimate_period_fft};
+///
+/// let wave = |t: &f64| (2.0 * std::f64::consts::PI * t / 2.5).sin();
+/// let even: Vec<f64> = (0..200).map(|i| i as f64 * 0.1).collect();
+/// let data = FdMatrix::from_column_major(even.iter().map(wave).collect(), 1, 200).unwrap();
+/// let est = try_estimate_period_fft(&data, &even).unwrap();
+/// assert!((est.period - 2.5).abs() < 0.1);
+///
+/// // Points that get further apart: an error, and Lomb-Scargle finds the period.
+/// let uneven: Vec<f64> = (0..200).map(|i| 20.0 * (i as f64 / 199.0).powf(1.5)).collect();
+/// let y: Vec<f64> = uneven.iter().map(wave).collect();
+/// let data = FdMatrix::from_column_major(y.clone(), 1, 200).unwrap();
+/// assert!(try_estimate_period_fft(&data, &uneven).is_err());
+/// let est = lomb_scargle(&uneven, &y, None, None, None);
+/// assert!((est.peak_period - 2.5).abs() < 0.1);
+/// ```
+pub fn try_estimate_period_fft(
+    data: &FdMatrix,
+    argvals: &[f64],
+) -> Result<PeriodEstimate, FdarError> {
+    check_even_curves(data, argvals, 4)?;
+    Ok(compute_estimate_period_fft(data, argvals))
+}
+
+fn compute_estimate_period_fft(data: &FdMatrix, argvals: &[f64]) -> PeriodEstimate {
     // Compute mean curve first
     let mean_curve = compute_mean_curve(data);
 
     let (frequencies, power) = periodogram(&mean_curve, argvals);
 
     if frequencies.len() < 2 {
-        return PeriodEstimate {
-            period: f64::NAN,
-            frequency: f64::NAN,
-            power: 0.0,
-            confidence: 0.0,
-        };
+        return no_period();
     }
 
     // Find peak in power spectrum (skip DC component at index 0)
@@ -82,6 +129,14 @@ pub fn estimate_period_fft(data: &FdMatrix, argvals: &[f64]) -> PeriodEstimate {
 ///
 /// Finds the first significant peak in the ACF after lag 0.
 ///
+/// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
+/// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
+/// (every point within a fifth of a step of its even position). For an uneven grid use
+/// [`lomb_scargle`](crate::seasonal::lomb_scargle).
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, too few
+/// points) gives a NaN period with confidence 0; [`try_estimate_period_acf`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m) as flat slice
 /// * `n` - Number of samples
@@ -95,18 +150,41 @@ pub fn estimate_period_acf(
     argvals: &[f64],
     max_lag: usize,
 ) -> PeriodEstimate {
-    if n == 0 || m < 4 || argvals.len() != m {
-        return PeriodEstimate {
-            period: f64::NAN,
-            frequency: f64::NAN,
-            power: 0.0,
-            confidence: 0.0,
-        };
-    }
+    try_estimate_period_acf(data, n, m, argvals, max_lag).unwrap_or_else(|_| no_period())
+}
 
+/// Fallible counterpart of [`estimate_period_acf`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `data` does not have `n * m` values, `argvals` does not have
+///   `m` values, `n == 0` or `m < 4`.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, or `max_lag < 4`.
+///
+/// Valid data without a peak in the autocorrelation give `Ok` with a NaN period.
+pub fn try_estimate_period_acf(
+    data: &[f64],
+    n: usize,
+    m: usize,
+    argvals: &[f64],
+    max_lag: usize,
+) -> Result<PeriodEstimate, FdarError> {
+    let mat = check_flat(data, n, m)?;
+    check_even_curves(&mat, argvals, 4)?;
+    if max_lag < 4 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "max_lag",
+            message: format!("must be >= 4 to contain a peak, got {max_lag}"),
+        });
+    }
+    Ok(compute_estimate_period_acf(&mat, argvals, max_lag))
+}
+
+fn compute_estimate_period_acf(data: &FdMatrix, argvals: &[f64], max_lag: usize) -> PeriodEstimate {
     // Compute mean curve
-    let mat = FdMatrix::from_slice(data, n, m).expect("dimension invariant: data.len() == n * m");
-    let mean_curve = compute_mean_curve(&mat);
+    let m = data.ncols();
+    let mean_curve = compute_mean_curve(data);
 
     let acf = super::autocorrelation(&mean_curve, max_lag);
 
@@ -115,12 +193,7 @@ pub fn estimate_period_acf(
     let peaks = find_peaks_1d(&acf[min_lag..], 1);
 
     if peaks.is_empty() {
-        return PeriodEstimate {
-            period: f64::NAN,
-            frequency: f64::NAN,
-            power: 0.0,
-            confidence: 0.0,
-        };
+        return no_period();
     }
 
     let peak_lag = peaks[0] + min_lag;
@@ -141,6 +214,12 @@ pub fn estimate_period_acf(
 /// Tests multiple candidate periods and selects the one that minimizes
 /// the reconstruction error (similar to GCV).
 ///
+/// The grid may be uneven.
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, a decreasing grid, no
+/// harmonics, an empty or not positive period range) gives a NaN period with confidence 0;
+/// [`try_estimate_period_regression`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m) as flat slice
 /// * `n` - Number of samples
@@ -160,18 +239,73 @@ pub fn estimate_period_regression(
     n_candidates: usize,
     n_harmonics: usize,
 ) -> PeriodEstimate {
-    if n == 0 || m < 4 || argvals.len() != m || period_min >= period_max || n_candidates < 2 {
-        return PeriodEstimate {
-            period: f64::NAN,
-            frequency: f64::NAN,
-            power: 0.0,
-            confidence: 0.0,
-        };
-    }
+    try_estimate_period_regression(
+        data,
+        n,
+        m,
+        argvals,
+        period_min,
+        period_max,
+        n_candidates,
+        n_harmonics,
+    )
+    .unwrap_or_else(|_| no_period())
+}
 
+/// Fallible counterpart of [`estimate_period_regression`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `data` does not have `n * m` values, `argvals` does not have
+///   `m` values, `n == 0`, `m < 4` or `n_harmonics == 0`.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite and
+///   increasing, `0 < period_min < period_max` does not hold, or `n_candidates < 2`.
+pub fn try_estimate_period_regression(
+    data: &[f64],
+    n: usize,
+    m: usize,
+    argvals: &[f64],
+    period_min: f64,
+    period_max: f64,
+    n_candidates: usize,
+    n_harmonics: usize,
+) -> Result<PeriodEstimate, FdarError> {
+    let mat = check_flat(data, n, m)?;
+    check_any_curves(&mat, argvals)?;
+    check_positive(period_min, "period_min")?;
+    check_positive(period_max, "period_max")?;
+    if period_min >= period_max {
+        return Err(FdarError::InvalidParameter {
+            parameter: "period_max",
+            message: format!("must be > period_min = {period_min}, got {period_max}"),
+        });
+    }
+    if n_candidates < 2 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "n_candidates",
+            message: format!("must be >= 2, got {n_candidates}"),
+        });
+    }
+    check_not_zero(n_harmonics, "n_harmonics")?;
+    Ok(compute_estimate_period_regression(
+        &mat,
+        argvals,
+        (period_min, period_max),
+        n_candidates,
+        n_harmonics,
+    ))
+}
+
+fn compute_estimate_period_regression(
+    data: &FdMatrix,
+    argvals: &[f64],
+    (period_min, period_max): (f64, f64),
+    n_candidates: usize,
+    n_harmonics: usize,
+) -> PeriodEstimate {
     // Compute mean curve
-    let mat = FdMatrix::from_slice(data, n, m).expect("dimension invariant: data.len() == n * m");
-    let mean_curve = compute_mean_curve(&mat);
+    let m = data.ncols();
+    let mean_curve = compute_mean_curve(data);
 
     let nbasis = 1 + 2 * n_harmonics;
 
@@ -244,6 +378,15 @@ pub fn estimate_period_regression(
 /// 4. Subtracts the fitted sinusoid from the signal
 /// 5. Repeats on the residual until stopping criteria are met
 ///
+/// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
+/// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
+/// (every point within a fifth of a step of its even position). For an uneven grid use
+/// [`lomb_scargle`](crate::seasonal::lomb_scargle).
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid) gives no
+/// periods, which looks like data without a period; [`try_detect_multiple_periods`] returns an
+/// error instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m) as flat slice
 /// * `n` - Number of samples
@@ -264,13 +407,59 @@ pub fn detect_multiple_periods(
     min_confidence: f64,
     min_strength: f64,
 ) -> Vec<DetectedPeriod> {
-    if n == 0 || m < 4 || argvals.len() != m || max_periods == 0 {
-        return Vec::new();
-    }
+    try_detect_multiple_periods(
+        data,
+        n,
+        m,
+        argvals,
+        max_periods,
+        min_confidence,
+        min_strength,
+    )
+    .unwrap_or_default()
+}
 
+/// Fallible counterpart of [`detect_multiple_periods`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `data` does not have `n * m` values, `argvals` does not have
+///   `m` values, `n == 0`, `m < 4` or `max_periods == 0`.
+/// - [`FdarError::InvalidParameter`] if the data or a threshold are not finite, or `argvals` is
+///   not finite, strictly increasing and evenly spaced.
+pub fn try_detect_multiple_periods(
+    data: &[f64],
+    n: usize,
+    m: usize,
+    argvals: &[f64],
+    max_periods: usize,
+    min_confidence: f64,
+    min_strength: f64,
+) -> Result<Vec<DetectedPeriod>, FdarError> {
+    let mat = check_flat(data, n, m)?;
+    check_even_curves(&mat, argvals, 4)?;
+    check_not_zero(max_periods, "max_periods")?;
+    check_finite_value(min_confidence, "min_confidence")?;
+    check_finite_value(min_strength, "min_strength")?;
+    Ok(compute_detect_multiple_periods(
+        &mat,
+        argvals,
+        max_periods,
+        min_confidence,
+        min_strength,
+    ))
+}
+
+fn compute_detect_multiple_periods(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_periods: usize,
+    min_confidence: f64,
+    min_strength: f64,
+) -> Vec<DetectedPeriod> {
     // Compute mean curve
-    let mat = FdMatrix::from_slice(data, n, m).expect("dimension invariant: data.len() == n * m");
-    let mean_curve = compute_mean_curve(&mat);
+    let m = data.ncols();
+    let mean_curve = compute_mean_curve(data);
 
     let mut residual = mean_curve.clone();
     let mut detected = Vec::with_capacity(max_periods);

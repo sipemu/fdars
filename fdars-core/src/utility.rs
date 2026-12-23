@@ -12,7 +12,11 @@ use rayon::iter::ParallelIterator;
 use std::f64::consts::PI;
 
 /// Require `actual == expected` values in `parameter`.
-fn check_length(actual: usize, expected: usize, parameter: &'static str) -> Result<(), FdarError> {
+pub(crate) fn check_length(
+    actual: usize,
+    expected: usize,
+    parameter: &'static str,
+) -> Result<(), FdarError> {
     if actual == expected {
         return Ok(());
     }
@@ -23,7 +27,8 @@ fn check_length(actual: usize, expected: usize, parameter: &'static str) -> Resu
     })
 }
 
-fn check_not_zero(value: usize, parameter: &'static str) -> Result<(), FdarError> {
+/// Require a count `>= 1`.
+pub(crate) fn check_not_zero(value: usize, parameter: &'static str) -> Result<(), FdarError> {
     if value > 0 {
         return Ok(());
     }
@@ -32,6 +37,55 @@ fn check_not_zero(value: usize, parameter: &'static str) -> Result<(), FdarError
         expected: "at least 1".to_string(),
         actual: "0".to_string(),
     })
+}
+
+/// Require a finite parameter `>= 0`.
+pub(crate) fn check_not_negative(value: f64, parameter: &'static str) -> Result<(), FdarError> {
+    if value.is_finite() && value >= 0.0 {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter,
+        message: format!("must be finite and >= 0, got {value}"),
+    })
+}
+
+/// Require a finite parameter `> 0`.
+pub(crate) fn check_positive(value: f64, parameter: &'static str) -> Result<(), FdarError> {
+    if value.is_finite() && value > 0.0 {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter,
+        message: format!("must be finite and > 0, got {value}"),
+    })
+}
+
+/// Require a finite parameter.
+pub(crate) fn check_finite_value(value: f64, parameter: &'static str) -> Result<(), FdarError> {
+    crate::linalg::check_finite_input(&[value], parameter).map_err(|_| {
+        FdarError::InvalidParameter {
+            parameter,
+            message: format!("must be finite, got {value}"),
+        }
+    })
+}
+
+/// Require at least one curve and `min_points` evaluation points, all values finite.
+pub(crate) fn check_curves(
+    data: &FdMatrix,
+    min_points: usize,
+    parameter: &'static str,
+) -> Result<(), FdarError> {
+    let (n, m) = data.shape();
+    if n == 0 || m < min_points {
+        return Err(FdarError::InvalidDimension {
+            parameter,
+            expected: format!("at least 1 curve and {min_points} evaluation points"),
+            actual: format!("{n} x {m}"),
+        });
+    }
+    crate::linalg::check_finite_input(data.as_slice(), parameter)
 }
 
 /// Compute Simpson's rule integration for a single function.

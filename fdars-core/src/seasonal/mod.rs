@@ -8,9 +8,23 @@
 //! - Instantaneous period estimation for drifting seasonality
 //! - Peak timing variability analysis for short series
 //! - Seasonality classification
+//!
+//! # Evenly spaced grids
+//!
+//! Most methods here work on the index of a point and only use the mean step of the grid: FFT
+//! ([`estimate_period_fft`], [`detect_multiple_periods`], [`seasonal_strength_spectral`]),
+//! autocorrelation ([`estimate_period_acf`], [`autoperiod`], [`cfd_autoperiod`], [`sazed`]), the
+//! Hilbert and wavelet transforms, windows, and minimum distances between peaks. They reject an
+//! uneven grid (GH #118). [`lomb_scargle`], [`estimate_period_regression`],
+//! [`seasonal_strength_variance`] and [`detect_peaks`] without a minimum distance accept one.
+//! [`matrix_profile`] and [`ssa`] take no grid and assume an even one.
+//!
+//! Each function without a `Result` has a `try_*` counterpart that returns an error for input it
+//! cannot use.
 
 mod autoperiod;
 mod change;
+mod checks;
 mod hilbert;
 mod lomb_scargle;
 mod matrix_profile;
@@ -33,29 +47,41 @@ use std::f64::consts::PI;
 
 // Re-export all public items so `seasonal::X` still works
 pub use autoperiod::{
-    autoperiod, autoperiod_fdata, cfd_autoperiod, cfd_autoperiod_fdata, AutoperiodCandidate,
+    autoperiod, autoperiod_fdata, cfd_autoperiod, cfd_autoperiod_fdata, try_autoperiod,
+    try_autoperiod_fdata, try_cfd_autoperiod, try_cfd_autoperiod_fdata, AutoperiodCandidate,
     AutoperiodResult, CfdAutoperiodResult,
 };
 pub use change::{
     analyze_peak_timing, classify_seasonality, detect_amplitude_modulation,
     detect_amplitude_modulation_wavelet, detect_seasonality_changes,
-    detect_seasonality_changes_auto, AmplitudeModulationResult, ModulationType, SeasonalType,
-    SeasonalityClassification, ThresholdMethod, WaveletAmplitudeResult,
+    detect_seasonality_changes_auto, try_analyze_peak_timing, try_classify_seasonality,
+    try_detect_amplitude_modulation, try_detect_amplitude_modulation_wavelet,
+    try_detect_seasonality_changes, try_detect_seasonality_changes_auto, AmplitudeModulationResult,
+    ModulationType, SeasonalType, SeasonalityClassification, ThresholdMethod,
+    WaveletAmplitudeResult,
 };
-pub use hilbert::{hilbert_transform, instantaneous_period};
-pub use lomb_scargle::{lomb_scargle, lomb_scargle_fdata, LombScargleResult};
+pub use hilbert::{hilbert_transform, instantaneous_period, try_instantaneous_period};
+pub use lomb_scargle::{
+    lomb_scargle, lomb_scargle_fdata, try_lomb_scargle, try_lomb_scargle_fdata, LombScargleResult,
+};
 pub use matrix_profile::{
-    matrix_profile, matrix_profile_fdata, matrix_profile_seasonality, MatrixProfileResult,
+    matrix_profile, matrix_profile_fdata, matrix_profile_seasonality, try_matrix_profile,
+    try_matrix_profile_fdata, try_matrix_profile_seasonality, MatrixProfileResult,
 };
-pub use peak::detect_peaks;
+pub use peak::{detect_peaks, try_detect_peaks};
 pub use period::{
     detect_multiple_periods, estimate_period_acf, estimate_period_fft, estimate_period_regression,
+    try_detect_multiple_periods, try_estimate_period_acf, try_estimate_period_fft,
+    try_estimate_period_regression,
 };
-pub use sazed::{sazed, sazed_fdata, SazedComponents, SazedResult};
-pub use ssa::{ssa, ssa_fdata, ssa_seasonality, SsaResult};
+pub use sazed::{sazed, sazed_fdata, try_sazed, try_sazed_fdata, SazedComponents, SazedResult};
+pub use ssa::{
+    ssa, ssa_fdata, ssa_seasonality, try_ssa, try_ssa_fdata, try_ssa_seasonality, SsaResult,
+};
 pub use strength::{
     seasonal_strength_spectral, seasonal_strength_variance, seasonal_strength_wavelet,
-    seasonal_strength_windowed,
+    seasonal_strength_windowed, try_seasonal_strength_spectral, try_seasonal_strength_variance,
+    try_seasonal_strength_wavelet, try_seasonal_strength_windowed,
 };
 
 // Re-export types that are used by multiple submodules and by external consumers

@@ -2,7 +2,9 @@ use num_complex::Complex;
 use rustfft::FftPlanner;
 use std::f64::consts::PI;
 
+use super::checks::check_even_curves;
 use super::{compute_mean_curve, unwrap_phase, InstantaneousPeriod};
+use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 
 /// Hilbert transform using FFT to compute analytic signal.
@@ -63,19 +65,40 @@ pub fn hilbert_transform(signal: &[f64]) -> Vec<Complex<f64>> {
 /// For series with drifting/changing period, this computes the period
 /// at each time point using the analytic signal.
 ///
+/// The grid must be evenly spaced: the Hilbert transform assumes a constant step.
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, fewer than 4
+/// points) gives empty vectors; [`try_instantaneous_period`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
 pub fn instantaneous_period(data: &FdMatrix, argvals: &[f64]) -> InstantaneousPeriod {
-    let (n, m) = data.shape();
-    if n == 0 || m < 4 || argvals.len() != m {
-        return InstantaneousPeriod {
-            period: Vec::new(),
-            frequency: Vec::new(),
-            amplitude: Vec::new(),
-        };
-    }
+    try_instantaneous_period(data, argvals).unwrap_or_else(|_| InstantaneousPeriod {
+        period: Vec::new(),
+        frequency: Vec::new(),
+        amplitude: Vec::new(),
+    })
+}
 
+/// Fallible counterpart of [`instantaneous_period`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 4 points.
+/// - [`FdarError::InvalidParameter`] if the data are not finite or `argvals` is not finite,
+///   strictly increasing and evenly spaced.
+pub fn try_instantaneous_period(
+    data: &FdMatrix,
+    argvals: &[f64],
+) -> Result<InstantaneousPeriod, FdarError> {
+    check_even_curves(data, argvals, 4)?;
+    Ok(compute_instantaneous_period(data, argvals))
+}
+
+fn compute_instantaneous_period(data: &FdMatrix, argvals: &[f64]) -> InstantaneousPeriod {
+    let m = data.ncols();
     // Compute mean curve
     let mean_curve = compute_mean_curve(data);
 

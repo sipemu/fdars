@@ -1,4 +1,7 @@
+use super::checks::check_series;
+use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::utility::{check_curves, check_finite_value, check_not_zero};
 
 use super::compute_mean_curve;
 
@@ -26,11 +29,34 @@ pub struct SsaResult {
     pub confidence: f64,
 }
 
+/// Embedding window length: `n / 2`, at most 50, by default.
+fn window(n: usize, window_length: Option<usize>) -> usize {
+    window_length.unwrap_or_else(|| (n / 2).clamp(2, 50))
+}
+
+/// Failure value: no components, all of the series in the trend.
+fn undecomposed(values: &[f64], window_length: usize) -> SsaResult {
+    let n = values.len();
+    SsaResult {
+        trend: values.to_vec(),
+        seasonal: vec![0.0; n],
+        noise: vec![0.0; n],
+        singular_values: vec![],
+        contributions: vec![],
+        window_length,
+        n_components: 0,
+        detected_period: 0.0,
+        confidence: 0.0,
+    }
+}
+
 /// Singular Spectrum Analysis (SSA) for time series decomposition.
 ///
 /// SSA is a model-free, non-parametric method for decomposing a time series
 /// into trend, oscillatory (seasonal), and noise components using singular
 /// value decomposition of the trajectory matrix.
+///
+/// [`try_ssa`] returns an error for such a series instead.
 ///
 /// # Algorithm
 /// 1. **Embedding**: Convert series into trajectory matrix using sliding windows
@@ -48,9 +74,9 @@ pub struct SsaResult {
 ///
 /// # Returns
 /// `SsaResult` with decomposed components and diagnostics. A series that cannot be
-/// decomposed (fewer than 4 values, invalid window length, NaN or infinite values)
-/// gives `n_components = 0`, empty `singular_values`, `trend` equal to `values` and
-/// zero `seasonal` and `noise`.
+/// decomposed (fewer than 4 values, invalid window length, no components, a component index
+/// that is not below the window length, NaN or infinite values) gives `n_components = 0`, empty `singular_values`, `trend` equal to `values` and
+/// zero `seasonal` and `noise`. The values must be evenly spaced in time.
 ///
 /// # Example
 /// ```rust
@@ -76,24 +102,69 @@ pub fn ssa(
     trend_components: Option<&[usize]>,
     seasonal_components: Option<&[usize]>,
 ) -> SsaResult {
+    try_ssa(
+        values,
+        window_length,
+        n_components,
+        trend_components,
+        seasonal_components,
+    )
+    .unwrap_or_else(|_| undecomposed(values, window(values.len(), window_length)))
+}
+
+/// Fallible counterpart of [`ssa`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are fewer than 4 values or `n_components == 0`.
+/// - [`FdarError::InvalidParameter`] if a value is not finite, `window_length` is below 2 or above half
+///   the length, or a component index is not below the window length.
+pub fn try_ssa(
+    values: &[f64],
+    window_length: Option<usize>,
+    n_components: Option<usize>,
+    trend_components: Option<&[usize]>,
+    seasonal_components: Option<&[usize]>,
+) -> Result<SsaResult, FdarError> {
+    check_series(values, 4, "values")?;
+    let l = window(values.len(), window_length);
+    if l < 2 || l > values.len() / 2 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "window_length",
+            message: format!("must be in 2..={}, got {l}", values.len() / 2),
+        });
+    }
+    check_not_zero(n_components.unwrap_or(10), "n_components")?;
+    for (group, parameter) in [
+        (trend_components, "trend_components"),
+        (seasonal_components, "seasonal_components"),
+    ] {
+        if let Some(idx) = group.and_then(|g| g.iter().find(|&&idx| idx >= l)) {
+            return Err(FdarError::InvalidParameter {
+                parameter,
+                message: format!("component {idx} does not exist, there are {l}"),
+            });
+        }
+    }
+    Ok(compute_ssa(
+        values,
+        window_length,
+        n_components,
+        trend_components,
+        seasonal_components,
+    ))
+}
+
+fn compute_ssa(
+    values: &[f64],
+    window_length: Option<usize>,
+    n_components: Option<usize>,
+    trend_components: Option<&[usize]>,
+    seasonal_components: Option<&[usize]>,
+) -> SsaResult {
     let n = values.len();
 
-    // Default window length: min(n/2, 50)
-    let l = window_length.unwrap_or_else(|| (n / 2).clamp(2, 50));
-
-    if n < 4 || l < 2 || l > n / 2 || values.iter().any(|v| !v.is_finite()) {
-        return SsaResult {
-            trend: values.to_vec(),
-            seasonal: vec![0.0; n],
-            noise: vec![0.0; n],
-            singular_values: vec![],
-            contributions: vec![],
-            window_length: l,
-            n_components: 0,
-            detected_period: 0.0,
-            confidence: 0.0,
-        };
-    }
+    let l = window(n, window_length);
 
     // Number of columns in trajectory matrix
     let k = n - l + 1;
@@ -394,6 +465,9 @@ pub(super) fn diagonal_average(matrix: &[f64], l: usize, k: usize, n: usize) -> 
 
 /// Compute SSA for functional data (multiple curves).
 ///
+/// Curves that cannot be decomposed give the failure value of [`ssa`] (`n_components = 0`);
+/// [`try_ssa_fdata`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m) of functional data
 /// * `window_length` - SSA window length. If None, auto-determined.
@@ -406,14 +480,36 @@ pub fn ssa_fdata(
     window_length: Option<usize>,
     n_components: Option<usize>,
 ) -> SsaResult {
-    // Compute mean curve
-    let mean_curve = compute_mean_curve(data);
+    try_ssa_fdata(data, window_length, n_components).unwrap_or_else(|_| {
+        let mean_curve = compute_mean_curve(data);
+        undecomposed(&mean_curve, window(mean_curve.len(), window_length))
+    })
+}
 
-    // Run SSA on mean curve
-    ssa(&mean_curve, window_length, n_components, None, None)
+/// Fallible counterpart of [`ssa_fdata`]: same result on valid input.
+///
+/// # Errors
+///
+/// Those of [`try_ssa`], and [`FdarError::InvalidDimension`] if there are no curves.
+pub fn try_ssa_fdata(
+    data: &FdMatrix,
+    window_length: Option<usize>,
+    n_components: Option<usize>,
+) -> Result<SsaResult, FdarError> {
+    check_curves(data, 4, "data")?;
+    try_ssa(
+        &compute_mean_curve(data),
+        window_length,
+        n_components,
+        None,
+        None,
+    )
 }
 
 /// Detect seasonality using SSA.
+///
+/// A series that cannot be decomposed gives `(false, 0.0, 0.0)`, as does a series without a period;
+/// [`try_ssa_seasonality`] returns an error instead.
 ///
 /// # Arguments
 /// * `values` - Time series values
@@ -427,10 +523,35 @@ pub fn ssa_seasonality(
     window_length: Option<usize>,
     confidence_threshold: Option<f64>,
 ) -> (bool, f64, f64) {
-    let result = ssa(values, window_length, None, None, None);
+    try_ssa_seasonality(values, window_length, confidence_threshold).unwrap_or((false, 0.0, 0.0))
+}
 
+/// Fallible counterpart of [`ssa_seasonality`]: same result on valid input.
+///
+/// # Errors
+///
+/// Those of [`try_ssa`], and [`FdarError::InvalidParameter`] if `confidence_threshold` is not finite.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::{ssa_seasonality, try_ssa_seasonality};
+///
+/// let mut y: Vec<f64> = (0..100).map(|i| (i as f64 * 0.5).sin()).collect();
+/// assert!(try_ssa_seasonality(&y, None, None).unwrap().0);
+///
+/// y[17] = f64::NAN;
+/// assert!(try_ssa_seasonality(&y, None, None).is_err());
+/// assert!(!ssa_seasonality(&y, None, None).0);
+/// ```
+pub fn try_ssa_seasonality(
+    values: &[f64],
+    window_length: Option<usize>,
+    confidence_threshold: Option<f64>,
+) -> Result<(bool, f64, f64), FdarError> {
     let threshold = confidence_threshold.unwrap_or(0.1);
+    check_finite_value(threshold, "confidence_threshold")?;
+    let result = try_ssa(values, window_length, None, None, None)?;
     let is_seasonal = result.confidence >= threshold && result.detected_period > 0.0;
-
-    (is_seasonal, result.detected_period, result.confidence)
+    Ok((is_seasonal, result.detected_period, result.confidence))
 }

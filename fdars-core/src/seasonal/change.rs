@@ -1,8 +1,11 @@
+use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::utility::{check_finite_value, check_not_negative, check_positive};
 use std::f64::consts::PI;
 
+use super::checks::check_even_curves;
 use super::hilbert::hilbert_transform;
-use super::peak::detect_peaks;
+use super::peak::try_detect_peaks;
 use super::strength::{
     seasonal_strength_spectral, seasonal_strength_variance, seasonal_strength_windowed,
 };
@@ -126,10 +129,39 @@ pub struct SeasonalityClassification {
     pub peak_timing: Option<PeakTimingResult>,
 }
 
+/// Failure value: no strength curve.
+fn no_changes() -> ChangeDetectionResult {
+    ChangeDetectionResult {
+        change_points: Vec::new(),
+        strength_curve: Vec::new(),
+    }
+}
+
+/// Failure value, also of curves without a peak.
+fn no_timing() -> PeakTimingResult {
+    PeakTimingResult {
+        peak_times: Vec::new(),
+        peak_values: Vec::new(),
+        normalized_timing: Vec::new(),
+        mean_timing: f64::NAN,
+        std_timing: f64::NAN,
+        range_timing: f64::NAN,
+        variability_score: f64::NAN,
+        timing_trend: f64::NAN,
+        cycle_indices: Vec::new(),
+    }
+}
+
 /// Detect changes in seasonality.
 ///
 /// Monitors time-varying seasonal strength and detects threshold crossings
 /// that indicate onset or cessation of seasonality.
+///
+/// The grid must be evenly spaced because the windows have a fixed number of points.
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, invalid
+/// parameters) gives no change points and an empty `strength_curve`; the empty curve tells this apart
+/// from data without a change. [`try_detect_seasonality_changes`] returns an error instead.
 ///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
@@ -146,23 +178,57 @@ pub fn detect_seasonality_changes(
     window_size: f64,
     min_duration: f64,
 ) -> ChangeDetectionResult {
-    let (n, m) = data.shape();
-    if n == 0 || m < 4 || argvals.len() != m {
-        return ChangeDetectionResult {
-            change_points: Vec::new(),
-            strength_curve: Vec::new(),
-        };
-    }
+    try_detect_seasonality_changes(data, argvals, period, threshold, window_size, min_duration)
+        .unwrap_or_else(|_| no_changes())
+}
 
+/// Fallible counterpart of [`detect_seasonality_changes`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 4 points.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, `period` or `window_size` is not
+///   finite and positive, `min_duration` is not finite and `>= 0`, or `threshold` is not finite.
+pub fn try_detect_seasonality_changes(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    threshold: f64,
+    window_size: f64,
+    min_duration: f64,
+) -> Result<ChangeDetectionResult, FdarError> {
+    check_even_curves(data, argvals, 4)?;
+    check_positive(period, "period")?;
+    check_finite_value(threshold, "threshold")?;
+    check_positive(window_size, "window_size")?;
+    check_not_negative(min_duration, "min_duration")?;
+    Ok(compute_detect_seasonality_changes(
+        data,
+        argvals,
+        period,
+        threshold,
+        window_size,
+        min_duration,
+    ))
+}
+
+fn compute_detect_seasonality_changes(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    threshold: f64,
+    window_size: f64,
+    min_duration: f64,
+) -> ChangeDetectionResult {
+    let m = data.ncols();
     // Compute time-varying seasonal strength
     let strength_curve =
         seasonal_strength_windowed(data, argvals, period, window_size, StrengthMethod::Variance);
 
     if strength_curve.is_empty() {
-        return ChangeDetectionResult {
-            change_points: Vec::new(),
-            strength_curve: Vec::new(),
-        };
+        return no_changes();
     }
 
     let dt = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
@@ -183,6 +249,13 @@ pub fn detect_seasonality_changes(
 /// (which is robust to amplitude modulation), then uses Hilbert transform to
 /// extract the amplitude envelope and analyze modulation patterns.
 ///
+/// The grid must be evenly spaced: the spectrum and the transform assume a constant step.
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, invalid
+/// parameters) gives NaN strength, score and trend with empty curves, `is_seasonal` and
+/// `has_modulation` false and `NonSeasonal`; [`try_detect_amplitude_modulation`] returns an error
+/// instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
@@ -199,25 +272,64 @@ pub fn detect_amplitude_modulation(
     modulation_threshold: f64,
     seasonality_threshold: f64,
 ) -> AmplitudeModulationResult {
-    let (n, m) = data.shape();
-    // Default result for invalid input
-    let empty_result = AmplitudeModulationResult {
+    try_detect_amplitude_modulation(
+        data,
+        argvals,
+        period,
+        modulation_threshold,
+        seasonality_threshold,
+    )
+    .unwrap_or_else(|_| AmplitudeModulationResult {
         is_seasonal: false,
-        seasonal_strength: 0.0,
+        seasonal_strength: f64::NAN,
         has_modulation: false,
         modulation_type: ModulationType::NonSeasonal,
-        modulation_score: 0.0,
-        amplitude_trend: 0.0,
+        modulation_score: f64::NAN,
+        amplitude_trend: f64::NAN,
         strength_curve: Vec::new(),
         time_points: Vec::new(),
-        min_strength: 0.0,
-        max_strength: 0.0,
-    };
+        min_strength: f64::NAN,
+        max_strength: f64::NAN,
+    })
+}
 
-    if n == 0 || m < 4 || argvals.len() != m || period <= 0.0 {
-        return empty_result;
-    }
+/// Fallible counterpart of [`detect_amplitude_modulation`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 4 points.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, `period` is not finite and positive,
+///   or a threshold is not finite.
+pub fn try_detect_amplitude_modulation(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    modulation_threshold: f64,
+    seasonality_threshold: f64,
+) -> Result<AmplitudeModulationResult, FdarError> {
+    check_even_curves(data, argvals, 4)?;
+    check_positive(period, "period")?;
+    check_finite_value(modulation_threshold, "modulation_threshold")?;
+    check_finite_value(seasonality_threshold, "seasonality_threshold")?;
+    Ok(compute_detect_amplitude_modulation(
+        data,
+        argvals,
+        period,
+        modulation_threshold,
+        seasonality_threshold,
+    ))
+}
 
+fn compute_detect_amplitude_modulation(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    modulation_threshold: f64,
+    seasonality_threshold: f64,
+) -> AmplitudeModulationResult {
+    let m = data.ncols();
     // Step 1: Check if seasonality exists using spectral method (robust to AM)
     let overall_strength = seasonal_strength_spectral(data, argvals, period);
 
@@ -316,6 +428,13 @@ pub fn detect_amplitude_modulation(
 /// time-varying amplitude. This method is more robust to noise and can
 /// better handle non-stationary signals compared to Hilbert transform.
 ///
+/// The grid must be evenly spaced: the spectrum and the transform assume a constant step.
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, invalid
+/// parameters) gives NaN strength, score and trend with empty curves, `is_seasonal` and
+/// `has_modulation` false and `NonSeasonal`; [`try_detect_amplitude_modulation_wavelet`] returns an error
+/// instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
@@ -332,23 +451,63 @@ pub fn detect_amplitude_modulation_wavelet(
     modulation_threshold: f64,
     seasonality_threshold: f64,
 ) -> WaveletAmplitudeResult {
-    let (n, m) = data.shape();
-    let empty_result = WaveletAmplitudeResult {
+    try_detect_amplitude_modulation_wavelet(
+        data,
+        argvals,
+        period,
+        modulation_threshold,
+        seasonality_threshold,
+    )
+    .unwrap_or_else(|_| WaveletAmplitudeResult {
         is_seasonal: false,
-        seasonal_strength: 0.0,
+        seasonal_strength: f64::NAN,
         has_modulation: false,
         modulation_type: ModulationType::NonSeasonal,
-        modulation_score: 0.0,
-        amplitude_trend: 0.0,
+        modulation_score: f64::NAN,
+        amplitude_trend: f64::NAN,
         wavelet_amplitude: Vec::new(),
         time_points: Vec::new(),
-        scale: 0.0,
-    };
+        scale: f64::NAN,
+    })
+}
 
-    if n == 0 || m < 4 || argvals.len() != m || period <= 0.0 {
-        return empty_result;
-    }
+/// Fallible counterpart of [`detect_amplitude_modulation_wavelet`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 4 points.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, `period` is not finite and positive,
+///   or a threshold is not finite.
+pub fn try_detect_amplitude_modulation_wavelet(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    modulation_threshold: f64,
+    seasonality_threshold: f64,
+) -> Result<WaveletAmplitudeResult, FdarError> {
+    check_even_curves(data, argvals, 4)?;
+    check_positive(period, "period")?;
+    check_finite_value(modulation_threshold, "modulation_threshold")?;
+    check_finite_value(seasonality_threshold, "seasonality_threshold")?;
+    Ok(compute_detect_amplitude_modulation_wavelet(
+        data,
+        argvals,
+        period,
+        modulation_threshold,
+        seasonality_threshold,
+    ))
+}
 
+fn compute_detect_amplitude_modulation_wavelet(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    modulation_threshold: f64,
+    seasonality_threshold: f64,
+) -> WaveletAmplitudeResult {
+    let m = data.ncols();
     // Step 1: Check if seasonality exists using spectral method
     let overall_strength = seasonal_strength_spectral(data, argvals, period);
 
@@ -436,6 +595,12 @@ pub fn detect_amplitude_modulation_wavelet(
 /// For short series (e.g., 3-5 years of yearly data), this function detects
 /// one peak per cycle and analyzes how peak timing varies between cycles.
 ///
+/// The grid must be evenly spaced (see [`detect_peaks`](crate::seasonal::detect_peaks)).
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, an invalid
+/// period, fewer than 3 basis functions) gives no peaks and NaN statistics;
+/// [`try_analyze_peak_timing`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
@@ -451,32 +616,49 @@ pub fn analyze_peak_timing(
     period: f64,
     smooth_nbasis: Option<usize>,
 ) -> PeakTimingResult {
-    let (n, m) = data.shape();
-    if n == 0 || m < 3 || argvals.len() != m || period <= 0.0 {
-        return PeakTimingResult {
-            peak_times: Vec::new(),
-            peak_values: Vec::new(),
-            normalized_timing: Vec::new(),
-            mean_timing: f64::NAN,
-            std_timing: f64::NAN,
-            range_timing: f64::NAN,
-            variability_score: f64::NAN,
-            timing_trend: f64::NAN,
-            cycle_indices: Vec::new(),
-        };
-    }
+    try_analyze_peak_timing(data, argvals, period, smooth_nbasis).unwrap_or_else(|_| no_timing())
+}
 
+/// Fallible counterpart of [`analyze_peak_timing`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 3 points.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, or `period` is not finite and
+///   positive.
+/// - The error of [`fourier_fit`](crate::basis::fourier_fit) if `smooth_nbasis` cannot be fitted.
+///
+/// Valid data without a peak give `Ok` with NaN statistics.
+pub fn try_analyze_peak_timing(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    smooth_nbasis: Option<usize>,
+) -> Result<PeakTimingResult, FdarError> {
+    check_even_curves(data, argvals, 3)?;
+    check_positive(period, "period")?;
+    compute_analyze_peak_timing(data, argvals, period, smooth_nbasis)
+}
+
+fn compute_analyze_peak_timing(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    smooth_nbasis: Option<usize>,
+) -> Result<PeakTimingResult, FdarError> {
     // Detect peaks with minimum distance constraint of 0.7 * period
     // This ensures we get at most one peak per cycle
     let min_distance = period * 0.7;
-    let peaks = detect_peaks(
+    let peaks = try_detect_peaks(
         data,
         argvals,
         Some(min_distance),
         None, // No prominence filter
         true, // Smooth first with Fourier basis
         smooth_nbasis,
-    );
+    )?;
 
     // Use the first sample's peaks (for mean curve analysis)
     let sample_peaks = if peaks.peaks.is_empty() {
@@ -486,17 +668,7 @@ pub fn analyze_peak_timing(
     };
 
     if sample_peaks.is_empty() {
-        return PeakTimingResult {
-            peak_times: Vec::new(),
-            peak_values: Vec::new(),
-            normalized_timing: Vec::new(),
-            mean_timing: f64::NAN,
-            std_timing: f64::NAN,
-            range_timing: f64::NAN,
-            variability_score: f64::NAN,
-            timing_trend: f64::NAN,
-            cycle_indices: Vec::new(),
-        };
+        return Ok(no_timing());
     }
 
     let peak_times: Vec<f64> = sample_peaks.iter().map(|p| p.time).collect();
@@ -546,7 +718,7 @@ pub fn analyze_peak_timing(
     let cycle_idx_f64: Vec<f64> = cycle_indices.iter().map(|&i| i as f64).collect();
     let timing_trend = linear_slope(&cycle_idx_f64, &normalized_timing);
 
-    PeakTimingResult {
+    Ok(PeakTimingResult {
         peak_times,
         peak_values,
         normalized_timing,
@@ -556,7 +728,7 @@ pub fn analyze_peak_timing(
         variability_score,
         timing_trend,
         cycle_indices,
-    }
+    })
 }
 
 /// Classify the type of seasonality in functional data.
@@ -566,6 +738,12 @@ pub fn analyze_peak_timing(
 /// - Whether seasonality is present
 /// - Whether peak timing is stable or variable
 /// - Which cycles have weak or missing seasonality
+///
+/// The grid must be evenly spaced (see [`detect_peaks`](crate::seasonal::detect_peaks)).
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, invalid
+/// parameters) gives `NonSeasonal` with a NaN `seasonal_strength` and no `peak_timing`;
+/// [`try_classify_seasonality`] returns an error instead.
 ///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
@@ -583,12 +761,8 @@ pub fn classify_seasonality(
     strength_threshold: Option<f64>,
     timing_threshold: Option<f64>,
 ) -> SeasonalityClassification {
-    let strength_thresh = strength_threshold.unwrap_or(0.3);
-    let timing_thresh = timing_threshold.unwrap_or(0.05);
-
-    let (n, m) = data.shape();
-    if n == 0 || m < 4 || argvals.len() != m || period <= 0.0 {
-        return SeasonalityClassification {
+    try_classify_seasonality(data, argvals, period, strength_threshold, timing_threshold)
+        .unwrap_or_else(|_| SeasonalityClassification {
             is_seasonal: false,
             has_stable_timing: false,
             timing_variability: f64::NAN,
@@ -597,8 +771,64 @@ pub fn classify_seasonality(
             weak_seasons: Vec::new(),
             classification: SeasonalType::NonSeasonal,
             peak_timing: None,
-        };
-    }
+        })
+}
+
+/// Fallible counterpart of [`classify_seasonality`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 4 points.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, `period` is not finite and positive,
+///   or a threshold is not finite.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::seasonal::{classify_seasonality, try_classify_seasonality};
+///
+/// let t: Vec<f64> = (0..200).map(|i| i as f64 * 0.05).collect();
+/// let mut y: Vec<f64> = t.iter().map(|t| (std::f64::consts::PI * t).sin()).collect();
+/// let data = FdMatrix::from_column_major(y.clone(), 1, 200).unwrap();
+/// assert!(try_classify_seasonality(&data, &t, 2.0, None, None).unwrap().is_seasonal);
+///
+/// y[7] = f64::NAN;
+/// let data = FdMatrix::from_column_major(y, 1, 200).unwrap();
+/// assert!(try_classify_seasonality(&data, &t, 2.0, None, None).is_err());
+/// assert!(classify_seasonality(&data, &t, 2.0, None, None).seasonal_strength.is_nan());
+/// ```
+pub fn try_classify_seasonality(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    strength_threshold: Option<f64>,
+    timing_threshold: Option<f64>,
+) -> Result<SeasonalityClassification, FdarError> {
+    check_even_curves(data, argvals, 4)?;
+    check_positive(period, "period")?;
+    check_finite_value(strength_threshold.unwrap_or(0.3), "strength_threshold")?;
+    check_finite_value(timing_threshold.unwrap_or(0.05), "timing_threshold")?;
+    Ok(compute_classify_seasonality(
+        data,
+        argvals,
+        period,
+        strength_threshold,
+        timing_threshold,
+    ))
+}
+
+fn compute_classify_seasonality(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    strength_threshold: Option<f64>,
+    timing_threshold: Option<f64>,
+) -> SeasonalityClassification {
+    let strength_thresh = strength_threshold.unwrap_or(0.3);
+    let timing_thresh = timing_threshold.unwrap_or(0.05);
 
     // Compute overall seasonal strength
     let overall_strength = seasonal_strength_variance(data, argvals, period, 3);
@@ -644,6 +874,12 @@ pub fn classify_seasonality(
 ///
 /// Uses Otsu's method or percentile-based threshold instead of a fixed value.
 ///
+/// The grid must be evenly spaced because the windows have a fixed number of points.
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, invalid
+/// parameters) gives no change points and an empty `strength_curve`; the empty curve tells this apart
+/// from data without a change. [`try_detect_seasonality_changes_auto`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
@@ -659,23 +895,73 @@ pub fn detect_seasonality_changes_auto(
     window_size: f64,
     min_duration: f64,
 ) -> ChangeDetectionResult {
-    let (n, m) = data.shape();
-    if n == 0 || m < 4 || argvals.len() != m {
-        return ChangeDetectionResult {
-            change_points: Vec::new(),
-            strength_curve: Vec::new(),
-        };
-    }
+    try_detect_seasonality_changes_auto(
+        data,
+        argvals,
+        period,
+        threshold_method,
+        window_size,
+        min_duration,
+    )
+    .unwrap_or_else(|_| no_changes())
+}
 
+/// Fallible counterpart of [`detect_seasonality_changes_auto`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 4 points.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, `period` or `window_size` is not
+///   finite and positive, `min_duration` is not finite and `>= 0`, the fixed threshold is not finite,
+///   or the percentile is not in `[0, 100]`.
+pub fn try_detect_seasonality_changes_auto(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    threshold_method: ThresholdMethod,
+    window_size: f64,
+    min_duration: f64,
+) -> Result<ChangeDetectionResult, FdarError> {
+    check_even_curves(data, argvals, 4)?;
+    check_positive(period, "period")?;
+    match threshold_method {
+        ThresholdMethod::Fixed(t) => check_finite_value(t, "threshold_method")?,
+        ThresholdMethod::Percentile(p) if !(0.0..=100.0).contains(&p) => {
+            return Err(FdarError::InvalidParameter {
+                parameter: "threshold_method",
+                message: format!("percentile must be in [0, 100], got {p}"),
+            });
+        }
+        ThresholdMethod::Percentile(_) | ThresholdMethod::Otsu => {}
+    }
+    check_positive(window_size, "window_size")?;
+    check_not_negative(min_duration, "min_duration")?;
+    Ok(compute_detect_seasonality_changes_auto(
+        data,
+        argvals,
+        period,
+        threshold_method,
+        window_size,
+        min_duration,
+    ))
+}
+
+fn compute_detect_seasonality_changes_auto(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    threshold_method: ThresholdMethod,
+    window_size: f64,
+    min_duration: f64,
+) -> ChangeDetectionResult {
     // Compute time-varying seasonal strength
     let strength_curve =
         seasonal_strength_windowed(data, argvals, period, window_size, StrengthMethod::Variance);
 
     if strength_curve.is_empty() {
-        return ChangeDetectionResult {
-            change_points: Vec::new(),
-            strength_curve: Vec::new(),
-        };
+        return no_changes();
     }
 
     // Determine threshold

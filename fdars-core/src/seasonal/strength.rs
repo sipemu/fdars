@@ -1,6 +1,9 @@
+use super::checks::{check_any_curves, check_even_curves};
 use crate::basis::fourier_basis_with_period;
+use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
+use crate::utility::{check_not_zero, check_positive};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 use std::f64::consts::PI;
@@ -14,6 +17,12 @@ use super::{
 ///
 /// Computes SS = Var(seasonal_component) / Var(total) where the seasonal
 /// component is extracted using Fourier basis.
+///
+/// The grid may be uneven.
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an invalid
+/// period, no harmonics) gives NaN;
+/// [`try_seasonal_strength_variance`] returns an error instead.
 ///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
@@ -29,11 +38,58 @@ pub fn seasonal_strength_variance(
     period: f64,
     n_harmonics: usize,
 ) -> f64 {
-    let (n, m) = data.shape();
-    if n == 0 || m < 4 || argvals.len() != m || period <= 0.0 {
-        return f64::NAN;
-    }
+    try_seasonal_strength_variance(data, argvals, period, n_harmonics).unwrap_or(f64::NAN)
+}
 
+/// Fallible counterpart of [`seasonal_strength_variance`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 4 points, or `n_harmonics == 0`.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite and
+///   increasing, or `period` is not finite and positive.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::seasonal::{seasonal_strength_variance, try_seasonal_strength_variance};
+///
+/// let t: Vec<f64> = (0..100).map(|i| i as f64 * 0.1).collect();
+/// let mut y: Vec<f64> = t.iter().map(|t| (std::f64::consts::PI * t).sin()).collect();
+/// let data = FdMatrix::from_column_major(y.clone(), 1, 100).unwrap();
+/// assert!(try_seasonal_strength_variance(&data, &t, 2.0, 3).unwrap() > 0.99);
+///
+/// y[7] = f64::NAN;
+/// let data = FdMatrix::from_column_major(y, 1, 100).unwrap();
+/// assert!(try_seasonal_strength_variance(&data, &t, 2.0, 3).is_err());
+/// assert!(seasonal_strength_variance(&data, &t, 2.0, 3).is_nan());
+/// ```
+pub fn try_seasonal_strength_variance(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    n_harmonics: usize,
+) -> Result<f64, FdarError> {
+    check_any_curves(data, argvals)?;
+    check_positive(period, "period")?;
+    check_not_zero(n_harmonics, "n_harmonics")?;
+    Ok(compute_seasonal_strength_variance(
+        data,
+        argvals,
+        period,
+        n_harmonics,
+    ))
+}
+
+fn compute_seasonal_strength_variance(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    n_harmonics: usize,
+) -> f64 {
+    let m = data.ncols();
     // Compute mean curve
     let mean_curve = compute_mean_curve(data);
 
@@ -84,16 +140,40 @@ pub fn seasonal_strength_variance(
 ///
 /// Computes SS = power at seasonal frequencies / total power.
 ///
+/// The grid must be evenly spaced (see [`estimate_period_fft`](crate::seasonal::estimate_period_fft)); on an
+/// uneven grid use [`seasonal_strength_variance`].
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven
+/// grid, an invalid period) gives NaN;
+/// [`try_seasonal_strength_spectral`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
 /// * `period` - Seasonal period
 pub fn seasonal_strength_spectral(data: &FdMatrix, argvals: &[f64], period: f64) -> f64 {
-    let (n, m) = data.shape();
-    if n == 0 || m < 4 || argvals.len() != m || period <= 0.0 {
-        return f64::NAN;
-    }
+    try_seasonal_strength_spectral(data, argvals, period).unwrap_or(f64::NAN)
+}
 
+/// Fallible counterpart of [`seasonal_strength_spectral`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 4 points.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, or `period` is not finite and positive.
+pub fn try_seasonal_strength_spectral(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+) -> Result<f64, FdarError> {
+    check_even_curves(data, argvals, 4)?;
+    check_positive(period, "period")?;
+    Ok(compute_seasonal_strength_spectral(data, argvals, period))
+}
+
+fn compute_seasonal_strength_spectral(data: &FdMatrix, argvals: &[f64], period: f64) -> f64 {
     // Compute mean curve
     let mean_curve = compute_mean_curve(data);
 
@@ -120,6 +200,13 @@ pub fn seasonal_strength_spectral(data: &FdMatrix, argvals: &[f64], period: f64)
 /// to measure power at the specified seasonal period. Unlike spectral methods,
 /// wavelets provide time-localized frequency information.
 ///
+/// The grid must be evenly spaced (see [`estimate_period_fft`](crate::seasonal::estimate_period_fft)); on an
+/// uneven grid use [`seasonal_strength_variance`].
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven
+/// grid, an invalid period) gives NaN;
+/// [`try_seasonal_strength_wavelet`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
@@ -133,11 +220,29 @@ pub fn seasonal_strength_spectral(data: &FdMatrix, argvals: &[f64], period: f64)
 /// - Scale is computed as: scale = period * omega0 / (2*pi)
 /// - Strength is computed over the interior 80% of the signal to avoid edge effects
 pub fn seasonal_strength_wavelet(data: &FdMatrix, argvals: &[f64], period: f64) -> f64 {
-    let (n, m) = data.shape();
-    if n == 0 || m < 4 || argvals.len() != m || period <= 0.0 {
-        return f64::NAN;
-    }
+    try_seasonal_strength_wavelet(data, argvals, period).unwrap_or(f64::NAN)
+}
 
+/// Fallible counterpart of [`seasonal_strength_wavelet`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 4 points.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, or `period` is not finite and positive.
+pub fn try_seasonal_strength_wavelet(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+) -> Result<f64, FdarError> {
+    check_even_curves(data, argvals, 4)?;
+    check_positive(period, "period")?;
+    Ok(compute_seasonal_strength_wavelet(data, argvals, period))
+}
+
+fn compute_seasonal_strength_wavelet(data: &FdMatrix, argvals: &[f64], period: f64) -> f64 {
+    let m = data.ncols();
     // Compute mean curve
     let mean_curve = compute_mean_curve(data);
 
@@ -179,6 +284,13 @@ pub fn seasonal_strength_wavelet(data: &FdMatrix, argvals: &[f64], period: f64) 
 
 /// Compute time-varying seasonal strength using sliding windows.
 ///
+/// The grid must be evenly spaced because the window has a fixed number of points. A window with
+/// fewer than 4 points gives NaN.
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, an invalid
+/// period or window size) gives an empty vector; [`try_seasonal_strength_windowed`] returns an error
+/// instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
@@ -195,11 +307,44 @@ pub fn seasonal_strength_windowed(
     window_size: f64,
     method: StrengthMethod,
 ) -> Vec<f64> {
-    let (n, m) = data.shape();
-    if n == 0 || m < 4 || argvals.len() != m || period <= 0.0 || window_size <= 0.0 {
-        return Vec::new();
-    }
+    try_seasonal_strength_windowed(data, argvals, period, window_size, method).unwrap_or_default()
+}
 
+/// Fallible counterpart of [`seasonal_strength_windowed`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 4 points.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, or `period` or `window_size` is not finite and positive.
+pub fn try_seasonal_strength_windowed(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    window_size: f64,
+    method: StrengthMethod,
+) -> Result<Vec<f64>, FdarError> {
+    check_even_curves(data, argvals, 4)?;
+    check_positive(period, "period")?;
+    check_positive(window_size, "window_size")?;
+    Ok(compute_seasonal_strength_windowed(
+        data,
+        argvals,
+        period,
+        window_size,
+        method,
+    ))
+}
+
+fn compute_seasonal_strength_windowed(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: f64,
+    window_size: f64,
+    method: StrengthMethod,
+) -> Vec<f64> {
+    let m = data.ncols();
     let dt = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
     let half_window_points = ((window_size / 2.0) / dt).round() as usize;
 
@@ -225,10 +370,10 @@ pub fn seasonal_strength_windowed(
 
             match method {
                 StrengthMethod::Variance => {
-                    seasonal_strength_variance(&single_mat, &window_argvals, period, 3)
+                    compute_seasonal_strength_variance(&single_mat, &window_argvals, period, 3)
                 }
                 StrengthMethod::Spectral => {
-                    seasonal_strength_spectral(&single_mat, &window_argvals, period)
+                    compute_seasonal_strength_spectral(&single_mat, &window_argvals, period)
                 }
             }
         })

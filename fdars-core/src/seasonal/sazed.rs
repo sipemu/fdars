@@ -1,4 +1,8 @@
+use super::checks::{check_even_curves, check_series};
+use crate::error::FdarError;
+use crate::grid::validate_even_grid;
 use crate::matrix::FdMatrix;
+use crate::utility::check_not_negative;
 
 use super::{
     autocorrelation, compute_mean_curve, find_consensus_period, find_first_acf_peak, find_peaks_1d,
@@ -35,6 +39,22 @@ pub struct SazedComponents {
     pub spectral_diff: f64,
 }
 
+/// Failure value: no period.
+fn no_consensus() -> SazedResult {
+    SazedResult {
+        period: f64::NAN,
+        confidence: 0.0,
+        component_periods: SazedComponents {
+            spectral: f64::NAN,
+            acf_peak: f64::NAN,
+            acf_average: f64::NAN,
+            zero_crossing: f64::NAN,
+            spectral_diff: f64::NAN,
+        },
+        agreeing_components: 0,
+    }
+}
+
 /// SAZED: Spectral-ACF Zero-crossing Ensemble Detection
 ///
 /// A parameter-free ensemble method for robust period detection.
@@ -49,6 +69,14 @@ pub struct SazedComponents {
 /// Only components with sufficient confidence participate in voting.
 /// The final period is chosen by majority voting with tolerance.
 ///
+/// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
+/// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
+/// (every point within a fifth of a step of its even position). For an uneven grid use
+/// [`lomb_scargle`](crate::seasonal::lomb_scargle).
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, too few
+/// points) gives a NaN period with confidence 0; [`try_sazed`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Input signal (1D time series or mean curve from fdata)
 /// * `argvals` - Time points corresponding to data
@@ -57,23 +85,33 @@ pub struct SazedComponents {
 /// # Returns
 /// * `SazedResult` containing the consensus period and component details
 pub fn sazed(data: &[f64], argvals: &[f64], tolerance: Option<f64>) -> SazedResult {
+    try_sazed(data, argvals, tolerance).unwrap_or_else(|_| no_consensus())
+}
+
+/// Fallible counterpart of [`sazed`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are fewer than 8 points or `argvals` has a different
+///   length than the data.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, or `tolerance` is not finite and `>= 0`.
+///
+/// Valid data without a consensus give `Ok` with a NaN period.
+pub fn try_sazed(
+    data: &[f64],
+    argvals: &[f64],
+    tolerance: Option<f64>,
+) -> Result<SazedResult, FdarError> {
+    check_series(data, 8, "data")?;
+    validate_even_grid(argvals, data.len())?;
+    check_not_negative(tolerance.unwrap_or(0.05), "tolerance")?;
+    Ok(compute_sazed(data, argvals, tolerance))
+}
+
+fn compute_sazed(data: &[f64], argvals: &[f64], tolerance: Option<f64>) -> SazedResult {
     let n = data.len();
     let tol = tolerance.unwrap_or(0.05); // Tighter default tolerance
-
-    if n < 8 || argvals.len() != n {
-        return SazedResult {
-            period: f64::NAN,
-            confidence: 0.0,
-            component_periods: SazedComponents {
-                spectral: f64::NAN,
-                acf_peak: f64::NAN,
-                acf_average: f64::NAN,
-                zero_crossing: f64::NAN,
-                spectral_diff: f64::NAN,
-            },
-            agreeing_components: 0,
-        };
-    }
 
     let dt = (argvals[n - 1] - argvals[0]) / (n - 1) as f64;
     let max_lag = (n / 2).max(4);
@@ -187,29 +225,39 @@ pub fn sazed(data: &[f64], argvals: &[f64], tolerance: Option<f64>) -> SazedResu
 ///
 /// Computes mean curve first, then applies SAZED.
 ///
+/// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
+/// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
+/// (every point within a fifth of a step of its even position). For an uneven grid use
+/// [`lomb_scargle`](crate::seasonal::lomb_scargle).
+///
+/// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, too few
+/// points) gives a NaN period with confidence 0; [`try_sazed_fdata`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
 /// * `tolerance` - Relative tolerance for period matching
 pub fn sazed_fdata(data: &FdMatrix, argvals: &[f64], tolerance: Option<f64>) -> SazedResult {
-    let (n, m) = data.shape();
-    if n == 0 || m < 8 || argvals.len() != m {
-        return SazedResult {
-            period: f64::NAN,
-            confidence: 0.0,
-            component_periods: SazedComponents {
-                spectral: f64::NAN,
-                acf_peak: f64::NAN,
-                acf_average: f64::NAN,
-                zero_crossing: f64::NAN,
-                spectral_diff: f64::NAN,
-            },
-            agreeing_components: 0,
-        };
-    }
+    try_sazed_fdata(data, argvals, tolerance).unwrap_or_else(|_| no_consensus())
+}
 
-    let mean_curve = compute_mean_curve(data);
-    sazed(&mean_curve, argvals, tolerance)
+/// Fallible counterpart of [`sazed_fdata`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are fewer than 8 points or `argvals` has a different
+///   length than the data, or there are no curves.
+/// - [`FdarError::InvalidParameter`] if the data are not finite, `argvals` is not finite,
+///   strictly increasing and evenly spaced, or `tolerance` is not finite and `>= 0`.
+///
+/// Valid data without a consensus give `Ok` with a NaN period.
+pub fn try_sazed_fdata(
+    data: &FdMatrix,
+    argvals: &[f64],
+    tolerance: Option<f64>,
+) -> Result<SazedResult, FdarError> {
+    check_even_curves(data, argvals, 8)?;
+    try_sazed(&compute_mean_curve(data), argvals, tolerance)
 }
 
 /// Spectral component with confidence: returns (period, power_ratio)

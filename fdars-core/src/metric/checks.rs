@@ -169,14 +169,3 @@ pub(super) fn check_user_weights(weights: &[f64], m: usize) -> Result<(), FdarEr
         actual: weights.len().to_string(),
     })
 }
-
-/// Require a finite parameter `> 0`.
-pub(super) fn check_positive(value: f64, parameter: &'static str) -> Result<(), FdarError> {
-    if value.is_finite() && value > 0.0 {
-        return Ok(());
-    }
-    Err(FdarError::InvalidParameter {
-        parameter,
-        message: format!("must be finite and > 0, got {value}"),
-    })
-}

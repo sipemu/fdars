@@ -3,8 +3,9 @@
 use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::utility::check_positive;
 
-use super::checks::{check_positive, Distances};
+use super::checks::Distances;
 use super::window::DtwWindow;
 use super::{cross_distance_matrix, self_distance_matrix};
 

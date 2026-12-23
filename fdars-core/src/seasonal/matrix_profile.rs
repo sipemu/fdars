@@ -1,4 +1,7 @@
+use super::checks::check_series;
+use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::utility::{check_curves, check_finite_value, check_not_negative};
 
 use super::compute_mean_curve;
 
@@ -22,11 +25,36 @@ pub struct MatrixProfileResult {
     pub confidence: f64,
 }
 
+/// Subsequence length: about 1/4 of the series length by default.
+fn window(n: usize, subsequence_length: Option<usize>) -> usize {
+    subsequence_length.unwrap_or_else(|| (n / 4).max(4).min(n / 2))
+}
+
+/// Failure value: no profile and a NaN period.
+fn no_profile(subsequence_length: usize) -> MatrixProfileResult {
+    MatrixProfileResult {
+        profile: vec![],
+        profile_index: vec![],
+        subsequence_length,
+        detected_periods: vec![],
+        arc_counts: vec![],
+        primary_period: f64::NAN,
+        confidence: 0.0,
+    }
+}
+
 /// Compute Matrix Profile using STOMP algorithm (Scalable Time series Ordered-search Matrix Profile).
 ///
 /// The Matrix Profile is a data structure that stores the z-normalized Euclidean distance
 /// between each subsequence of a time series and its nearest neighbor. It enables efficient
 /// motif discovery and anomaly detection.
+///
+/// The method compares windows of consecutive values, so the values must be evenly spaced in time;
+/// periods are counted in points.
+///
+/// A series that cannot be used (NaN or infinite values, a subsequence length below 3 or above half
+/// the length, a negative or NaN `exclusion_zone`) gives an empty profile and a NaN period;
+/// [`try_matrix_profile`] returns an error instead.
 ///
 /// # Algorithm (STOMP - Zhu et al. 2016)
 /// 1. Pre-compute sliding mean and standard deviation using cumulative sums
@@ -62,25 +90,61 @@ pub fn matrix_profile(
     subsequence_length: Option<usize>,
     exclusion_zone: Option<f64>,
 ) -> MatrixProfileResult {
+    try_matrix_profile(values, subsequence_length, exclusion_zone)
+        .unwrap_or_else(|_| no_profile(window(values.len(), subsequence_length)))
+}
+
+/// Fallible counterpart of [`matrix_profile`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are fewer than 6 values.
+/// - [`FdarError::InvalidParameter`] if a value is not finite, `subsequence_length` is below 3 or above
+///   half the series length, or `exclusion_zone` is not finite and `>= 0`.
+///
+/// A valid series without a period gives `Ok` with a period of 0.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::{matrix_profile, try_matrix_profile};
+///
+/// let mut y: Vec<f64> = (0..100).map(|i| (i as f64 * 0.314).sin()).collect();
+/// assert!(try_matrix_profile(&y, Some(15), None).unwrap().primary_period > 0.0);
+///
+/// y[40] = f64::NAN;
+/// assert!(try_matrix_profile(&y, Some(15), None).is_err());
+/// assert!(matrix_profile(&y, Some(15), None).primary_period.is_nan());
+/// ```
+pub fn try_matrix_profile(
+    values: &[f64],
+    subsequence_length: Option<usize>,
+    exclusion_zone: Option<f64>,
+) -> Result<MatrixProfileResult, FdarError> {
+    check_series(values, 6, "values")?;
+    let m = window(values.len(), subsequence_length);
+    if m < 3 || m > values.len() / 2 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "subsequence_length",
+            message: format!("must be in 3..={}, got {m}", values.len() / 2),
+        });
+    }
+    check_not_negative(exclusion_zone.unwrap_or(0.5), "exclusion_zone")?;
+    Ok(compute_matrix_profile(
+        values,
+        subsequence_length,
+        exclusion_zone,
+    ))
+}
+
+fn compute_matrix_profile(
+    values: &[f64],
+    subsequence_length: Option<usize>,
+    exclusion_zone: Option<f64>,
+) -> MatrixProfileResult {
     let n = values.len();
 
-    // Default subsequence length: ~ 1/4 of series length, capped at reasonable range
-    let m = subsequence_length.unwrap_or_else(|| {
-        let default_m = n / 4;
-        default_m.max(4).min(n / 2)
-    });
-
-    if m < 3 || m > n / 2 {
-        return MatrixProfileResult {
-            profile: vec![],
-            profile_index: vec![],
-            subsequence_length: m,
-            detected_periods: vec![],
-            arc_counts: vec![],
-            primary_period: f64::NAN,
-            confidence: 0.0,
-        };
-    }
+    let m = window(n, subsequence_length);
 
     let exclusion_zone = exclusion_zone.unwrap_or(0.5);
     let exclusion_radius = (m as f64 * exclusion_zone).ceil() as usize;
@@ -335,6 +399,13 @@ fn analyze_arcs(
 ///
 /// Computes the matrix profile for each curve and returns aggregated results.
 ///
+/// The method compares windows of consecutive values, so the values must be evenly spaced in time;
+/// periods are counted in points.
+///
+/// A series that cannot be used (NaN or infinite values, a subsequence length below 3 or above half
+/// the length, a negative or NaN `exclusion_zone`) gives an empty profile and a NaN period;
+/// [`try_matrix_profile_fdata`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m) of functional data
 /// * `subsequence_length` - Length of subsequences. If None, automatically determined.
@@ -347,16 +418,38 @@ pub fn matrix_profile_fdata(
     subsequence_length: Option<usize>,
     exclusion_zone: Option<f64>,
 ) -> MatrixProfileResult {
-    // Compute mean curve
-    let mean_curve = compute_mean_curve(data);
+    try_matrix_profile_fdata(data, subsequence_length, exclusion_zone)
+        .unwrap_or_else(|_| no_profile(window(data.ncols(), subsequence_length)))
+}
 
-    // Run matrix profile on mean curve
-    matrix_profile(&mean_curve, subsequence_length, exclusion_zone)
+/// Fallible counterpart of [`matrix_profile_fdata`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are no curves or fewer than 6 points.
+/// - [`FdarError::InvalidParameter`] if a value is not finite, `subsequence_length` is below 3 or above
+///   half the series length, or `exclusion_zone` is not finite and `>= 0`.
+///
+/// A valid series without a period gives `Ok` with a period of 0.
+pub fn try_matrix_profile_fdata(
+    data: &FdMatrix,
+    subsequence_length: Option<usize>,
+    exclusion_zone: Option<f64>,
+) -> Result<MatrixProfileResult, FdarError> {
+    check_curves(data, 6, "data")?;
+    try_matrix_profile(
+        &compute_mean_curve(data),
+        subsequence_length,
+        exclusion_zone,
+    )
 }
 
 /// Detect seasonality using Matrix Profile analysis.
 ///
 /// Returns true if significant periodicity is detected based on matrix profile analysis.
+///
+/// A series that cannot be used gives `(false, NaN, 0.0)`: `false` then does not mean that the series
+/// has no season. [`try_matrix_profile_seasonality`] returns an error instead.
 ///
 /// # Arguments
 /// * `values` - Time series values
@@ -370,10 +463,29 @@ pub fn matrix_profile_seasonality(
     subsequence_length: Option<usize>,
     confidence_threshold: Option<f64>,
 ) -> (bool, f64, f64) {
-    let result = matrix_profile(values, subsequence_length, None);
+    try_matrix_profile_seasonality(values, subsequence_length, confidence_threshold).unwrap_or((
+        false,
+        f64::NAN,
+        0.0,
+    ))
+}
+
+/// Fallible counterpart of [`matrix_profile_seasonality`]: same result on valid input.
+///
+/// # Errors
+///
+/// Those of [`try_matrix_profile`], and [`FdarError::InvalidParameter`] if `confidence_threshold` is
+/// not finite.
+pub fn try_matrix_profile_seasonality(
+    values: &[f64],
+    subsequence_length: Option<usize>,
+    confidence_threshold: Option<f64>,
+) -> Result<(bool, f64, f64), FdarError> {
+    check_finite_value(confidence_threshold.unwrap_or(0.1), "confidence_threshold")?;
+    let result = try_matrix_profile(values, subsequence_length, None)?;
 
     let threshold = confidence_threshold.unwrap_or(0.1);
     let is_seasonal = result.confidence >= threshold && result.primary_period > 0.0;
 
-    (is_seasonal, result.primary_period, result.confidence)
+    Ok((is_seasonal, result.primary_period, result.confidence))
 }

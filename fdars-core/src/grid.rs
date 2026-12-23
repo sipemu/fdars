@@ -32,6 +32,38 @@ pub(crate) fn validate_argvals(argvals: &[f64], m: usize) -> Result<(), FdarErro
     Ok(())
 }
 
+/// Largest distance of a grid point from its evenly spaced position, as a fraction of the mean
+/// step, that [`validate_even_grid`] accepts.
+const EVEN_GRID_TOLERANCE: f64 = 0.2;
+
+/// Require a grid that passes [`validate_argvals`] and is evenly spaced (GH #118).
+///
+/// For methods that work on the index of a point (FFT, autocorrelation, Hilbert transform, moving
+/// windows) and only use the mean step of the grid. Rounded times and calendar months (28 to 31
+/// days, less than a fifth of a step from their even position) pass; a gap of one missing point
+/// does not.
+pub(crate) fn validate_even_grid(argvals: &[f64], m: usize) -> Result<(), FdarError> {
+    validate_argvals(argvals, m)?;
+    if m < 3 {
+        return Ok(());
+    }
+    let step = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
+    let uneven = |(j, &t): (usize, &f64)| {
+        ((t - argvals[0]) - j as f64 * step).abs() > EVEN_GRID_TOLERANCE * step
+    };
+    match argvals.iter().enumerate().position(uneven) {
+        None => Ok(()),
+        Some(j) => Err(FdarError::InvalidParameter {
+            parameter: "argvals",
+            message: format!(
+                "must be evenly spaced for this method, got {} at index {j} where a constant                  step gives {}; for periods on an uneven grid use lomb_scargle, or interpolate                  the data to an even grid",
+                argvals[j],
+                argvals[0] + j as f64 * step
+            ),
+        }),
+    }
+}
+
 /// Require `argvals` to have length `m`, to be finite and never decreasing, and to cover an
 /// interval of positive length.
 ///
@@ -147,5 +179,32 @@ mod tests {
         assert!(validate_argvals(&[0.0, 1.0, f64::INFINITY], 3).is_err());
         assert!(validate_argvals(&[0.0, 0.5, 0.5], 3).is_err());
         assert!(validate_argvals(&[1.0, 0.5, 0.0], 3).is_err());
+    }
+
+    #[test]
+    fn even_grid_accepts_rounding_and_calendar_months() {
+        let rounded: Vec<f64> = (0..200)
+            .map(|i| (f64::from(i) / 7.0 * 100.0).round() / 100.0)
+            .collect();
+        validate_even_grid(&rounded, 200).unwrap();
+        let days = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+        // 20 years with leap days, from every starting month
+        for first in 0..12 {
+            let mut t = vec![0.0];
+            for i in first..first + 240 {
+                let leap = i % 12 == 1 && (i / 12) % 4 == 3;
+                t.push(t[t.len() - 1] + f64::from(days[i % 12] + i32::from(leap)));
+            }
+            validate_even_grid(&t, t.len()).unwrap();
+        }
+    }
+
+    #[test]
+    fn even_grid_rejects_gaps_and_clustered_points() {
+        let gap: Vec<f64> = (0..200).filter(|&i| i != 70).map(f64::from).collect();
+        let curved: Vec<f64> = (0..50).map(|i| f64::from(i).powf(1.2)).collect();
+        for t in [gap, curved] {
+            assert!(validate_even_grid(&t, t.len()).is_err());
+        }
     }
 }

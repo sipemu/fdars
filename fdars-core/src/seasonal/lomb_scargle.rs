@@ -1,6 +1,10 @@
 use std::f64::consts::PI;
 
+use super::checks::check_series;
+use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::utility::{check_curves, check_length, check_not_zero, check_positive};
 
 use super::compute_mean_curve;
 
@@ -26,10 +30,28 @@ pub struct LombScargleResult {
     pub significance: f64,
 }
 
+/// Failure value: no peak.
+fn no_peak() -> LombScargleResult {
+    LombScargleResult {
+        frequencies: vec![],
+        periods: vec![],
+        power: vec![],
+        peak_period: f64::NAN,
+        peak_frequency: f64::NAN,
+        peak_power: f64::NAN,
+        false_alarm_probability: f64::NAN,
+        significance: f64::NAN,
+    }
+}
+
 /// Compute Lomb-Scargle periodogram for irregularly sampled data.
 ///
 /// The Lomb-Scargle periodogram is designed for unevenly-spaced time series
 /// and reduces to the standard periodogram for evenly-spaced data.
+///
+/// Input that cannot be used (wrong lengths, fewer than 3 values, NaN or infinite values, times that
+/// are all equal, invalid frequencies or factors) gives empty vectors and a NaN peak;
+/// [`try_lomb_scargle`] returns an error instead.
 ///
 /// # Algorithm
 /// Following Scargle (1982) and Horne & Baliunas (1986):
@@ -72,20 +94,57 @@ pub fn lomb_scargle(
     oversampling: Option<f64>,
     nyquist_factor: Option<f64>,
 ) -> LombScargleResult {
-    let n = times.len();
-    if n != values.len() || n < 3 {
-        return LombScargleResult {
-            frequencies: vec![],
-            periods: vec![],
-            power: vec![],
-            peak_period: f64::NAN,
-            peak_frequency: f64::NAN,
-            peak_power: f64::NAN,
-            false_alarm_probability: f64::NAN,
-            significance: f64::NAN,
-        };
-    }
+    try_lomb_scargle(times, values, frequencies, oversampling, nyquist_factor)
+        .unwrap_or_else(|_| no_peak())
+}
 
+/// Fallible counterpart of [`lomb_scargle`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are fewer than 3 times, `values` has a different length
+///   or `frequencies` is empty.
+/// - [`FdarError::InvalidParameter`] if an input is not finite, all times are equal, or a factor
+///   is not positive.
+pub fn try_lomb_scargle(
+    times: &[f64],
+    values: &[f64],
+    frequencies: Option<&[f64]>,
+    oversampling: Option<f64>,
+    nyquist_factor: Option<f64>,
+) -> Result<LombScargleResult, FdarError> {
+    check_series(times, 3, "times")?;
+    check_length(values.len(), times.len(), "values")?;
+    check_finite_input(values, "values")?;
+    if times.iter().all(|&t| t == times[0]) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "times",
+            message: "must not all be equal".to_string(),
+        });
+    }
+    if let Some(freqs) = frequencies {
+        check_not_zero(freqs.len(), "frequencies")?;
+        check_finite_input(freqs, "frequencies")?;
+    }
+    check_positive(oversampling.unwrap_or(4.0), "oversampling")?;
+    check_positive(nyquist_factor.unwrap_or(1.0), "nyquist_factor")?;
+    Ok(compute_lomb_scargle(
+        times,
+        values,
+        frequencies,
+        oversampling,
+        nyquist_factor,
+    ))
+}
+
+fn compute_lomb_scargle(
+    times: &[f64],
+    values: &[f64],
+    frequencies: Option<&[f64]>,
+    oversampling: Option<f64>,
+    nyquist_factor: Option<f64>,
+) -> LombScargleResult {
+    let n = times.len();
     // Compute mean and variance
     let mean_y: f64 = values.iter().sum::<f64>() / n as f64;
     let var_y: f64 = values.iter().map(|&y| (y - mean_y).powi(2)).sum::<f64>() / (n - 1) as f64;
@@ -289,6 +348,10 @@ pub(super) fn lomb_scargle_fap(power: f64, n_indep: usize, _n_data: usize) -> f6
 /// Computes the periodogram for each curve and returns the result for the
 /// mean curve or ensemble statistics.
 ///
+/// Input that cannot be used (wrong lengths, fewer than 3 values, NaN or infinite values, times that
+/// are all equal, invalid frequencies or factors) gives empty vectors and a NaN peak;
+/// [`try_lomb_scargle_fdata`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Column-major matrix (n x m) of functional data
 /// * `argvals` - Time points of length m
@@ -303,9 +366,32 @@ pub fn lomb_scargle_fdata(
     oversampling: Option<f64>,
     nyquist_factor: Option<f64>,
 ) -> LombScargleResult {
-    // Compute mean curve
-    let mean_curve = compute_mean_curve(data);
+    try_lomb_scargle_fdata(data, argvals, oversampling, nyquist_factor)
+        .unwrap_or_else(|_| no_peak())
+}
 
-    // Run Lomb-Scargle on mean curve
-    lomb_scargle(argvals, &mean_curve, None, oversampling, nyquist_factor)
+/// Fallible counterpart of [`lomb_scargle_fdata`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are no curves, fewer than 3 points or `argvals` has a
+///   different length than the curves.
+/// - [`FdarError::InvalidParameter`] if an input is not finite, all points are equal, or a
+///   factor is not positive.
+pub fn try_lomb_scargle_fdata(
+    data: &FdMatrix,
+    argvals: &[f64],
+    oversampling: Option<f64>,
+    nyquist_factor: Option<f64>,
+) -> Result<LombScargleResult, FdarError> {
+    check_curves(data, 3, "data")?;
+    check_length(argvals.len(), data.ncols(), "argvals")?;
+    check_finite_input(argvals, "argvals")?;
+    try_lomb_scargle(
+        argvals,
+        &compute_mean_curve(data),
+        None,
+        oversampling,
+        nyquist_factor,
+    )
 }

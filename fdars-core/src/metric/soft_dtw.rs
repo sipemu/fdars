@@ -8,6 +8,7 @@ use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
+use crate::utility::check_positive;
 use rand::prelude::*;
 use rand::rngs::StdRng;
 use rand_distr::Normal;
@@ -15,7 +16,7 @@ use rand_distr::Normal;
 use rayon::iter::ParallelIterator;
 use std::collections::VecDeque;
 
-use super::checks::{check_positive, Distances};
+use super::checks::Distances;
 use super::window::DtwWindow;
 use super::{cross_distance_matrix, self_distance_matrix};
 
