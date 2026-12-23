@@ -8,15 +8,100 @@
 //! - [`exp_map_sphere`] / [`inv_exp_map_sphere`] — Riemannian exponential / log maps
 //! - [`normalize_warp`] / [`invert_gamma`] — Warp normalization and inversion
 //! - [`phase_distance`] — Geodesic distance from a warp to the identity
+//!
+//! These functions have no error channel: lengths that do not match, NaN and infinite values give
+//! NaN. Each has a `try_*` counterpart that gives the same result on valid input and an
+//! [`FdarError`] on invalid input. The infallible inner product, norm, exponential and logarithm
+//! run inside optimisation loops and do not check that `time` increases; the `try_*` versions do.
 
 use crate::autodiff::Scalar;
+use crate::error::FdarError;
+use crate::grid::validate_points;
 use crate::helpers::{cumulative_trapz, gradient_uniform, linear_interp, trapz};
+use crate::linalg::check_finite_input;
+use crate::new_data::{check_finite_curve, nan_scalar};
 use crate::smoothing::nadaraya_watson;
+use crate::utility::{check_length, check_not_zero, check_positive};
+
+/// A decrease of a warp by less than this fraction of its range is rounding.
+const WARP_ROUNDING: f64 = 1e-9;
+
+/// Require at least two values.
+fn check_two_values(len: usize, parameter: &'static str) -> Result<(), FdarError> {
+    if len >= 2 {
+        return Ok(());
+    }
+    Err(FdarError::InvalidDimension {
+        parameter,
+        expected: "at least 2 values".to_string(),
+        actual: len.to_string(),
+    })
+}
+
+/// Require a warp with at least two finite values that does not decrease and is not constant.
+fn check_warp(gamma: &[f64], parameter: &'static str) -> Result<(), FdarError> {
+    check_two_values(gamma.len(), parameter)?;
+    check_finite_input(gamma, parameter)?;
+    let range = gamma[gamma.len() - 1] - gamma[0];
+    if range <= 0.0 {
+        return Err(FdarError::InvalidParameter {
+            parameter,
+            message: "must increase from the first to the last point".to_string(),
+        });
+    }
+    match gamma
+        .windows(2)
+        .position(|w| w[1] < w[0] - WARP_ROUNDING * range)
+    {
+        None => Ok(()),
+        Some(j) => Err(FdarError::InvalidParameter {
+            parameter,
+            message: format!(
+                "must not decrease, got {} followed by {} at index {j}",
+                gamma[j],
+                gamma[j + 1]
+            ),
+        }),
+    }
+}
+
+/// Require at least one finite value of each vector and a matching increasing `time`.
+fn check_vectors(vectors: [(&[f64], &'static str); 2], time: &[f64]) -> Result<(), FdarError> {
+    let m = vectors[0].0.len();
+    check_not_zero(m, vectors[0].1)?;
+    for (values, parameter) in vectors {
+        check_length(values.len(), m, parameter)?;
+    }
+    validate_points(time, m, "time")?;
+    for (values, parameter) in vectors {
+        check_finite_input(values, parameter)?;
+    }
+    Ok(())
+}
+
+/// `sqrt(max(x, 0))` that keeps NaN (`f64::max` would turn it into 0).
+fn sqrt_or_zero(x: f64) -> f64 {
+    if x.is_nan() {
+        x
+    } else {
+        x.max(0.0).sqrt()
+    }
+}
 
 /// Ensure γ is a valid warping: monotone non-decreasing, with correct boundary values.
+///
+/// Different lengths and a NaN or infinite value fill `gamma` with NaN;
+/// [`try_normalize_warp`] returns an error instead.
 pub fn normalize_warp(gamma: &mut [f64], argvals: &[f64]) {
     let n = gamma.len();
     if n == 0 {
+        return;
+    }
+    if argvals.len() != n
+        || !(argvals[0].is_finite() && argvals[n - 1].is_finite())
+        || gamma.iter().any(|g| !g.is_finite())
+    {
+        gamma.fill(f64::NAN);
         return;
     }
 
@@ -32,12 +117,51 @@ pub fn normalize_warp(gamma: &mut [f64], argvals: &[f64]) {
     }
 }
 
+/// Fallible counterpart of [`normalize_warp`]. `gamma` is unchanged on an error.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `gamma` is empty or `argvals` has another length.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not strictly
+///   increasing.
+pub fn try_normalize_warp(gamma: &mut [f64], argvals: &[f64]) -> Result<(), FdarError> {
+    check_not_zero(gamma.len(), "gamma")?;
+    validate_points(argvals, gamma.len(), "argvals")?;
+    check_finite_input(gamma, "gamma")?;
+    normalize_warp(gamma, argvals);
+    Ok(())
+}
+
 /// Convert warping function to Hilbert sphere representation: ψ = √γ'.
+///
+/// Where γ decreases, ψ is 0. A step `h` that is not finite and positive gives NaN, a NaN in γ
+/// gives NaN at the points that use it; [`try_gam_to_psi`] returns an error instead.
 pub fn gam_to_psi(gam: &[f64], h: f64) -> Vec<f64> {
+    if check_positive(h, "h").is_err() {
+        return vec![f64::NAN; gam.len()];
+    }
     gradient_uniform(gam, h)
         .iter()
-        .map(|&g| g.max(0.0).sqrt())
+        .map(|&g| sqrt_or_zero(g))
         .collect()
+}
+
+fn check_gam_step(gam: &[f64], h: f64) -> Result<(), FdarError> {
+    check_two_values(gam.len(), "gam")?;
+    check_finite_input(gam, "gam")?;
+    check_positive(h, "h")
+}
+
+/// Fallible counterpart of [`gam_to_psi`].
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `gam` has fewer than 2 values.
+/// * [`FdarError::InvalidParameter`] if a value of `gam` is NaN or infinite, or `h` is not finite
+///   and positive.
+pub fn try_gam_to_psi(gam: &[f64], h: f64) -> Result<Vec<f64>, FdarError> {
+    check_gam_step(gam, h)?;
+    Ok(gam_to_psi(gam, h))
 }
 
 /// Convert warping function to smoothed Hilbert sphere representation.
@@ -49,6 +173,9 @@ pub fn gam_to_psi(gam: &[f64], h: f64) -> Vec<f64> {
 /// We use Nadaraya-Watson kernel smoothing on γ with bandwidth proportional
 /// to the grid spacing, then differentiate the smoothed result. This prevents
 /// derivative spikes from propagating into TSRVF tangent vectors and FPCA.
+///
+/// Invalid input gives NaN as in [`gam_to_psi`]; [`try_gam_to_psi_smooth`] returns an error
+/// instead.
 pub fn gam_to_psi_smooth(gam: &[f64], h: f64) -> Vec<f64> {
     let m = gam.len();
     if m < 3 {
@@ -67,18 +194,68 @@ pub fn gam_to_psi_smooth(gam: &[f64], h: f64) -> Vec<f64> {
 
     gradient_uniform(&gam_smooth, h)
         .iter()
-        .map(|&g| g.max(0.0).sqrt())
+        .map(|&g| sqrt_or_zero(g))
         .collect()
 }
 
+/// Fallible counterpart of [`gam_to_psi_smooth`].
+///
+/// # Errors
+///
+/// As [`try_gam_to_psi`].
+pub fn try_gam_to_psi_smooth(gam: &[f64], h: f64) -> Result<Vec<f64>, FdarError> {
+    check_gam_step(gam, h)?;
+    Ok(gam_to_psi_smooth(gam, h))
+}
+
 /// Convert ψ back to warping function: γ = cumtrapz(ψ²), normalized to \[0,1\].
+///
+/// Different lengths, a NaN or infinite value and a ψ that is 0 everywhere give NaN; [`try_psi_to_gam`] returns
+/// an error instead.
 pub fn psi_to_gam(psi: &[f64], time: &[f64]) -> Vec<f64> {
     let psi_sq: Vec<f64> = psi.iter().map(|&p| p * p).collect();
     let gam = cumulative_trapz(&psi_sq, time);
+    let unusable = |g: &f64| !g.is_finite();
+    if gam.iter().any(unusable) || (psi.len() > 1 && psi.iter().all(|&p| p == 0.0)) {
+        return vec![f64::NAN; psi.len()];
+    }
     let min_val = gam.iter().copied().fold(f64::INFINITY, f64::min);
     let max_val = gam.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let range = (max_val - min_val).max(1e-10);
     gam.iter().map(|&v| (v - min_val) / range).collect()
+}
+
+/// Fallible counterpart of [`psi_to_gam`].
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `psi` has fewer than 2 values or `time` another length.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `time` is not strictly
+///   increasing, or `psi` is 0 everywhere.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::warping::{psi_to_gam, try_psi_to_gam};
+///
+/// let time = [0.0, 0.5, 1.0];
+/// let gam = try_psi_to_gam(&[1.0, 1.0, 1.0], &time).unwrap();
+/// assert_eq!(gam, vec![0.0, 0.5, 1.0]);
+///
+/// // `psi` and `time` do not match.
+/// assert!(try_psi_to_gam(&[1.0, 1.0], &time).is_err());
+/// assert!(psi_to_gam(&[1.0, 1.0], &time).iter().all(|g| g.is_nan()));
+/// ```
+pub fn try_psi_to_gam(psi: &[f64], time: &[f64]) -> Result<Vec<f64>, FdarError> {
+    check_two_values(psi.len(), "psi")?;
+    check_vectors([(psi, "psi"), (psi, "psi")], time)?;
+    if psi.iter().all(|&p| p == 0.0) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "psi",
+            message: "must not be 0 everywhere".to_string(),
+        });
+    }
+    Ok(psi_to_gam(psi, time))
 }
 
 /// L2 inner product: ∫ψ₁·ψ₂ dt via trapezoidal rule.
@@ -90,22 +267,65 @@ pub fn psi_to_gam(psi: &[f64], time: &[f64]) -> Vec<f64> {
 /// Delegates to the now-generic [`trapz`]: `T` infers from `&[T]`, so no
 /// turbofish is needed. Callers at `.max(0.0)` / `.clamp(-1.0, 1.0)` chains
 /// remain valid because `T = f64` there, returning `f64`.
+///
+/// Different lengths give NaN (with a NaN gradient); [`try_inner_product_l2`] returns an error
+/// instead.
 pub fn inner_product_l2<T: Scalar>(psi1: &[T], psi2: &[T], time: &[f64]) -> T {
+    if psi1.len() != psi2.len() {
+        return nan_scalar(psi1) + nan_scalar(psi2);
+    }
     let prod: Vec<T> = psi1.iter().zip(psi2.iter()).map(|(&a, &b)| a * b).collect();
     trapz(&prod, time)
 }
 
+/// Fallible counterpart of [`inner_product_l2`].
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are no values or the lengths differ.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `time` is not strictly
+///   increasing.
+pub fn try_inner_product_l2<T: Scalar>(
+    psi1: &[T],
+    psi2: &[T],
+    time: &[f64],
+) -> Result<T, FdarError> {
+    check_not_zero(psi1.len(), "psi1")?;
+    check_length(psi2.len(), psi1.len(), "psi2")?;
+    validate_points(time, psi1.len(), "time")?;
+    check_finite_curve(psi1, "psi1")?;
+    check_finite_curve(psi2, "psi2")?;
+    Ok(inner_product_l2(psi1, psi2, time))
+}
+
 /// L2 norm: √(∫ψ² dt).
+///
+/// Different lengths and NaN values give NaN; [`try_l2_norm_l2`] returns an error instead.
 pub fn l2_norm_l2(psi: &[f64], time: &[f64]) -> f64 {
-    inner_product_l2(psi, psi, time).max(0.0).sqrt()
+    sqrt_or_zero(inner_product_l2(psi, psi, time))
+}
+
+/// Fallible counterpart of [`l2_norm_l2`].
+///
+/// # Errors
+///
+/// As [`try_inner_product_l2`].
+pub fn try_l2_norm_l2(psi: &[f64], time: &[f64]) -> Result<f64, FdarError> {
+    check_vectors([(psi, "psi"), (psi, "psi")], time)?;
+    Ok(l2_norm_l2(psi, time))
 }
 
 /// Inverse exponential (log) map on the Hilbert sphere.
 /// Returns tangent vector at `mu` pointing toward `psi`.
+///
+/// Different lengths and NaN values make every value NaN; [`try_inv_exp_map_sphere`] returns an
+/// error instead.
 pub fn inv_exp_map_sphere(mu: &[f64], psi: &[f64], time: &[f64]) -> Vec<f64> {
     let ip = inner_product_l2(mu, psi, time).clamp(-1.0, 1.0);
     let theta = ip.acos();
-    if theta < 1e-10 {
+    if theta.is_nan() {
+        vec![f64::NAN; mu.len()]
+    } else if theta < 1e-10 {
         vec![0.0; mu.len()]
     } else {
         let coeff = theta / theta.sin();
@@ -117,11 +337,30 @@ pub fn inv_exp_map_sphere(mu: &[f64], psi: &[f64], time: &[f64]) -> Vec<f64> {
     }
 }
 
+/// Fallible counterpart of [`inv_exp_map_sphere`].
+///
+/// # Errors
+///
+/// As [`try_inner_product_l2`].
+pub fn try_inv_exp_map_sphere(
+    mu: &[f64],
+    psi: &[f64],
+    time: &[f64],
+) -> Result<Vec<f64>, FdarError> {
+    check_vectors([(mu, "mu"), (psi, "psi")], time)?;
+    Ok(inv_exp_map_sphere(mu, psi, time))
+}
+
 /// Exponential map on the Hilbert sphere.
 /// Moves from `psi` along tangent vector `v`.
+///
+/// Different lengths and a NaN in `v` make every value NaN, a NaN in `psi` its own point;
+/// [`try_exp_map_sphere`] returns an error instead.
 pub fn exp_map_sphere(psi: &[f64], v: &[f64], time: &[f64]) -> Vec<f64> {
     let v_norm = l2_norm_l2(v, time);
-    if v_norm < 1e-10 {
+    if v_norm.is_nan() || v.len() != psi.len() {
+        vec![f64::NAN; psi.len()]
+    } else if v_norm < 1e-10 {
         psi.to_vec()
     } else {
         let cos_n = v_norm.cos();
@@ -133,9 +372,53 @@ pub fn exp_map_sphere(psi: &[f64], v: &[f64], time: &[f64]) -> Vec<f64> {
     }
 }
 
+/// Fallible counterpart of [`exp_map_sphere`].
+///
+/// # Errors
+///
+/// As [`try_inner_product_l2`].
+pub fn try_exp_map_sphere(psi: &[f64], v: &[f64], time: &[f64]) -> Result<Vec<f64>, FdarError> {
+    check_vectors([(psi, "psi"), (v, "v")], time)?;
+    Ok(exp_map_sphere(psi, v, time))
+}
+
 /// Invert a warping function: find γ⁻¹ such that γ⁻¹(γ(t)) = t.
 /// `gam` and `time` are both on \[0,1\].
+///
+/// Input that [`try_invert_gamma`] rejects gives NaN (length of `time`).
 pub fn invert_gamma(gam: &[f64], time: &[f64]) -> Vec<f64> {
+    try_invert_gamma(gam, time).unwrap_or_else(|_| vec![f64::NAN; time.len()])
+}
+
+/// Fallible counterpart of [`invert_gamma`].
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `gam` has fewer than 2 values or `time` another length.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `time` is not strictly
+///   increasing, or `gam` decreases or is constant.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::warping::{invert_gamma, try_invert_gamma};
+///
+/// let time = [0.0, 0.5, 1.0];
+/// let inv = try_invert_gamma(&[0.0, 0.25, 1.0], &time).unwrap();
+/// assert!((inv[1] - 2.0 / 3.0).abs() < 1e-12);
+///
+/// // A decreasing function has no inverse warp.
+/// assert!(try_invert_gamma(&[1.0, 0.5, 0.0], &time).is_err());
+/// assert!(invert_gamma(&[1.0, 0.5, 0.0], &time).iter().all(|g| g.is_nan()));
+/// ```
+pub fn try_invert_gamma(gam: &[f64], time: &[f64]) -> Result<Vec<f64>, FdarError> {
+    check_warp(gam, "gam")?;
+    validate_points(time, gam.len(), "time")?;
+    Ok(invert_gamma_unchecked(gam, time))
+}
+
+/// [`invert_gamma`] for a warp of the length of `time`, computed by this crate.
+pub(crate) fn invert_gamma_unchecked(gam: &[f64], time: &[f64]) -> Vec<f64> {
     let n = time.len();
     let mut gam_inv: Vec<f64> = time.iter().map(|&t| linear_interp(gam, time, t)).collect();
     gam_inv[0] = time[0];
@@ -152,8 +435,44 @@ pub fn invert_gamma(gam: &[f64], time: &[f64]) -> Vec<f64> {
 /// * `argvals` — Evaluation points (length m)
 ///
 /// # Returns
-/// Geodesic distance (≥ 0). Returns 0 for the identity warp.
+/// Geodesic distance (≥ 0). Returns 0 for the identity warp. NaN for input that
+/// [`try_phase_distance`] rejects.
 pub fn phase_distance(gamma: &[f64], argvals: &[f64]) -> f64 {
+    try_phase_distance(gamma, argvals).unwrap_or(f64::NAN)
+}
+
+/// Fallible counterpart of [`phase_distance`].
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `gamma` has fewer than 2 values or `argvals` another
+///   length.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not strictly
+///   increasing, or `gamma` decreases or is constant.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::warping::{phase_distance, try_phase_distance};
+///
+/// let t: Vec<f64> = (0..21).map(|i| i as f64 / 20.0).collect();
+/// let gamma: Vec<f64> = t.iter().map(|&s| s * s).collect();
+/// let d = try_phase_distance(&gamma, &t).unwrap();
+/// assert_eq!(d, phase_distance(&gamma, &t));
+///
+/// // A warp of another length is an error, not a distance.
+/// assert!(try_phase_distance(&gamma[..20], &t).is_err());
+/// assert!(phase_distance(&gamma[..20], &t).is_nan());
+/// ```
+pub fn try_phase_distance(gamma: &[f64], argvals: &[f64]) -> Result<f64, FdarError> {
+    check_warp(gamma, "gamma")?;
+    validate_points(argvals, gamma.len(), "argvals")?;
+    Ok(phase_distance_unchecked(gamma, argvals))
+}
+
+/// [`phase_distance`] for a finite warp of the length of `argvals`. Decreasing parts count as
+/// slope 0.
+pub(crate) fn phase_distance_unchecked(gamma: &[f64], argvals: &[f64]) -> f64 {
     let m = gamma.len();
     if m < 2 {
         return 0.0;
