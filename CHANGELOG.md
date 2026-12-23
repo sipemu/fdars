@@ -13,8 +13,50 @@ Changed below).
 
 ## [Unreleased]
 
+### Added
+
+- **`*_with_argvals` versions of the FPC-based models** (GH #116). `fregre_lm` and the functions
+  below take no evaluation grid and assume a uniform grid on `[0, 1]`. On `[0, 10]` that made
+  `beta_t` 10 times too large; on a non-uniform grid the principal components were wrong as well,
+  and with them the fit whenever components were left out. The new functions take `argvals` after
+  the response and use it in the FPCA, the choice of `ncomp`, cross-validation, standard errors and
+  prediction. `argvals` must match the data and be finite and strictly increasing.
+  - Scalar-on-function: `fregre_lm`, `fregre_cv`, `model_selection_ncomp`, `fregre_l1`,
+    `fregre_huber`, `functional_logistic`, `functional_glm`, `bootstrap_ci_fregre_lm`,
+    `bootstrap_ci_functional_logistic`.
+  - Explainability and conformal prediction: `explanation_stability`,
+    `explanation_stability_logistic`, `generic_stability`, `conformal_fregre_lm`,
+    `conformal_logistic`, `conformal_classif`.
+  - Mixed models and function-on-scalar: `fmm`, `fmm_test_fixed`, `dense_flmm`, `multi_famm`,
+    `fosr_fpc`.
+  - Classification: `fclassif_lda`, `fclassif_qda`, `fclassif_knn` and their `_fit` versions.
+  - Tolerance bands: `fpca_tolerance_band`, `exponential_family_tolerance_band`.
+
+  The functions without `argvals` give the same results as before, bit for bit, and now document
+  the grid they assume.
+- `FregreLmResult`, `FunctionalLogisticResult` and `ClassifFit` have a field `argvals`, the grid
+  of the fit; `FpcPredictor` has a method `argvals()` that returns `None` by default (GH #116).
+
 ### Fixed
 
+- **`fclassif_cv` and `fclassif_cv_with_config` use the `argvals` they are given** (GH #116). The
+  FPCA of every fold ran on a uniform `[0, 1]` grid instead. Error rates change on non-uniform
+  grids, and for k-NN with scalar covariates also on uniform grids of another length. `argvals` is
+  now validated.
+- **`elastic_tolerance_band` and the amplitude band of `elastic_tolerance_band_with_config` use
+  `argvals` in the FPCA of the aligned curves** (GH #116). Bands change on non-uniform grids; on
+  uniform grids they agree up to rounding.
+- **`profile_phase1` uses `argvals` in the FPCA of the coefficient functions** (GH #116); it used
+  the column index. T² and the control chart change on non-uniform grids only.
+- **`fdata_to_pc` works on grids whose spacing changes by a factor of 2 or more between
+  neighbours**, such as `t_j = (j / (m - 1))^2` (GH #116). Simpson's rule has weights there that are
+  negative, which gave an error, or zero, which gave eigenfunctions that were 0 at those points. It
+  now uses trapezoidal weights on such grids; other grids are not affected.
+- `conformal_prediction_residuals`, `regression_depth` and `regression_depth_logistic` refit on the
+  grid of the fit, and `domain_selection`, `domain_selection_logistic` and
+  `generic_domain_selection` weight grid points by their spacing on non-uniform grids (GH #116).
+  Results for fits without `argvals` do not change. The three refitting functions now return an
+  error if the data do not have as many columns as the fit.
 - **NaN or infinite values no longer hang the SVD-based functions** (GH #115). nalgebra's
   SVD has no iteration limit, so one NaN in the data made `fdata_to_pc`, and through it
   `fregre_lm`, FPC classification, SPM and others, run forever or panic. Every SVD and

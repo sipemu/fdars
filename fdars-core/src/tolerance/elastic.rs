@@ -1,4 +1,4 @@
-use super::fpca::{fpca_tolerance_band, fpca_tolerance_band_with_model};
+use super::fpca::{fpca_tolerance_band_with_argvals, fpca_tolerance_band_with_model};
 use super::helpers::valid_band_params;
 use super::warp_envelope::{draw_model_warps, warp_envelope};
 use super::{
@@ -142,7 +142,15 @@ pub fn elastic_tolerance_band(
     let karcher = crate::alignment::karcher_mean(data, argvals, max_iter, 1e-4, 0.0);
 
     // Step 2: FPCA tolerance band on aligned data
-    fpca_tolerance_band(&karcher.aligned_data, ncomp, nb, coverage, band_type, seed)
+    fpca_tolerance_band_with_argvals(
+        &karcher.aligned_data,
+        argvals,
+        ncomp,
+        nb,
+        coverage,
+        band_type,
+        seed,
+    )
 }
 
 // ─── Phase Tolerance Band ──────────────────────────────────────────────────
@@ -177,7 +185,7 @@ pub(super) fn phase_band_from_karcher(
 
     // Step 4: FPCA tolerance band in tangent space (+ its Gaussian score model)
     let (tangent_band, model) =
-        fpca_tolerance_band_with_model(&shooting, ncomp, nb, coverage, band_type, seed)?;
+        fpca_tolerance_band_with_model(&shooting, &time, ncomp, nb, coverage, band_type, seed)?;
 
     // Step 5: Draw tangent vectors from the model, map each to a warp, and
     // take the pointwise / simultaneous envelope of the warps in γ-space.
@@ -201,7 +209,7 @@ pub(super) fn phase_band_from_karcher(
 /// γᵢ of a Karcher-mean alignment are mapped to the Hilbert sphere
 /// (ψ = √γ'), projected onto the tangent space at the sphere's Karcher mean
 /// (shooting vectors), and modelled there by FPCA with Gaussian scores
-/// (the same model as [`fpca_tolerance_band`], returned as `tangent_band`).
+/// (the same model as [`fpca_tolerance_band`](super::fpca_tolerance_band), returned as `tangent_band`).
 ///
 /// The warp bounds are formed **in γ-space**: warps are drawn from the
 /// tangent model in `nb` parametric-bootstrap replicates (each replicate
@@ -360,8 +368,9 @@ pub fn elastic_tolerance_band_with_config(
     let karcher = crate::alignment::karcher_mean(data, argvals, config.max_iter, config.tol, 0.0);
 
     // Amplitude band on aligned data
-    let amplitude = fpca_tolerance_band(
+    let amplitude = fpca_tolerance_band_with_argvals(
         &karcher.aligned_data,
+        argvals,
         config.ncomp_amplitude,
         config.nb,
         config.coverage,

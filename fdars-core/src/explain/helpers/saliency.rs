@@ -1,5 +1,6 @@
 //! Saliency map and domain selection helpers.
 
+use crate::grid::relative_cell_widths;
 use crate::matrix::FdMatrix;
 
 /// Compute saliency map: saliency[(i,j)] = sum_k weight_k * (scores[(i,k)] - mean_k) * rotation[(j,k)].
@@ -54,8 +55,12 @@ pub(crate) fn reconstruct_delta_function(
 }
 
 /// Compute domain selection from beta_t.
+///
+/// Window sums weight each grid point by its cell width relative to the mean spacing
+/// (1 on a uniform grid; `argvals = None` means uniform).
 pub(crate) fn compute_domain_selection(
     beta_t: &[f64],
+    argvals: Option<&[f64]>,
     window_width: usize,
     threshold: f64,
 ) -> Option<super::super::sensitivity::DomainSelectionResult> {
@@ -67,7 +72,18 @@ pub(crate) fn compute_domain_selection(
     }
 
     let pointwise_importance: Vec<f64> = beta_t.iter().map(|&b| b * b).collect();
-    let total_imp: f64 = pointwise_importance.iter().sum();
+    let cell_importance: Vec<f64> = match argvals
+        .filter(|t| t.len() == m)
+        .and_then(relative_cell_widths)
+    {
+        Some(widths) => pointwise_importance
+            .iter()
+            .zip(&widths)
+            .map(|(imp, w)| imp * w)
+            .collect(),
+        None => pointwise_importance.clone(),
+    };
+    let total_imp: f64 = cell_importance.iter().sum();
     if total_imp == 0.0 {
         return Some(DomainSelectionResult {
             pointwise_importance,
@@ -78,14 +94,14 @@ pub(crate) fn compute_domain_selection(
     }
 
     // Sliding window with running sum
-    let mut window_sum: f64 = pointwise_importance[..window_width].iter().sum();
+    let mut window_sum: f64 = cell_importance[..window_width].iter().sum();
     let mut raw_intervals: Vec<(usize, usize, f64)> = Vec::new();
     if window_sum / total_imp >= threshold {
         raw_intervals.push((0, window_width - 1, window_sum));
     }
     for start in 1..=(m - window_width) {
-        window_sum -= pointwise_importance[start - 1];
-        window_sum += pointwise_importance[start + window_width - 1];
+        window_sum -= cell_importance[start - 1];
+        window_sum += cell_importance[start + window_width - 1];
         if window_sum / total_imp >= threshold {
             raw_intervals.push((start, start + window_width - 1, window_sum));
         }

@@ -108,7 +108,7 @@ pub struct AmewmaMonitorResult {
 /// # Arguments
 /// * `chart` - Phase I SPM chart
 /// * `sequential_data` - Sequential functional data (n × m), rows in time order
-/// * `argvals` - Grid points (length m)
+/// * `argvals` - Grid points (length m); not used, the chart holds the grid
 /// * `config` - Adaptive EWMA configuration
 ///
 /// # Errors

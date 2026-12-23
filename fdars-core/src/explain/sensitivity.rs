@@ -357,7 +357,8 @@ pub struct ImportantInterval {
     pub start_idx: usize,
     /// End index (inclusive).
     pub end_idx: usize,
-    /// Summed importance of the interval.
+    /// Summed importance of the interval; on a non-uniform grid each point counts with its
+    /// cell width relative to the mean spacing.
     pub importance: f64,
 }
 
@@ -388,12 +389,12 @@ pub fn domain_selection(
     window_width: usize,
     threshold: f64,
 ) -> Result<DomainSelectionResult, FdarError> {
-    compute_domain_selection(&fit.beta_t, window_width, threshold).ok_or_else(|| {
-        FdarError::InvalidParameter {
+    compute_domain_selection(&fit.beta_t, Some(&fit.argvals), window_width, threshold).ok_or_else(
+        || FdarError::InvalidParameter {
             parameter: "domain_selection",
             message: "invalid beta_t, window_width, or threshold".into(),
-        }
-    })
+        },
+    )
 }
 
 /// Domain selection for a functional logistic regression model.
@@ -409,10 +410,10 @@ pub fn domain_selection_logistic(
     window_width: usize,
     threshold: f64,
 ) -> Result<DomainSelectionResult, FdarError> {
-    compute_domain_selection(&fit.beta_t, window_width, threshold).ok_or_else(|| {
-        FdarError::InvalidParameter {
+    compute_domain_selection(&fit.beta_t, Some(&fit.argvals), window_width, threshold).ok_or_else(
+        || FdarError::InvalidParameter {
             parameter: "domain_selection_logistic",
             message: "invalid beta_t, window_width, or threshold".into(),
-        }
-    })
+        },
+    )
 }

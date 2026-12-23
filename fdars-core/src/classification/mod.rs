@@ -9,8 +9,13 @@
 //!
 //! ## Parameter ordering convention
 //! All classifiers: `(data, y, [argvals,] [scalar_covariates,] method-params)`
+//!
+//! ## Evaluation grid
+//! The FPC-based classifiers without an `argvals` argument assume a uniform grid on `[0, 1]`;
+//! use their `*_with_argvals` counterparts for any other grid.
 
 use crate::error::FdarError;
+use crate::grid::validate_argvals;
 use crate::matrix::FdMatrix;
 use crate::regression::fdata_to_pc;
 
@@ -133,12 +138,12 @@ fn compute_accuracy(true_labels: &[usize], pred_labels: &[usize]) -> f64 {
 /// Extract FPC scores and append optional scalar covariates.
 pub(crate) fn build_feature_matrix(
     data: &FdMatrix,
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
 ) -> Result<(FdMatrix, Vec<f64>, FdMatrix, Vec<f64>), FdarError> {
-    let m = data.ncols();
-    let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1).max(1) as f64).collect();
-    let fpca = fdata_to_pc(data, ncomp, &argvals)?;
+    validate_argvals(argvals, data.ncols())?;
+    let fpca = fdata_to_pc(data, ncomp, argvals)?;
     let n = data.nrows();
     let d_pc = fpca.scores.ncols();
     let d_cov = scalar_covariates.map_or(0, super::matrix::FdMatrix::ncols);
@@ -167,10 +172,11 @@ pub use cv::fclassif_cv;
 pub use dd::fclassif_dd;
 pub(crate) use fit::classif_predict_probs;
 pub use fit::{
-    fclassif_cv_with_config, fclassif_knn_fit, fclassif_lda_fit, fclassif_qda_fit, ClassifCvConfig,
-    ClassifFit, ClassifMethod,
+    fclassif_cv_with_config, fclassif_knn_fit, fclassif_knn_fit_with_argvals, fclassif_lda_fit,
+    fclassif_lda_fit_with_argvals, fclassif_qda_fit, fclassif_qda_fit_with_argvals,
+    ClassifCvConfig, ClassifFit, ClassifMethod,
 };
 pub use kernel::{fclassif_kernel, kernel_classify_from_distances};
-pub use knn::{fclassif_knn, knn_classify_from_distances};
-pub use lda::fclassif_lda;
-pub use qda::fclassif_qda;
+pub use knn::{fclassif_knn, fclassif_knn_with_argvals, knn_classify_from_distances};
+pub use lda::{fclassif_lda, fclassif_lda_with_argvals};
+pub use qda::{fclassif_qda, fclassif_qda_with_argvals};

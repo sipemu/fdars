@@ -12,6 +12,7 @@
 //! - [`predict_fosr`]: Predict new curves from fitted model
 
 use crate::error::FdarError;
+use crate::grid::{relative_cell_widths, unit_grid, validate_argvals};
 use crate::iter_maybe_parallel;
 use crate::linalg::{cholesky_factor, cholesky_forward_back, compute_xtx};
 use crate::matrix::FdMatrix;
@@ -937,7 +938,7 @@ fn compute_intercept_fpc(
     intercept
 }
 
-/// Extract L²-normalized beta_scores from regression coefficients.
+/// Extract beta_scores from regression coefficients (L² coefficients / sqrt(m - 1)).
 fn extract_beta_scores(gamma_all: &[Vec<f64>], p: usize, k: usize, m: usize) -> Vec<Vec<f64>> {
     let h = if m > 1 { 1.0 / (m - 1) as f64 } else { 1.0 };
     let score_scale = h.sqrt();
@@ -956,6 +957,10 @@ fn extract_beta_scores(gamma_all: &[Vec<f64>], p: usize, k: usize, m: usize) -> 
 /// scalar predictors via OLS, then reconstructs β(t) from the loadings.
 /// This matches R's `fdata2pc` + `lm(scores ~ x)` approach.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`. On another domain
+/// `beta_scores` are off by the square root of its length, and on a non-uniform grid the components,
+/// and so `beta` and `fitted`, differ; use [`fosr_fpc_with_argvals`] there.
+///
 /// # Arguments
 /// * `data` - Functional response matrix (n × m)
 /// * `predictors` - Scalar predictor matrix (n × p)
@@ -972,6 +977,30 @@ fn extract_beta_scores(gamma_all: &[Vec<f64>], p: usize, k: usize, m: usize) -> 
 pub fn fosr_fpc(
     data: &FdMatrix,
     predictors: &FdMatrix,
+    ncomp: usize,
+) -> Result<FosrFpcResult, FdarError> {
+    fosr_fpc_with_argvals(data, predictors, &unit_grid(data.ncols()), ncomp)
+}
+
+/// [`fosr_fpc`] for curves observed on the grid `argvals`.
+///
+/// On a non-uniform grid `r_squared` weights the pointwise R² by the width of the grid cells.
+/// `beta_scores` keep the scale of [`fosr_fpc`]: the coefficients of the L² scores divided by
+/// `sqrt(m - 1)`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fosr_fpc`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fosr_fpc`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fosr_fpc_with_argvals(
+    data: &FdMatrix,
+    predictors: &FdMatrix,
+    argvals: &[f64],
     ncomp: usize,
 ) -> Result<FosrFpcResult, FdarError> {
     let (n, m) = data.shape();
@@ -1004,8 +1033,9 @@ pub fn fosr_fpc(
         });
     }
 
-    let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1).max(1) as f64).collect();
-    let fpca = fdata_to_pc(data, ncomp, &argvals)?;
+    validate_argvals(argvals, m)?;
+
+    let fpca = fdata_to_pc(data, ncomp, argvals)?;
     let k = fpca.scores.ncols();
     let p_total = p + 1;
     let design = build_fosr_design(predictors, n);
@@ -1016,7 +1046,12 @@ pub fn fosr_fpc(
 
     let (fitted, residuals) = compute_fosr_fpc_fitted(data, &intercept, &beta, predictors);
     let r_squared_t = pointwise_r_squared(data, &fitted);
-    let r_squared = r_squared_t.iter().sum::<f64>() / m as f64;
+    let r_squared = match relative_cell_widths(argvals) {
+        Some(w) => {
+            r_squared_t.iter().zip(&w).map(|(r, w)| r * w).sum::<f64>() / w.iter().sum::<f64>()
+        }
+        None => r_squared_t.iter().sum::<f64>() / m as f64,
+    };
     let beta_scores = extract_beta_scores(&gamma_all, p, k, m);
 
     Ok(FosrFpcResult {

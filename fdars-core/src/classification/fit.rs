@@ -2,6 +2,7 @@
 
 use crate::error::FdarError;
 use crate::explain_generic::{FpcPredictor, TaskType};
+use crate::grid::unit_grid;
 use crate::matrix::FdMatrix;
 
 use super::knn::knn_predict_loo;
@@ -63,9 +64,15 @@ pub struct ClassifFit {
     pub method: ClassifMethod,
     /// Integration weights from FPCA (length m).
     pub fpca_int_weights: Vec<f64>,
+    /// Evaluation grid of the fit (length m; empty if deserialized from a version without it).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub argvals: Vec<f64>,
 }
 
 /// FPC + LDA classification, retaining FPCA and LDA parameters for explainability.
+///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`fclassif_lda_fit_with_argvals`] for any other grid. A non-uniform grid changes the components.
 ///
 /// # Errors
 ///
@@ -78,6 +85,27 @@ pub struct ClassifFit {
 pub fn fclassif_lda_fit(
     data: &FdMatrix,
     y: &[usize],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+) -> Result<ClassifFit, FdarError> {
+    fclassif_lda_fit_with_argvals(data, y, &unit_grid(data.ncols()), scalar_covariates, ncomp)
+}
+
+/// [`fclassif_lda_fit`] for curves observed on the grid `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fclassif_lda_fit`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fclassif_lda_fit`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fclassif_lda_fit_with_argvals(
+    data: &FdMatrix,
+    y: &[usize],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
 ) -> Result<ClassifFit, FdarError> {
@@ -106,7 +134,7 @@ pub fn fclassif_lda_fit(
 
     // _fit variants use FPCA-only features (no scalar_covariates) so that stored
     // dimensions are consistent with FpcPredictor::project() / predict_from_scores().
-    let (features, mean, rotation, int_weights) = build_feature_matrix(data, None, ncomp)?;
+    let (features, mean, rotation, int_weights) = build_feature_matrix(data, argvals, None, ncomp)?;
     let _ = scalar_covariates; // acknowledged but not used — see docstring
     let d = features.ncols();
     let (class_means, cov, priors) = lda_params(&features, &labels, g);
@@ -136,10 +164,14 @@ pub fn fclassif_lda_fit(
             n_classes: g,
         },
         fpca_int_weights: int_weights,
+        argvals: argvals.to_vec(),
     })
 }
 
 /// FPC + QDA classification, retaining FPCA and QDA parameters for explainability.
+///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`fclassif_qda_fit_with_argvals`] for any other grid. A non-uniform grid changes the components.
 ///
 /// # Errors
 ///
@@ -152,6 +184,27 @@ pub fn fclassif_lda_fit(
 pub fn fclassif_qda_fit(
     data: &FdMatrix,
     y: &[usize],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+) -> Result<ClassifFit, FdarError> {
+    fclassif_qda_fit_with_argvals(data, y, &unit_grid(data.ncols()), scalar_covariates, ncomp)
+}
+
+/// [`fclassif_qda_fit`] for curves observed on the grid `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fclassif_qda_fit`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fclassif_qda_fit`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fclassif_qda_fit_with_argvals(
+    data: &FdMatrix,
+    y: &[usize],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
 ) -> Result<ClassifFit, FdarError> {
@@ -179,7 +232,7 @@ pub fn fclassif_qda_fit(
     }
 
     // _fit variants use FPCA-only features — see fclassif_lda_fit comment.
-    let (features, mean, rotation, int_weights) = build_feature_matrix(data, None, ncomp)?;
+    let (features, mean, rotation, int_weights) = build_feature_matrix(data, argvals, None, ncomp)?;
     let _ = scalar_covariates;
     let (class_means, class_chols, class_log_dets, priors) =
         build_qda_params(&features, &labels, g)?;
@@ -217,10 +270,14 @@ pub fn fclassif_qda_fit(
             n_classes: g,
         },
         fpca_int_weights: int_weights,
+        argvals: argvals.to_vec(),
     })
 }
 
 /// FPC + k-NN classification, retaining FPCA and training data for explainability.
+///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`fclassif_knn_fit_with_argvals`] for any other grid. A non-uniform grid changes the components.
 ///
 /// # Errors
 ///
@@ -233,6 +290,35 @@ pub fn fclassif_qda_fit(
 pub fn fclassif_knn_fit(
     data: &FdMatrix,
     y: &[usize],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+    k_nn: usize,
+) -> Result<ClassifFit, FdarError> {
+    fclassif_knn_fit_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        scalar_covariates,
+        ncomp,
+        k_nn,
+    )
+}
+
+/// [`fclassif_knn_fit`] for curves observed on the grid `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fclassif_knn_fit`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fclassif_knn_fit`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fclassif_knn_fit_with_argvals(
+    data: &FdMatrix,
+    y: &[usize],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
     k_nn: usize,
@@ -267,7 +353,7 @@ pub fn fclassif_knn_fit(
     }
 
     // _fit variants use FPCA-only features — see fclassif_lda_fit comment.
-    let (features, mean, rotation, int_weights) = build_feature_matrix(data, None, ncomp)?;
+    let (features, mean, rotation, int_weights) = build_feature_matrix(data, argvals, None, ncomp)?;
     let _ = scalar_covariates;
     let d = features.ncols();
 
@@ -295,6 +381,7 @@ pub fn fclassif_knn_fit(
             n_classes: g,
         },
         fpca_int_weights: int_weights,
+        argvals: argvals.to_vec(),
     })
 }
 
@@ -321,6 +408,10 @@ impl FpcPredictor for ClassifFit {
 
     fn fpca_weights(&self) -> &[f64] {
         &self.fpca_int_weights
+    }
+
+    fn argvals(&self) -> Option<&[f64]> {
+        (!self.argvals.is_empty()).then_some(self.argvals.as_slice())
     }
 
     fn task_type(&self) -> TaskType {
@@ -584,6 +675,8 @@ impl Default for ClassifCvConfig {
 ///
 /// Returns [`FdarError::InvalidParameter`] if `config.nfold < 2` or `config.nfold > n`.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
+/// Returns an error if `argvals` does not match the columns of `data` or is not finite and
+/// strictly increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fclassif_cv_with_config(
     data: &FdMatrix,

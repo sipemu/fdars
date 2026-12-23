@@ -64,8 +64,10 @@ pub use exceedance::{
     band_exceedance_regions, BandExceedanceResult, CurveExceedance, ExceedanceConfig,
     ExceedanceRegion, ExceedanceSide,
 };
-pub use exponential::exponential_family_tolerance_band;
-pub use fpca::fpca_tolerance_band;
+pub use exponential::{
+    exponential_family_tolerance_band, exponential_family_tolerance_band_with_argvals,
+};
+pub use fpca::{fpca_tolerance_band, fpca_tolerance_band_with_argvals};
 pub use mvtol::{mvnorm_tolerance_factor, MvTolMethod};
 pub use types::{
     BandType, ElasticToleranceBandResult, ElasticToleranceConfig, EquivalenceBootstrap,

@@ -3,6 +3,7 @@ use super::{
     compute_ols_std_errors, recover_beta_t, sigmoid, FunctionalLogisticResult,
 };
 use crate::error::FdarError;
+use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 
@@ -90,10 +91,11 @@ fn build_logistic_result(
     y: &[f64],
     fpca: FpcaResult,
     ncomp: usize,
-    m: usize,
+    argvals: &[f64],
     iterations: usize,
 ) -> FunctionalLogisticResult {
     let (n, p) = design.shape();
+    let m = argvals.len();
     let eta = compute_fitted(design, &beta);
     let probabilities: Vec<f64> = eta.iter().map(|&e| sigmoid(e)).collect();
     let predicted_classes: Vec<usize> = probabilities
@@ -153,6 +155,7 @@ fn build_logistic_result(
         fpca,
         aic,
         bic,
+        argvals: argvals.to_vec(),
     }
 }
 
@@ -160,6 +163,10 @@ fn build_logistic_result(
 ///
 /// Fits: `log(P(Y=1)/P(Y=0)) = α + ∫β(t)X(t)dt + γᵀz`
 /// using IRLS (iteratively reweighted least squares) on FPC scores.
+///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`. On another domain
+/// `beta_t` and `beta_se` are off by the length of the domain, and on a non-uniform grid the
+/// components differ too; use [`functional_logistic_with_argvals`] there.
 ///
 /// # Arguments
 /// * `data` - Functional predictor matrix (n × m)
@@ -202,6 +209,40 @@ pub fn functional_logistic(
     max_iter: usize,
     tol: f64,
 ) -> Result<FunctionalLogisticResult, FdarError> {
+    functional_logistic_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        scalar_covariates,
+        ncomp,
+        max_iter,
+        tol,
+    )
+}
+
+/// [`functional_logistic`] for curves observed on the grid `argvals`.
+///
+/// The FPCA and `beta_t` use the inner product `∫ f(t) g(t) dt` over `argvals`, so the linear
+/// predictor is `α + ∫ β(t) X(t) dt + γᵀz` in the units of the grid.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`functional_logistic`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`functional_logistic`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn functional_logistic_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+    max_iter: usize,
+    tol: f64,
+) -> Result<FunctionalLogisticResult, FdarError> {
     let (n, m) = data.shape();
     if n < 3 {
         return Err(FdarError::InvalidDimension {
@@ -231,9 +272,10 @@ pub fn functional_logistic(
         });
     }
 
+    validate_argvals(argvals, m)?;
+
     let ncomp = ncomp.min(n - 1).min(m);
-    let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1).max(1) as f64).collect();
-    let fpca = fdata_to_pc(data, ncomp, &argvals)?;
+    let fpca = fdata_to_pc(data, ncomp, argvals)?;
     let design = build_design_matrix(&fpca.scores, ncomp, scalar_covariates, n);
 
     let max_iter = if max_iter == 0 { 25 } else { max_iter };
@@ -241,7 +283,7 @@ pub fn functional_logistic(
 
     let (beta, iterations) = irls_loop(&design, y, max_iter, tol);
     Ok(build_logistic_result(
-        &design, beta, y, fpca, ncomp, m, iterations,
+        &design, beta, y, fpca, ncomp, argvals, iterations,
     ))
 }
 

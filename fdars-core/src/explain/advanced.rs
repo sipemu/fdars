@@ -6,9 +6,11 @@ use super::helpers::{
     predict_from_scores, project_scores, subsample_rows, validate_conformal_inputs,
 };
 use crate::error::FdarError;
+use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
 use crate::scalar_on_function::{
-    fregre_lm, functional_logistic, sigmoid, FregreLmResult, FunctionalLogisticResult,
+    fregre_lm_with_argvals, functional_logistic_with_argvals, sigmoid, FregreLmResult,
+    FunctionalLogisticResult,
 };
 use rand::prelude::*;
 
@@ -236,7 +238,7 @@ pub struct ConformalPredictionResult {
 /// refits the model, and constructs distribution-free prediction intervals.
 ///
 /// # Arguments
-/// * `fit` — Original [`FregreLmResult`] (used for ncomp)
+/// * `fit` — Original [`FregreLmResult`] (used for `ncomp` and the evaluation grid)
 /// * `train_data` — Training functional data (n × m)
 /// * `train_y` — Training response (length n)
 /// * `test_data` — Test functional data (n_test × m)
@@ -296,7 +298,13 @@ pub fn conformal_prediction_residuals(
     let proper_sc = scalar_covariates_train.map(|sc| subsample_rows(sc, proper_idx));
 
     // Refit on proper-train
-    let refit = fregre_lm(&proper_data, &proper_y, proper_sc.as_ref(), ncomp)?;
+    let refit = fregre_lm_with_argvals(
+        &proper_data,
+        &proper_y,
+        &fit.argvals,
+        proper_sc.as_ref(),
+        ncomp,
+    )?;
 
     // Predict on calibration set
     let cal_data = subsample_rows(train_data, cal_idx);
@@ -444,6 +452,7 @@ pub fn regression_depth(
         });
     }
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
+    validate_argvals(&fit.argvals, m)?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -469,7 +478,9 @@ pub fn regression_depth(
         let boot_data = subsample_rows(data, &idx);
         let boot_y: Vec<f64> = idx.iter().map(|&i| y[i]).collect();
         let boot_sc = scalar_covariates.map(|sc| subsample_rows(sc, &idx));
-        if let Ok(refit) = fregre_lm(&boot_data, &boot_y, boot_sc.as_ref(), ncomp) {
+        if let Ok(refit) =
+            fregre_lm_with_argvals(&boot_data, &boot_y, &fit.argvals, boot_sc.as_ref(), ncomp)
+        {
             boot_coefs.push((0..ncomp).map(|k| refit.coefficients[1 + k]).collect());
         }
     }
@@ -533,6 +544,7 @@ pub fn regression_depth_logistic(
         });
     }
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
+    validate_argvals(&fit.argvals, m)?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -552,8 +564,16 @@ pub fn regression_depth_logistic(
 
     let orig_coefs: Vec<f64> = (0..ncomp).map(|k| fit.coefficients[1 + k]).collect();
     let mut rng = StdRng::seed_from_u64(seed);
-    let boot_coefs =
-        bootstrap_logistic_coefs(data, y, scalar_covariates, n, ncomp, n_boot, &mut rng);
+    let boot_coefs = bootstrap_logistic_coefs(
+        data,
+        y,
+        &fit.argvals,
+        scalar_covariates,
+        n,
+        ncomp,
+        n_boot,
+        &mut rng,
+    );
 
     let beta_depth = beta_depth_from_bootstrap(&boot_coefs, &orig_coefs, ncomp, depth_type);
 
@@ -593,6 +613,9 @@ pub struct StabilityAnalysisResult {
 /// Refits the model on `n_boot` bootstrap samples and reports variability
 /// of β(t), FPC coefficients, R², and importance rankings.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`explanation_stability_with_argvals`] for any other grid.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 rows,
@@ -604,6 +627,39 @@ pub struct StabilityAnalysisResult {
 pub fn explanation_stability(
     data: &FdMatrix,
     y: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+    n_boot: usize,
+    seed: u64,
+) -> Result<StabilityAnalysisResult, FdarError> {
+    explanation_stability_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        scalar_covariates,
+        ncomp,
+        n_boot,
+        seed,
+    )
+}
+
+/// [`explanation_stability`] for curves observed on the grid `argvals`.
+///
+/// Every bootstrap refit uses [`fregre_lm_with_argvals`].
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`explanation_stability`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`explanation_stability`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn explanation_stability_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
     n_boot: usize,
@@ -645,6 +701,7 @@ pub fn explanation_stability(
     }
 
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
+    validate_argvals(argvals, m)?;
 
     let mut rng = StdRng::seed_from_u64(seed);
     let mut all_beta_t: Vec<Vec<f64>> = Vec::new();
@@ -657,7 +714,9 @@ pub fn explanation_stability(
         let boot_data = subsample_rows(data, &idx);
         let boot_y: Vec<f64> = idx.iter().map(|&i| y[i]).collect();
         let boot_sc = scalar_covariates.map(|sc| subsample_rows(sc, &idx));
-        if let Ok(refit) = fregre_lm(&boot_data, &boot_y, boot_sc.as_ref(), ncomp) {
+        if let Ok(refit) =
+            fregre_lm_with_argvals(&boot_data, &boot_y, argvals, boot_sc.as_ref(), ncomp)
+        {
             all_beta_t.push(refit.beta_t.clone());
             let coefs: Vec<f64> = (0..ncomp).map(|k| refit.coefficients[1 + k]).collect();
             all_abs_coefs.push(coefs.iter().map(|c| c.abs()).collect());
@@ -682,6 +741,9 @@ pub fn explanation_stability(
 
 /// Bootstrap stability analysis of a functional logistic regression.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`explanation_stability_logistic_with_argvals`] for any other grid.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 rows,
@@ -693,6 +755,39 @@ pub fn explanation_stability(
 pub fn explanation_stability_logistic(
     data: &FdMatrix,
     y: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+    n_boot: usize,
+    seed: u64,
+) -> Result<StabilityAnalysisResult, FdarError> {
+    explanation_stability_logistic_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        scalar_covariates,
+        ncomp,
+        n_boot,
+        seed,
+    )
+}
+
+/// [`explanation_stability_logistic`] for curves observed on the grid `argvals`.
+///
+/// Every bootstrap refit uses [`functional_logistic_with_argvals`].
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`explanation_stability_logistic`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`explanation_stability_logistic`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn explanation_stability_logistic_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
     n_boot: usize,
@@ -734,10 +829,19 @@ pub fn explanation_stability_logistic(
     }
 
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
+    validate_argvals(argvals, m)?;
 
     let mut rng = StdRng::seed_from_u64(seed);
-    let (all_beta_t, all_coefs, all_abs_coefs, all_metrics) =
-        bootstrap_logistic_stability(data, y, scalar_covariates, n, ncomp, n_boot, &mut rng);
+    let (all_beta_t, all_coefs, all_abs_coefs, all_metrics) = bootstrap_logistic_stability(
+        data,
+        y,
+        argvals,
+        scalar_covariates,
+        n,
+        ncomp,
+        n_boot,
+        &mut rng,
+    );
 
     build_stability_result(
         &all_beta_t,
@@ -1072,6 +1176,7 @@ fn compute_equal_width_ece(
 fn bootstrap_logistic_stability(
     data: &FdMatrix,
     y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     n: usize,
     ncomp: usize,
@@ -1092,9 +1197,15 @@ fn bootstrap_logistic_stability(
         if !has_both {
             continue;
         }
-        if let Ok(refit) =
-            functional_logistic(&boot_data, &boot_y, boot_sc.as_ref(), ncomp, 25, 1e-6)
-        {
+        if let Ok(refit) = functional_logistic_with_argvals(
+            &boot_data,
+            &boot_y,
+            argvals,
+            boot_sc.as_ref(),
+            ncomp,
+            25,
+            1e-6,
+        ) {
             all_beta_t.push(refit.beta_t.clone());
             let coefs: Vec<f64> = (0..ncomp).map(|k| refit.coefficients[1 + k]).collect();
             all_abs_coefs.push(coefs.iter().map(|c| c.abs()).collect());
@@ -1110,6 +1221,7 @@ fn bootstrap_logistic_stability(
 fn bootstrap_logistic_coefs(
     data: &FdMatrix,
     y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     n: usize,
     ncomp: usize,
@@ -1126,9 +1238,15 @@ fn bootstrap_logistic_coefs(
         if !has_both {
             continue;
         }
-        if let Ok(refit) =
-            functional_logistic(&boot_data, &boot_y, boot_sc.as_ref(), ncomp, 25, 1e-6)
-        {
+        if let Ok(refit) = functional_logistic_with_argvals(
+            &boot_data,
+            &boot_y,
+            argvals,
+            boot_sc.as_ref(),
+            ncomp,
+            25,
+            1e-6,
+        ) {
             boot_coefs.push((0..ncomp).map(|k| refit.coefficients[1 + k]).collect());
         }
     }

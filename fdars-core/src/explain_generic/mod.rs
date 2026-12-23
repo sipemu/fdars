@@ -38,7 +38,7 @@ pub use prototype::generic_prototype_criticism;
 pub use saliency::{generic_domain_selection, generic_saliency};
 pub use shap::generic_shap_values;
 pub use sobol::generic_sobol_indices;
-pub use stability::{generic_stability, generic_vif};
+pub use stability::{generic_stability, generic_stability_with_argvals, generic_vif};
 
 // ---------------------------------------------------------------------------
 // TaskType + FpcPredictor trait
@@ -75,6 +75,14 @@ pub trait FpcPredictor: Send + Sync {
 
     /// Integration weights from FPCA (length m).
     fn fpca_weights(&self) -> &[f64];
+
+    /// Evaluation grid of the fit (length m), or `None` if the model does not know it.
+    ///
+    /// Functions that sum over the domain, such as [`generic_domain_selection`], treat
+    /// `None` as a uniform grid.
+    fn argvals(&self) -> Option<&[f64]> {
+        None
+    }
 
     /// Predict from FPC scores + optional scalar covariates → single f64.
     ///
@@ -124,6 +132,10 @@ impl FpcPredictor for FregreLmResult {
         &self.fpca.weights
     }
 
+    fn argvals(&self) -> Option<&[f64]> {
+        Some(&self.argvals)
+    }
+
     fn predict_from_scores(&self, scores: &[f64], scalar_covariates: Option<&[f64]>) -> f64 {
         let ncomp = self.ncomp;
         let mut yhat = self.coefficients[0]; // intercept
@@ -166,6 +178,10 @@ impl FpcPredictor for FunctionalLogisticResult {
 
     fn fpca_weights(&self) -> &[f64] {
         &self.fpca.weights
+    }
+
+    fn argvals(&self) -> Option<&[f64]> {
+        Some(&self.argvals)
     }
 
     fn predict_from_scores(&self, scores: &[f64], scalar_covariates: Option<&[f64]>) -> f64 {

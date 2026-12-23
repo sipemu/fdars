@@ -2,6 +2,7 @@ use super::helpers::{build_band, normal_quantile, percentile_sorted, pointwise_m
 use super::BandType;
 use super::ToleranceBand;
 use crate::error::FdarError;
+use crate::grid::{unit_grid, validate_argvals};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 use crate::regression::fdata_to_pc;
@@ -133,6 +134,10 @@ fn fpca_simultaneous_boot(
 /// Decomposes the data using functional PCA, then uses a parametric bootstrap
 /// on PC scores to estimate the band width.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`. The band does not depend
+/// on the length of the domain, but on a non-uniform grid the retained components differ; use
+/// [`fpca_tolerance_band_with_argvals`] there.
+///
 /// # Arguments
 /// * `data` — Functional data matrix (n observations x m evaluation points)
 /// * `ncomp` — Number of principal components to retain
@@ -174,6 +179,37 @@ pub fn fpca_tolerance_band(
     band_type: BandType,
     seed: u64,
 ) -> Result<ToleranceBand, FdarError> {
+    fpca_tolerance_band_with_argvals(
+        data,
+        &unit_grid(data.ncols()),
+        ncomp,
+        nb,
+        coverage,
+        band_type,
+        seed,
+    )
+}
+
+/// [`fpca_tolerance_band`] for curves observed on the grid `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fpca_tolerance_band`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fpca_tolerance_band`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fpca_tolerance_band_with_argvals(
+    data: &FdMatrix,
+    argvals: &[f64],
+    ncomp: usize,
+    nb: usize,
+    coverage: f64,
+    band_type: BandType,
+    seed: u64,
+) -> Result<ToleranceBand, FdarError> {
     let (n, m) = data.shape();
     if n < 3 || m == 0 {
         return Err(FdarError::InvalidDimension {
@@ -201,7 +237,8 @@ pub fn fpca_tolerance_band(
         });
     }
 
-    fpca_tolerance_band_with_model(data, ncomp, nb, coverage, band_type, seed)
+    validate_argvals(argvals, m)?;
+    fpca_tolerance_band_with_model(data, argvals, ncomp, nb, coverage, band_type, seed)
         .map(|(band, _model)| band)
 }
 
@@ -217,10 +254,11 @@ pub(super) struct FpcaScoreModel {
 /// [`fpca_tolerance_band`] that also returns the fitted score model.
 ///
 /// The caller must have validated the inputs (`n >= 3`, `m >= 1`, `ncomp >= 1`,
-/// `nb >= 1`, `coverage` in (0, 1)). The band is bit-identical to
+/// `nb >= 1`, `coverage` in (0, 1), a valid grid). The band is bit-identical to
 /// [`fpca_tolerance_band`]'s.
 pub(super) fn fpca_tolerance_band_with_model(
     data: &FdMatrix,
+    argvals: &[f64],
     ncomp: usize,
     nb: usize,
     coverage: f64,
@@ -228,8 +266,7 @@ pub(super) fn fpca_tolerance_band_with_model(
     seed: u64,
 ) -> Result<(ToleranceBand, FpcaScoreModel), FdarError> {
     let (n, m) = data.shape();
-    let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1).max(1) as f64).collect();
-    let fpca = fdata_to_pc(data, ncomp, &argvals)?;
+    let fpca = fdata_to_pc(data, ncomp, argvals)?;
     let stats = compute_score_stats(&fpca.scores, n);
 
     let band = match band_type {

@@ -1,6 +1,7 @@
 //! Cross-validation for functional classification.
 
 use crate::error::FdarError;
+use crate::grid::validate_argvals;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 use crate::regression::fdata_to_pc;
@@ -16,7 +17,7 @@ use crate::linalg::cholesky_d;
 ///
 /// # Arguments
 /// * `data` — Functional data (n × m)
-/// * `argvals` — Evaluation points
+/// * `argvals` — Evaluation points (length m), used by the FPCA of every fold
 /// * `y` — Class labels
 /// * `scalar_covariates` — Optional scalar covariates
 /// * `method` — "lda", "qda", "knn", "kernel", "dd"
@@ -28,7 +29,9 @@ use crate::linalg::cholesky_d;
 ///
 /// Returns [`FdarError::InvalidParameter`] if `nfold < 2` or `nfold > n`.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
-/// Returns [`FdarError::InvalidParameter`] if `data` has NaN or infinite values.
+/// Returns [`FdarError::InvalidParameter`] if `data` has NaN or infinite values, or if `argvals`
+/// is not finite and strictly increasing.
+/// Returns [`FdarError::InvalidDimension`] if `argvals.len() != m`.
 ///
 /// # Examples
 ///
@@ -74,6 +77,7 @@ pub fn fclassif_cv(
 
     // A failed fold counts as error rate 1, so non-finite curves must be caught here.
     crate::linalg::check_finite_input(data.as_slice(), "data")?;
+    validate_argvals(argvals, data.ncols())?;
 
     // Assign folds
     let folds = assign_folds(n, nfold, seed);
@@ -150,7 +154,7 @@ pub(super) fn fold_split(folds: &[usize], fold: usize) -> (Vec<usize>, Vec<usize
 fn cv_fold_predict(
     train_data: &FdMatrix,
     test_data: &FdMatrix,
-    _argvals: &[f64],
+    argvals: &[f64],
     train_labels: &[usize],
     g: usize,
     train_cov: Option<&FdMatrix>,
@@ -158,9 +162,7 @@ fn cv_fold_predict(
     method: &str,
     ncomp: usize,
 ) -> Option<Vec<usize>> {
-    let m = train_data.ncols();
-    let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1).max(1) as f64).collect();
-    let fpca = fdata_to_pc(train_data, ncomp, &argvals).ok()?;
+    let fpca = fdata_to_pc(train_data, ncomp, argvals).ok()?;
     match method {
         "lda" => {
             let predictions =

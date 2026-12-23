@@ -1,6 +1,7 @@
 //! LDA: Linear Discriminant Analysis internals.
 
 use crate::error::FdarError;
+use crate::grid::unit_grid;
 use crate::linalg::{cholesky_d, mahalanobis_sq};
 use crate::matrix::FdMatrix;
 
@@ -84,6 +85,9 @@ pub(crate) fn lda_predict(
 
 /// FPC + LDA classification.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`fclassif_lda_with_argvals`] for any other grid. A non-uniform grid changes the components.
+///
 /// # Arguments
 /// * `data` — Functional data (n × m)
 /// * `y` — Class labels (length n)
@@ -120,6 +124,27 @@ pub fn fclassif_lda(
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
 ) -> Result<ClassifResult, FdarError> {
+    fclassif_lda_with_argvals(data, y, &unit_grid(data.ncols()), scalar_covariates, ncomp)
+}
+
+/// [`fclassif_lda`] for curves observed on the grid `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fclassif_lda`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fclassif_lda`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fclassif_lda_with_argvals(
+    data: &FdMatrix,
+    y: &[usize],
+    argvals: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+) -> Result<ClassifResult, FdarError> {
     let n = data.nrows();
     if n == 0 || y.len() != n {
         return Err(FdarError::InvalidDimension {
@@ -144,7 +169,7 @@ pub fn fclassif_lda(
     }
 
     let (features, _mean, _rotation, _weights) =
-        build_feature_matrix(data, scalar_covariates, ncomp)?;
+        build_feature_matrix(data, argvals, scalar_covariates, ncomp)?;
     let d = features.ncols();
     let (class_means, cov, priors) = lda_params(&features, &labels, g);
     let chol = cholesky_d(&cov, d)?;

@@ -1,7 +1,8 @@
-use super::fpca::fpca_tolerance_band;
+use super::fpca::fpca_tolerance_band_with_argvals;
 use super::helpers::valid_band_params;
 use super::{BandType, ExponentialFamily, ToleranceBand};
 use crate::error::FdarError;
+use crate::grid::unit_grid;
 use crate::matrix::FdMatrix;
 
 // ─── Exponential Family Tolerance Band ──────────────────────────────────────
@@ -84,6 +85,10 @@ fn inverse_link_band(band: &ToleranceBand, family: ExponentialFamily) -> Toleran
 /// Transforms data via the canonical link function, applies FPCA + bootstrap
 /// on the transformed scale, then maps the band back via the inverse link.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`. The band does not depend
+/// on the length of the domain, but on a non-uniform grid the retained components differ; use
+/// [`exponential_family_tolerance_band_with_argvals`] there.
+///
 /// # Arguments
 /// * `data` — Functional data matrix (n x m), values in natural parameter space
 /// * `family` — [`ExponentialFamily`] specifying the distribution
@@ -135,6 +140,36 @@ pub fn exponential_family_tolerance_band(
     coverage: f64,
     seed: u64,
 ) -> Result<ToleranceBand, FdarError> {
+    exponential_family_tolerance_band_with_argvals(
+        data,
+        &unit_grid(data.ncols()),
+        family,
+        ncomp,
+        nb,
+        coverage,
+        seed,
+    )
+}
+
+/// [`exponential_family_tolerance_band`] for curves observed on the grid `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`exponential_family_tolerance_band`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`exponential_family_tolerance_band`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+pub fn exponential_family_tolerance_band_with_argvals(
+    data: &FdMatrix,
+    argvals: &[f64],
+    family: ExponentialFamily,
+    ncomp: usize,
+    nb: usize,
+    coverage: f64,
+    seed: u64,
+) -> Result<ToleranceBand, FdarError> {
     let (n, m) = data.shape();
     if n < 3 || m == 0 {
         return Err(FdarError::InvalidDimension {
@@ -151,8 +186,9 @@ pub fn exponential_family_tolerance_band(
     }
 
     let transformed = transform_data(data, family);
-    let band = fpca_tolerance_band(
+    let band = fpca_tolerance_band_with_argvals(
         &transformed,
+        argvals,
         ncomp,
         nb,
         coverage,

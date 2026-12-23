@@ -45,6 +45,7 @@ use super::{
     compute_ols_std_errors, recover_beta_t, sigmoid, FunctionalGlmResult, GlmFamily,
 };
 use crate::error::FdarError;
+use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 
@@ -458,6 +459,10 @@ fn build_glm_result(
 /// via IRLS (iteratively reweighted least squares) on FPC scores, where g is
 /// the canonical link function for the chosen [`GlmFamily`].
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`. On another domain
+/// `beta_t` and `beta_se` are off by the length of the domain, and on a non-uniform grid the
+/// components differ too; use [`functional_glm_with_argvals`] there.
+///
 /// # Arguments
 ///
 /// * `data` — Functional predictor matrix (n × m, column-major `FdMatrix`)
@@ -515,6 +520,42 @@ pub fn functional_glm(
     max_iter: usize,
     tol: f64,
 ) -> Result<FunctionalGlmResult, FdarError> {
+    functional_glm_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        family,
+        scalar_covariates,
+        ncomp,
+        max_iter,
+        tol,
+    )
+}
+
+/// [`functional_glm`] for curves observed on the grid `argvals`.
+///
+/// The FPCA and `beta_t` use the inner product `∫ f(t) g(t) dt` over `argvals`, so the linear
+/// predictor is `α + ∫ β(t) X(t) dt + γᵀz` in the units of the grid.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`functional_glm`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`functional_glm`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn functional_glm_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
+    family: GlmFamily,
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+    max_iter: usize,
+    tol: f64,
+) -> Result<FunctionalGlmResult, FdarError> {
     let (n, m) = data.shape();
 
     // --- Dimension checks (fire before FPCA) ---
@@ -553,9 +594,10 @@ pub fn functional_glm(
     // --- Response-domain guard (fires before FPCA) ---
     validate_response(y, family)?;
 
+    validate_argvals(argvals, m)?;
+
     let ncomp = ncomp.min(n - 1).min(m);
-    let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1).max(1) as f64).collect();
-    let fpca = fdata_to_pc(data, ncomp, &argvals)?;
+    let fpca = fdata_to_pc(data, ncomp, argvals)?;
     let design = build_design_matrix(&fpca.scores, ncomp, scalar_covariates, n);
 
     let max_iter = if max_iter == 0 { 25 } else { max_iter };

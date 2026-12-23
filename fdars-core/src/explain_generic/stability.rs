@@ -3,8 +3,9 @@ use crate::explain::{
     build_stability_result, compute_vif_from_scores, subsample_rows, StabilityAnalysisResult,
     VifResult,
 };
+use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
-use crate::scalar_on_function::{fregre_lm, functional_logistic};
+use crate::scalar_on_function::{fregre_lm_with_argvals, functional_logistic_with_argvals};
 use rand::prelude::*;
 
 use super::{FpcPredictor, TaskType};
@@ -14,6 +15,7 @@ use super::{FpcPredictor, TaskType};
 fn boot_regression(
     data: &FdMatrix,
     y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
     n_boot: usize,
@@ -29,7 +31,9 @@ fn boot_regression(
         let boot_data = subsample_rows(data, &idx);
         let boot_y: Vec<f64> = idx.iter().map(|&i| y[i]).collect();
         let boot_sc = scalar_covariates.map(|sc| subsample_rows(sc, &idx));
-        if let Ok(refit) = fregre_lm(&boot_data, &boot_y, boot_sc.as_ref(), ncomp) {
+        if let Ok(refit) =
+            fregre_lm_with_argvals(&boot_data, &boot_y, argvals, boot_sc.as_ref(), ncomp)
+        {
             all_beta_t.push(refit.beta_t.clone());
             let coefs: Vec<f64> = (0..ncomp).map(|k| refit.coefficients[1 + k]).collect();
             all_abs_coefs.push(coefs.iter().map(|c| c.abs()).collect());
@@ -44,6 +48,7 @@ fn boot_regression(
 fn boot_logistic(
     data: &FdMatrix,
     y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
     n_boot: usize,
@@ -63,9 +68,15 @@ fn boot_logistic(
         if !has_both {
             continue;
         }
-        if let Ok(refit) =
-            functional_logistic(&boot_data, &boot_y, boot_sc.as_ref(), ncomp, 25, 1e-6)
-        {
+        if let Ok(refit) = functional_logistic_with_argvals(
+            &boot_data,
+            &boot_y,
+            argvals,
+            boot_sc.as_ref(),
+            ncomp,
+            25,
+            1e-6,
+        ) {
             all_beta_t.push(refit.beta_t.clone());
             let coefs: Vec<f64> = (0..ncomp).map(|k| refit.coefficients[1 + k]).collect();
             all_abs_coefs.push(coefs.iter().map(|c| c.abs()).collect());
@@ -83,6 +94,9 @@ fn boot_logistic(
 /// Note: This only works for regression and logistic models since it requires
 /// refitting. For classification models, bootstrap refitting is not yet supported.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`generic_stability_with_argvals`] for any other grid.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 rows,
@@ -95,6 +109,41 @@ fn boot_logistic(
 pub fn generic_stability(
     data: &FdMatrix,
     y: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+    n_boot: usize,
+    seed: u64,
+    task_type: TaskType,
+) -> Result<StabilityAnalysisResult, FdarError> {
+    generic_stability_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        scalar_covariates,
+        ncomp,
+        n_boot,
+        seed,
+        task_type,
+    )
+}
+
+/// [`generic_stability`] for curves observed on the grid `argvals`.
+///
+/// Every bootstrap refit uses `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`generic_stability`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`generic_stability`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn generic_stability_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
     n_boot: usize,
@@ -137,6 +186,7 @@ pub fn generic_stability(
     }
 
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
+    validate_argvals(argvals, m)?;
 
     let mut rng = StdRng::seed_from_u64(seed);
     let mut all_beta_t: Vec<Vec<f64>> = Vec::new();
@@ -149,6 +199,7 @@ pub fn generic_stability(
             boot_regression(
                 data,
                 y,
+                argvals,
                 scalar_covariates,
                 ncomp,
                 n_boot,
@@ -164,6 +215,7 @@ pub fn generic_stability(
             boot_logistic(
                 data,
                 y,
+                argvals,
                 scalar_covariates,
                 ncomp,
                 n_boot,

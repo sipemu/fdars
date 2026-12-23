@@ -3,8 +3,11 @@
 use crate::cv::subset_vec;
 use crate::error::FdarError;
 use crate::explain::subsample_rows;
+use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
-use crate::scalar_on_function::{fregre_lm, fregre_np_mixed, predict_fregre_lm, predict_fregre_np};
+use crate::scalar_on_function::{
+    fregre_lm_with_argvals, fregre_np_mixed, predict_fregre_lm, predict_fregre_np,
+};
 
 use super::{
     build_regression_result, conformal_split, validate_split_inputs, ConformalMethod,
@@ -13,9 +16,12 @@ use super::{
 
 /// Split-conformal prediction intervals for functional linear regression.
 ///
-/// Splits data, refits [`fregre_lm`] on the proper-training subset,
+/// Splits data, refits [`fregre_lm`](crate::scalar_on_function::fregre_lm) on the proper-training subset,
 /// computes absolute residuals on the calibration set, then applies
 /// the conformal quantile to construct prediction intervals.
+///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`conformal_fregre_lm_with_argvals`] for any other grid.
 ///
 /// # Arguments
 /// * `data` — Training functional data (n × m)
@@ -68,6 +74,45 @@ pub fn conformal_fregre_lm(
     alpha: f64,
     seed: u64,
 ) -> Result<ConformalRegressionResult, FdarError> {
+    conformal_fregre_lm_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        test_data,
+        scalar_train,
+        scalar_test,
+        ncomp,
+        cal_fraction,
+        alpha,
+        seed,
+    )
+}
+
+/// [`conformal_fregre_lm`] for curves observed on the grid `argvals`.
+///
+/// The refit uses [`fregre_lm_with_argvals`]; training and test curves share `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`conformal_fregre_lm`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`conformal_fregre_lm`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn conformal_fregre_lm_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
+    test_data: &FdMatrix,
+    scalar_train: Option<&FdMatrix>,
+    scalar_test: Option<&FdMatrix>,
+    ncomp: usize,
+    cal_fraction: f64,
+    alpha: f64,
+    seed: u64,
+) -> Result<ConformalRegressionResult, FdarError> {
     let n = data.nrows();
     validate_split_inputs(n, test_data.nrows(), cal_fraction, alpha)?;
     if y.len() != n {
@@ -85,6 +130,8 @@ pub fn conformal_fregre_lm(
         });
     }
 
+    validate_argvals(argvals, data.ncols())?;
+
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
     if proper_idx.len() < ncomp + 2 {
         return Err(FdarError::InvalidParameter {
@@ -101,7 +148,8 @@ pub fn conformal_fregre_lm(
     let proper_y = subset_vec(y, &proper_idx);
     let proper_sc = scalar_train.map(|sc| subsample_rows(sc, &proper_idx));
 
-    let refit = fregre_lm(&proper_data, &proper_y, proper_sc.as_ref(), ncomp)?;
+    let refit =
+        fregre_lm_with_argvals(&proper_data, &proper_y, argvals, proper_sc.as_ref(), ncomp)?;
 
     // Calibration residuals
     let cal_data = subsample_rows(data, &cal_idx);

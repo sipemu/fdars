@@ -11,6 +11,7 @@
 //! - [`fmm_test_fixed`] — Hypothesis test on fixed effects
 
 use crate::error::FdarError;
+use crate::grid::{relative_cell_widths, unit_grid, validate_argvals};
 use crate::iter_maybe_parallel;
 use crate::linalg::{
     cholesky_factor as linalg_cholesky_factor,
@@ -65,6 +66,11 @@ pub struct FmmTestResult {
 
 /// Fit a functional mixed model via FPC decomposition.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`. On another domain
+/// the variance components and `eigenvalues` are off by its length, and on a non-uniform grid the
+/// components differ too; use
+/// [`fmm_with_argvals`] there.
+///
 /// # Arguments
 /// * `data` — All observed curves (n_total × m), stacked across subjects and visits
 /// * `subject_ids` — Subject identifier for each curve (length n_total)
@@ -91,6 +97,36 @@ pub fn fmm(
     covariates: Option<&FdMatrix>,
     ncomp: usize,
 ) -> Result<FmmResult, FdarError> {
+    fmm_with_argvals(
+        data,
+        subject_ids,
+        &unit_grid(data.ncols()),
+        covariates,
+        ncomp,
+    )
+}
+
+/// [`fmm`] for curves observed on the grid `argvals`.
+///
+/// `sigma2_u` and `sigma2_eps` keep the scale of [`fmm`]: the variances of the L² scores divided by
+/// `m - 1`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fmm`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fmm`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fmm_with_argvals(
+    data: &FdMatrix,
+    subject_ids: &[usize],
+    argvals: &[f64],
+    covariates: Option<&FdMatrix>,
+    ncomp: usize,
+) -> Result<FmmResult, FdarError> {
     let n_total = data.nrows();
     let m = data.ncols();
     if n_total == 0 || m == 0 {
@@ -114,12 +150,13 @@ pub fn fmm(
         });
     }
 
+    validate_argvals(argvals, m)?;
+
     // Determine unique subjects
     let (subject_map, n_subjects) = build_subject_map(subject_ids);
 
     // Step 1: FPCA on pooled data
-    let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1).max(1) as f64).collect();
-    let fpca = fdata_to_pc(data, ncomp, &argvals)?;
+    let fpca = fdata_to_pc(data, ncomp, argvals)?;
     let k = fpca.scores.ncols(); // actual number of components
 
     // Step 2: For each FPC score, fit scalar mixed model (parallelized)
@@ -219,8 +256,9 @@ fn fit_all_components(
     n_total: usize,
     m: usize,
 ) -> ComponentResults {
-    // Normalize scores by sqrt(h) to match R's L²-weighted FPCA convention.
-    // This ensures variance components are on the same scale as R's lmer().
+    // The scores are L² scores already (fdata_to_pc weights them), so this divides the
+    // variance components by m - 1 on every grid. Kept: it is the published scale of
+    // `sigma2_u` / `sigma2_eps`; the coefficients below undo it.
     let h = if m > 1 { 1.0 / (m - 1) as f64 } else { 1.0 };
     let score_scale = h.sqrt();
 
@@ -781,6 +819,9 @@ pub fn fmm_predict(result: &FmmResult, new_covariates: Option<&FdMatrix>) -> FdM
 /// Tests H₀: β_j(t) = 0 for each covariate j.
 /// Uses integrated squared norm as test statistic: T_j = ∫ β̂_j(t)² dt.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`fmm_test_fixed_with_argvals`] for any other grid.
+///
 /// # Arguments
 /// * `data` — All observed curves (n_total × m)
 /// * `subject_ids` — Subject identifiers
@@ -803,8 +844,41 @@ pub fn fmm_test_fixed(
     n_perm: usize,
     seed: u64,
 ) -> Result<FmmTestResult, FdarError> {
+    fmm_test_fixed_with_argvals(
+        data,
+        subject_ids,
+        &unit_grid(data.ncols()),
+        covariates,
+        ncomp,
+        n_perm,
+        seed,
+    )
+}
+
+/// [`fmm_test_fixed`] for curves observed on the grid `argvals`.
+///
+/// The model and every permutation are fitted with [`fmm_with_argvals`], and the statistic
+/// `∫ β̂_j(t)² dt` is integrated over `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fmm_test_fixed`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fmm_test_fixed`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fmm_test_fixed_with_argvals(
+    data: &FdMatrix,
+    subject_ids: &[usize],
+    argvals: &[f64],
+    covariates: &FdMatrix,
+    ncomp: usize,
+    n_perm: usize,
+    seed: u64,
+) -> Result<FmmTestResult, FdarError> {
     let n_total = data.nrows();
-    let m = data.ncols();
     let p = covariates.ncols();
     if n_total == 0 {
         return Err(FdarError::InvalidDimension {
@@ -822,22 +896,21 @@ pub fn fmm_test_fixed(
     }
 
     // Fit observed model
-    let result = fmm(data, subject_ids, Some(covariates), ncomp)?;
+    let result = fmm_with_argvals(data, subject_ids, argvals, Some(covariates), ncomp)?;
 
     // Observed test statistics: ∫ β̂_j(t)² dt for each covariate
-    let observed_stats = compute_integrated_beta_sq(&result.beta_functions, p, m);
+    let observed_stats = compute_integrated_beta_sq(&result.beta_functions, argvals);
 
     // Permutation test
     let (f_statistics, p_values) = permutation_test(
         data,
         subject_ids,
+        argvals,
         covariates,
         ncomp,
         n_perm,
         seed,
         &observed_stats,
-        p,
-        m,
     );
 
     Ok(FmmTestResult {
@@ -846,12 +919,21 @@ pub fn fmm_test_fixed(
     })
 }
 
-/// Compute ∫ β̂_j(t)² dt for each covariate.
-fn compute_integrated_beta_sq(beta: &FdMatrix, p: usize, m: usize) -> Vec<f64> {
-    let h = if m > 1 { 1.0 / (m - 1) as f64 } else { 1.0 };
+/// Compute ∫ β̂_j(t)² dt for each covariate (cell width × β̂², summed over the grid).
+fn compute_integrated_beta_sq(beta: &FdMatrix, argvals: &[f64]) -> Vec<f64> {
+    let (p, m) = beta.shape();
+    let h = if m > 1 {
+        (argvals[m - 1] - argvals[0]) / (m - 1) as f64
+    } else {
+        1.0
+    };
+    let widths = relative_cell_widths(argvals);
     (0..p)
         .map(|j| {
-            let ss: f64 = (0..m).map(|t| beta[(j, t)].powi(2)).sum();
+            let ss: f64 = match &widths {
+                Some(w) => (0..m).map(|t| beta[(j, t)].powi(2) * w[t]).sum(),
+                None => (0..m).map(|t| beta[(j, t)].powi(2)).sum(),
+            };
             ss * h
         })
         .collect()
@@ -861,16 +943,16 @@ fn compute_integrated_beta_sq(beta: &FdMatrix, p: usize, m: usize) -> Vec<f64> {
 fn permutation_test(
     data: &FdMatrix,
     subject_ids: &[usize],
+    argvals: &[f64],
     covariates: &FdMatrix,
     ncomp: usize,
     n_perm: usize,
     seed: u64,
     observed_stats: &[f64],
-    p: usize,
-    m: usize,
 ) -> (Vec<f64>, Vec<f64>) {
     use rand::prelude::*;
     let n_total = data.nrows();
+    let p = covariates.ncols();
     // NOT migrated to permutation_test::permutation_pvalue — uses a single ADVANCING StdRng (per-perm
     // reseed would change the p-values) AND is multi-statistic (per-covariate n_ge[j]); the `-> f64`
     // scaffold cannot express a per-covariate count (Phase-49 CONS-02 Plan A).
@@ -883,8 +965,10 @@ fn permutation_test(
         perm_indices.shuffle(&mut rng);
         let perm_cov = permute_rows(covariates, &perm_indices);
 
-        if let Ok(perm_result) = fmm(data, subject_ids, Some(&perm_cov), ncomp) {
-            let perm_stats = compute_integrated_beta_sq(&perm_result.beta_functions, p, m);
+        if let Ok(perm_result) =
+            fmm_with_argvals(data, subject_ids, argvals, Some(&perm_cov), ncomp)
+        {
+            let perm_stats = compute_integrated_beta_sq(&perm_result.beta_functions, argvals);
             for j in 0..p {
                 if perm_stats[j] >= observed_stats[j] {
                     n_ge[j] += 1;
@@ -1055,6 +1139,11 @@ fn dense_flmm_unpack_components(
 /// Extends [`fmm`] with REML convergence metadata and the `DenseFlmmConfig`
 /// struct interface.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`. On another domain
+/// the variance components and `eigenvalues` are off by its length, and on a non-uniform grid the
+/// components differ too; use
+/// [`dense_flmm_with_argvals`] there.
+///
 /// # Parametrization divergence from R's `denseFLMM`
 ///
 /// R's `denseFLMM` estimates eigenfunctions from raw covariance smoothing
@@ -1088,6 +1177,36 @@ fn dense_flmm_unpack_components(
 pub fn dense_flmm(
     data: &FdMatrix,
     subject_ids: &[usize],
+    covariates: Option<&FdMatrix>,
+    config: &DenseFlmmConfig,
+) -> Result<DenseFlmmResult, FdarError> {
+    dense_flmm_with_argvals(
+        data,
+        subject_ids,
+        &unit_grid(data.ncols()),
+        covariates,
+        config,
+    )
+}
+
+/// [`dense_flmm`] for curves observed on the grid `argvals`.
+///
+/// `sigma2_u` and `sigma2_eps` keep the scale of [`dense_flmm`]: the variances of the L² scores divided by
+/// `m - 1`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`dense_flmm`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`dense_flmm`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn dense_flmm_with_argvals(
+    data: &FdMatrix,
+    subject_ids: &[usize],
+    argvals: &[f64],
     covariates: Option<&FdMatrix>,
     config: &DenseFlmmConfig,
 ) -> Result<DenseFlmmResult, FdarError> {
@@ -1128,10 +1247,11 @@ pub fn dense_flmm(
         });
     }
 
+    validate_argvals(argvals, m)?;
+
     let (subject_map, n_subjects) = build_subject_map(subject_ids);
 
-    let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1).max(1) as f64).collect();
-    let fpca = fdata_to_pc(data, config.ncomp, &argvals)?;
+    let fpca = fdata_to_pc(data, config.ncomp, argvals)?;
     let k = fpca.scores.ncols();
 
     let p = covariates.map_or(0, super::matrix::FdMatrix::ncols);
@@ -1382,6 +1502,9 @@ fn multi_famm_stack(
 ///
 /// All dimensions must share the same number of evaluation points (`ncols`).
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`multi_famm_with_argvals`] for any other grid.
+///
 /// # Divergence from R's `multiFAMM`
 ///
 /// Cross-dimension covariance kernels are not modelled; see [`MultiFammResult`]
@@ -1401,6 +1524,35 @@ fn multi_famm_stack(
 pub fn multi_famm(
     data: &[FdMatrix],
     subject_ids: &[usize],
+    covariates: Option<&FdMatrix>,
+    config: &MultiFammConfig,
+) -> Result<MultiFammResult, FdarError> {
+    multi_famm_with_argvals(
+        data,
+        subject_ids,
+        &unit_grid(data.first().map_or(0, FdMatrix::ncols)),
+        covariates,
+        config,
+    )
+}
+
+/// [`multi_famm`] for curves observed on the grid `argvals`, shared by all dimensions.
+///
+/// Every dimension is fitted with [`dense_flmm_with_argvals`].
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`multi_famm`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`multi_famm`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn multi_famm_with_argvals(
+    data: &[FdMatrix],
+    subject_ids: &[usize],
+    argvals: &[f64],
     covariates: Option<&FdMatrix>,
     config: &MultiFammConfig,
 ) -> Result<MultiFammResult, FdarError> {
@@ -1442,6 +1594,8 @@ pub fn multi_famm(
         }
     }
 
+    validate_argvals(argvals, m)?;
+
     // Build per-dimension DenseFlmmConfig from MultiFammConfig
     let dense_cfg = DenseFlmmConfig {
         ncomp: config.ncomp,
@@ -1453,7 +1607,8 @@ pub fn multi_famm(
     // Fit each dimension independently
     let mut components: Vec<DenseFlmmResult> = Vec::with_capacity(n_dims);
     for dim_data in data.iter() {
-        let result = dense_flmm(dim_data, subject_ids, covariates, &dense_cfg)?;
+        let result =
+            dense_flmm_with_argvals(dim_data, subject_ids, argvals, covariates, &dense_cfg)?;
         components.push(result);
     }
 

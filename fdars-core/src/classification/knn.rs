@@ -1,6 +1,7 @@
 //! k-NN classifier internals.
 
 use crate::error::FdarError;
+use crate::grid::unit_grid;
 use crate::matrix::FdMatrix;
 
 use super::{
@@ -8,6 +9,10 @@ use super::{
 };
 
 /// FPC + k-NN classification.
+///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`fclassif_knn_with_argvals`] for any other grid. A non-uniform grid changes the components; another
+/// domain changes the weight of the scores against `scalar_covariates`.
 ///
 /// # Arguments
 /// * `data` — Functional data (n × m)
@@ -47,6 +52,35 @@ pub fn fclassif_knn(
     ncomp: usize,
     k_nn: usize,
 ) -> Result<ClassifResult, FdarError> {
+    fclassif_knn_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        scalar_covariates,
+        ncomp,
+        k_nn,
+    )
+}
+
+/// [`fclassif_knn`] for curves observed on the grid `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fclassif_knn`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fclassif_knn`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fclassif_knn_with_argvals(
+    data: &FdMatrix,
+    y: &[usize],
+    argvals: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+    k_nn: usize,
+) -> Result<ClassifResult, FdarError> {
     let n = data.nrows();
     if n == 0 || y.len() != n {
         return Err(FdarError::InvalidDimension {
@@ -77,7 +111,7 @@ pub fn fclassif_knn(
     }
 
     let (features, _mean, _rotation, _weights) =
-        build_feature_matrix(data, scalar_covariates, ncomp)?;
+        build_feature_matrix(data, argvals, scalar_covariates, ncomp)?;
     let d = features.ncols();
 
     let predicted = knn_predict_loo(&features, &labels, g, d, k_nn);

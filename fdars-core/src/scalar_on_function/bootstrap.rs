@@ -1,5 +1,6 @@
-use super::{fregre_lm, functional_logistic, BootstrapCiResult};
+use super::{fregre_lm_with_argvals, functional_logistic_with_argvals, BootstrapCiResult};
 use crate::error::FdarError;
+use crate::grid::{unit_grid, validate_argvals};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 use rand::prelude::*;
@@ -31,6 +32,10 @@ use crate::helpers::quantile_sorted as quantile;
 /// build pointwise and simultaneous confidence bands for the functional
 /// coefficient β(t).
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`. On another domain
+/// the bands are off by the length of the domain, and on a non-uniform grid the
+/// components differ too; use [`bootstrap_ci_fregre_lm_with_argvals`] there.
+///
 /// # Arguments
 /// * `data` — Functional predictor matrix (n × m)
 /// * `y` — Scalar response vector (length n)
@@ -47,11 +52,46 @@ use crate::helpers::quantile_sorted as quantile;
 /// Returns [`FdarError::InvalidParameter`] if `n_boot` is zero or `alpha` is
 /// not in the open interval (0, 1).
 /// Returns [`FdarError::ComputationFailed`] if fewer than 3 bootstrap
-/// replicates converge, or if the original [`fregre_lm`] fit fails.
+/// replicates converge, or if the original [`fregre_lm`](super::fregre_lm) fit fails.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn bootstrap_ci_fregre_lm(
     data: &FdMatrix,
     y: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+    n_boot: usize,
+    alpha: f64,
+    seed: u64,
+) -> Result<BootstrapCiResult, FdarError> {
+    bootstrap_ci_fregre_lm_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        scalar_covariates,
+        ncomp,
+        n_boot,
+        alpha,
+        seed,
+    )
+}
+
+/// [`bootstrap_ci_fregre_lm`] for curves observed on the grid `argvals`.
+///
+/// The model and every bootstrap replicate are fitted with [`fregre_lm_with_argvals`].
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`bootstrap_ci_fregre_lm`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`bootstrap_ci_fregre_lm`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn bootstrap_ci_fregre_lm_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
     n_boot: usize,
@@ -79,8 +119,10 @@ pub fn bootstrap_ci_fregre_lm(
         });
     }
 
+    validate_argvals(argvals, m)?;
+
     // Fit original model
-    let original = fregre_lm(data, y, scalar_covariates, ncomp)?;
+    let original = fregre_lm_with_argvals(data, y, argvals, scalar_covariates, ncomp)?;
     let center = original.beta_t.clone();
 
     // Bootstrap replicates
@@ -93,7 +135,7 @@ pub fn bootstrap_ci_fregre_lm(
             let boot_y: Vec<f64> = indices.iter().map(|&i| y[i]).collect();
             let boot_sc = scalar_covariates.map(|sc| subsample_rows(sc, &indices));
 
-            fregre_lm(&boot_data, &boot_y, boot_sc.as_ref(), ncomp)
+            fregre_lm_with_argvals(&boot_data, &boot_y, argvals, boot_sc.as_ref(), ncomp)
                 .ok()
                 .map(|fit| fit.beta_t)
         })
@@ -156,8 +198,13 @@ pub fn bootstrap_ci_fregre_lm(
 
 /// Bootstrap confidence intervals for β(t) from a functional logistic model.
 ///
-/// Same algorithm as [`bootstrap_ci_fregre_lm`] but using [`functional_logistic`]
+/// Same algorithm as [`bootstrap_ci_fregre_lm`] but using
+/// [`functional_logistic`](super::functional_logistic)
 /// as the inner estimator. Degenerate resamples (all-0 or all-1 y) fail naturally.
+///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`. On another domain
+/// the bands are off by the length of the domain, and on a non-uniform grid the
+/// components differ too; use [`bootstrap_ci_functional_logistic_with_argvals`] there.
 ///
 /// # Arguments
 /// * `data` — Functional predictor matrix (n × m)
@@ -173,6 +220,45 @@ pub fn bootstrap_ci_fregre_lm(
 pub fn bootstrap_ci_functional_logistic(
     data: &FdMatrix,
     y: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+    n_boot: usize,
+    alpha: f64,
+    seed: u64,
+    max_iter: usize,
+    tol: f64,
+) -> Result<BootstrapCiResult, FdarError> {
+    bootstrap_ci_functional_logistic_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        scalar_covariates,
+        ncomp,
+        n_boot,
+        alpha,
+        seed,
+        max_iter,
+        tol,
+    )
+}
+
+/// [`bootstrap_ci_functional_logistic`] for curves observed on the grid `argvals`.
+///
+/// The model and every bootstrap replicate are fitted with [`functional_logistic_with_argvals`].
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`bootstrap_ci_functional_logistic`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`bootstrap_ci_functional_logistic`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn bootstrap_ci_functional_logistic_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
     n_boot: usize,
@@ -202,8 +288,18 @@ pub fn bootstrap_ci_functional_logistic(
         });
     }
 
+    validate_argvals(argvals, m)?;
+
     // Fit original model
-    let original = functional_logistic(data, y, scalar_covariates, ncomp, max_iter, tol)?;
+    let original = functional_logistic_with_argvals(
+        data,
+        y,
+        argvals,
+        scalar_covariates,
+        ncomp,
+        max_iter,
+        tol,
+    )?;
     let center = original.beta_t.clone();
 
     // Bootstrap replicates
@@ -216,9 +312,17 @@ pub fn bootstrap_ci_functional_logistic(
             let boot_y: Vec<f64> = indices.iter().map(|&i| y[i]).collect();
             let boot_sc = scalar_covariates.map(|sc| subsample_rows(sc, &indices));
 
-            functional_logistic(&boot_data, &boot_y, boot_sc.as_ref(), ncomp, max_iter, tol)
-                .ok()
-                .map(|fit| fit.beta_t)
+            functional_logistic_with_argvals(
+                &boot_data,
+                &boot_y,
+                argvals,
+                boot_sc.as_ref(),
+                ncomp,
+                max_iter,
+                tol,
+            )
+            .ok()
+            .map(|fit| fit.beta_t)
         })
         .collect();
 

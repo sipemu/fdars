@@ -3,6 +3,7 @@ use super::{
     resolve_ncomp, validate_fregre_inputs, FregreRobustResult,
 };
 use crate::error::FdarError;
+use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
 use crate::regression::fdata_to_pc;
 
@@ -85,6 +86,10 @@ fn relative_change(beta_new: &[f64], beta_old: &[f64]) -> f64 {
 /// `Σ|y_i - x_i'β|` instead of `Σ(y_i - x_i'β)²`.
 /// More robust to outliers than OLS.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`. On another domain
+/// `beta_t` is off by the length of the domain, and on a non-uniform grid the
+/// components differ too; use [`fregre_l1_with_argvals`] there.
+///
 /// # Arguments
 /// * `data` - Functional predictor matrix (n × m)
 /// * `y` - Scalar response vector (length n)
@@ -126,7 +131,31 @@ pub fn fregre_l1(
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
 ) -> Result<FregreRobustResult, FdarError> {
-    fregre_robust_irls(data, y, scalar_covariates, ncomp, RobustType::L1)
+    fregre_l1_with_argvals(data, y, &unit_grid(data.ncols()), scalar_covariates, ncomp)
+}
+
+/// [`fregre_l1`] for curves observed on the grid `argvals`.
+///
+/// The FPCA, the choice of `ncomp` (if 0) and `beta_t` use the inner product `∫ f(t) g(t) dt`
+/// over `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fregre_l1`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fregre_l1`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fregre_l1_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+) -> Result<FregreRobustResult, FdarError> {
+    fregre_robust_irls(data, y, argvals, scalar_covariates, ncomp, RobustType::L1)
 }
 
 // ---------------------------------------------------------------------------
@@ -138,6 +167,10 @@ pub fn fregre_l1(
 /// Uses the Huber loss: `L(r) = r²/2` for `|r| ≤ k`, `k|r| - k²/2` for `|r| > k`.
 /// Combines the efficiency of OLS for small residuals with the robustness of L1
 /// for large residuals.
+///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`. On another domain
+/// `beta_t` is off by the length of the domain, and on a non-uniform grid the
+/// components differ too; use [`fregre_huber_with_argvals`] there.
 ///
 /// # Arguments
 /// * `data` - Functional predictor matrix (n × m)
@@ -184,13 +217,52 @@ pub fn fregre_huber(
     ncomp: usize,
     k: f64,
 ) -> Result<FregreRobustResult, FdarError> {
+    fregre_huber_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        scalar_covariates,
+        ncomp,
+        k,
+    )
+}
+
+/// [`fregre_huber`] for curves observed on the grid `argvals`.
+///
+/// The FPCA, the choice of `ncomp` (if 0) and `beta_t` use the inner product `∫ f(t) g(t) dt`
+/// over `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fregre_huber`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fregre_huber`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fregre_huber_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+    k: f64,
+) -> Result<FregreRobustResult, FdarError> {
     if k <= 0.0 {
         return Err(FdarError::InvalidParameter {
             parameter: "k",
             message: format!("Huber tuning constant must be positive, got {k}"),
         });
     }
-    fregre_robust_irls(data, y, scalar_covariates, ncomp, RobustType::Huber(k))
+    fregre_robust_irls(
+        data,
+        y,
+        argvals,
+        scalar_covariates,
+        ncomp,
+        RobustType::Huber(k),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -228,18 +300,19 @@ fn compute_weights(residuals: &[f64], robust_type: &RobustType) -> Vec<f64> {
 fn fregre_robust_irls(
     data: &FdMatrix,
     y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
     robust_type: RobustType,
 ) -> Result<FregreRobustResult, FdarError> {
     let (n, m) = data.shape();
     validate_fregre_inputs(n, m, y, scalar_covariates)?;
+    validate_argvals(argvals, m)?;
 
-    let ncomp = resolve_ncomp(ncomp, data, y, scalar_covariates, n, m)?;
+    let ncomp = resolve_ncomp(ncomp, data, y, argvals, scalar_covariates, n, m)?;
 
     // Step 1: FPCA
-    let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1).max(1) as f64).collect();
-    let fpca = fdata_to_pc(data, ncomp, &argvals)?;
+    let fpca = fdata_to_pc(data, ncomp, argvals)?;
 
     // Step 2: Build design matrix [1, scores, scalar_covariates]
     let design = build_design_matrix(&fpca.scores, ncomp, scalar_covariates, n);

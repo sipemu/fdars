@@ -1,6 +1,7 @@
 //! QDA: Quadratic Discriminant Analysis internals.
 
 use crate::error::FdarError;
+use crate::grid::unit_grid;
 use crate::linalg::{cholesky_d, log_det_from_cholesky, mahalanobis_sq};
 use crate::matrix::FdMatrix;
 
@@ -110,6 +111,9 @@ pub(crate) fn qda_predict(
 
 /// FPC + QDA classification.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`fclassif_qda_with_argvals`] for any other grid. A non-uniform grid changes the components.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or `y.len() != n`.
@@ -121,6 +125,27 @@ pub(crate) fn qda_predict(
 pub fn fclassif_qda(
     data: &FdMatrix,
     y: &[usize],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+) -> Result<ClassifResult, FdarError> {
+    fclassif_qda_with_argvals(data, y, &unit_grid(data.ncols()), scalar_covariates, ncomp)
+}
+
+/// [`fclassif_qda`] for curves observed on the grid `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fclassif_qda`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fclassif_qda`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fclassif_qda_with_argvals(
+    data: &FdMatrix,
+    y: &[usize],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
 ) -> Result<ClassifResult, FdarError> {
@@ -148,7 +173,7 @@ pub fn fclassif_qda(
     }
 
     let (features, _mean, _rotation, _weights) =
-        build_feature_matrix(data, scalar_covariates, ncomp)?;
+        build_feature_matrix(data, argvals, scalar_covariates, ncomp)?;
 
     let (class_means, class_chols, class_log_dets, priors) =
         build_qda_params(&features, &labels, g)?;

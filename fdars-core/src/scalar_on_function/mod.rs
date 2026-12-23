@@ -16,6 +16,12 @@
 //! - [`fregre_np_mixed`]: Nonparametric kernel regression with product kernels
 //! - [`functional_logistic`]: Logistic regression for binary outcomes
 //! - [`fregre_cv`]: Cross-validation for number of FPC components
+//!
+//! # Evaluation grid
+//!
+//! The FPC-based functions without an `argvals` argument assume a uniform grid on `[0, 1]`.
+//! For any other grid use their `*_with_argvals` counterparts, e.g. [`fregre_lm_with_argvals`];
+//! otherwise β(t) has the wrong scale and, on a non-uniform grid, the wrong components.
 
 use crate::error::FdarError;
 use crate::linalg::cholesky_solve as linalg_cholesky_solve;
@@ -42,21 +48,30 @@ pub use additive::{
     HistoryIndexResult, PermTestConfig, PermTestResult, PermTestStatistic, VarSelectConfig,
     VarSelectPenalty, VarSelectResult,
 };
-pub use bootstrap::{bootstrap_ci_fregre_lm, bootstrap_ci_functional_logistic};
+pub use bootstrap::{
+    bootstrap_ci_fregre_lm, bootstrap_ci_fregre_lm_with_argvals, bootstrap_ci_functional_logistic,
+    bootstrap_ci_functional_logistic_with_argvals,
+};
 pub use cv::{fregre_basis_cv, fregre_np_cv};
 pub use fregre_lm::{
-    fregre_cv, fregre_lm, model_selection_ncomp, predict_curve_generic, predict_fregre_lm,
+    fregre_cv, fregre_cv_with_argvals, fregre_lm, fregre_lm_with_argvals, model_selection_ncomp,
+    model_selection_ncomp_with_argvals, predict_curve_generic, predict_fregre_lm,
 };
-pub use glm::{functional_glm, predict_functional_glm};
+pub use glm::{functional_glm, functional_glm_with_argvals, predict_functional_glm};
 // GlmFamily and FunctionalGlmResult are defined in this module (mod.rs) and
 // exported from here directly — no glm:: re-export needed for those types.
-pub use logistic::{functional_logistic, predict_functional_logistic};
+pub use logistic::{
+    functional_logistic, functional_logistic_with_argvals, predict_functional_logistic,
+};
 pub use multi::{fregre_lm_multi, fregre_lm_multi_cv, predict_fregre_lm_multi, MultiCvResult};
 pub use nonparametric::{
     fregre_np_from_distances, fregre_np_mixed, predict_fregre_np, predict_fregre_np_from_distances,
 };
 pub use pls::{fregre_pls, predict_fregre_pls};
-pub use robust::{fregre_huber, fregre_l1, predict_fregre_robust};
+pub use robust::{
+    fregre_huber, fregre_huber_with_argvals, fregre_l1, fregre_l1_with_argvals,
+    predict_fregre_robust,
+};
 
 // ---------------------------------------------------------------------------
 // Result types
@@ -98,6 +113,8 @@ pub struct FregreLmResult {
     pub aic: f64,
     /// Bayesian Information Criterion
     pub bic: f64,
+    /// Evaluation grid of the fit (length m)
+    pub argvals: Vec<f64>,
 }
 
 /// Result of nonparametric functional regression with mixed predictors.
@@ -180,6 +197,8 @@ pub struct FunctionalLogisticResult {
     pub aic: f64,
     /// Bayesian Information Criterion
     pub bic: f64,
+    /// Evaluation grid of the fit (length m)
+    pub argvals: Vec<f64>,
 }
 
 /// Result of cross-validation for K selection.
@@ -535,12 +554,14 @@ fn resolve_ncomp(
     ncomp: usize,
     data: &FdMatrix,
     y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     n: usize,
     m: usize,
 ) -> Result<usize, FdarError> {
     if ncomp == 0 {
-        let cv = fregre_cv(data, y, scalar_covariates, 1, m.min(n - 1).min(20), 5)?;
+        let k_max = m.min(n - 1).min(20);
+        let cv = fregre_cv_with_argvals(data, y, argvals, scalar_covariates, 1, k_max, 5)?;
         Ok(cv.optimal_k)
     } else {
         Ok(ncomp.min(n - 1).min(m))

@@ -28,6 +28,7 @@
 
 use crate::autodiff::Scalar;
 use crate::error::FdarError;
+use crate::grid::fpca_weights;
 use crate::helpers::simpsons_weights;
 use crate::linalg::check_finite;
 #[cfg(feature = "linalg")]
@@ -381,7 +382,9 @@ fn unscale_rotation_by_sqrt_weights(
 ///
 /// Uses Simpson's-rule weights derived from `argvals` so that the resulting
 /// scores represent functional inner products and are invariant to grid
-/// density.
+/// density. On grids where Simpson's rule gives a weight that is not positive
+/// (neighbouring spacings that differ by a factor of 2 or more), trapezoidal
+/// weights are used instead.
 ///
 /// # Arguments
 /// * `data` - Matrix (n x m): n observations, m evaluation points
@@ -453,7 +456,7 @@ pub fn fdata_to_pc(
     let (centered, means) = center_columns(data);
 
     // Compute integration weights for functional inner product
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let sqrt_weights: Vec<f64> = weights.iter().map(|w| w.sqrt()).collect();
 
     // Scale centered data by sqrt(weights) for weighted SVD

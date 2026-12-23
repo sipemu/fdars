@@ -62,6 +62,7 @@
 #![allow(clippy::type_complexity)]
 
 pub mod error;
+pub(crate) mod grid;
 pub(crate) mod linalg;
 pub mod matrix;
 pub mod parallel;
@@ -406,12 +407,13 @@ pub use tolerance::{
     band_exceedance_regions, conformal_prediction_band, elastic_conformal_anomaly,
     elastic_nonconformity, elastic_pca_tolerance_region, elastic_pca_tolerance_region_from_karcher,
     elastic_tolerance_band, elastic_tolerance_band_with_config, equivalence_test,
-    equivalence_test_one_sample, exponential_family_tolerance_band, fpca_tolerance_band,
-    mvnorm_tolerance_factor, phase_tolerance_band, scb_mean_degras, BandType,
-    ConformalAnomalyConfig, ConformalAnomalyResult, ElasticPcaToleranceConfig,
-    ElasticPcaToleranceRegion, ElasticToleranceBandResult, ElasticToleranceConfig,
-    EquivalenceBootstrap, EquivalenceTestResult, ExponentialFamily, MultiplierDistribution,
-    MvTolMethod, NonConformityScore, PhaseToleranceBand, ToleranceBand,
+    equivalence_test_one_sample, exponential_family_tolerance_band,
+    exponential_family_tolerance_band_with_argvals, fpca_tolerance_band,
+    fpca_tolerance_band_with_argvals, mvnorm_tolerance_factor, phase_tolerance_band,
+    scb_mean_degras, BandType, ConformalAnomalyConfig, ConformalAnomalyResult,
+    ElasticPcaToleranceConfig, ElasticPcaToleranceRegion, ElasticToleranceBandResult,
+    ElasticToleranceConfig, EquivalenceBootstrap, EquivalenceTestResult, ExponentialFamily,
+    MultiplierDistribution, MvTolMethod, NonConformityScore, PhaseToleranceBand, ToleranceBand,
 };
 pub use tolerance::{
     BandExceedanceResult, CurveExceedance, ExceedanceConfig, ExceedanceRegion, ExceedanceSide,
@@ -440,9 +442,10 @@ pub use fts::{
 
 // Re-export FAMM types
 pub use famm::{
-    dense_flmm, fast_fmm, fmm, fmm_predict, fmm_test_fixed, multi_famm, DenseFlmmConfig,
-    DenseFlmmResult, FastFmmConfig, FastFmmResult, FmmResult, FmmTestResult, MultiFammConfig,
-    MultiFammResult,
+    dense_flmm, dense_flmm_with_argvals, fast_fmm, fmm, fmm_predict, fmm_test_fixed,
+    fmm_test_fixed_with_argvals, fmm_with_argvals, multi_famm, multi_famm_with_argvals,
+    DenseFlmmConfig, DenseFlmmResult, FastFmmConfig, FastFmmResult, FmmResult, FmmTestResult,
+    MultiFammConfig, MultiFammResult,
 };
 
 // Re-export concurrent (varying-coefficient) regression types
@@ -459,18 +462,23 @@ pub use fof_regression::{
 
 // Re-export function-on-scalar regression types.
 pub use function_on_scalar::{
-    fanova_seeded, fosr, fosr_fpc, predict_fosr, FanovaResult, FosrFpcResult, FosrResult,
+    fanova_seeded, fosr, fosr_fpc, fosr_fpc_with_argvals, predict_fosr, FanovaResult,
+    FosrFpcResult, FosrResult,
 };
 pub use function_on_scalar_2d::{fosr_2d, predict_fosr_2d, Fosr2dResult, Grid2d};
 
 // Re-export scalar-on-function regression types
 pub use scalar_on_function::{
-    bootstrap_ci_fregre_lm, bootstrap_ci_functional_logistic, fam, fregre_basis_cv, fregre_cv,
-    fregre_gkam, fregre_gsam, fregre_huber, fregre_l1, fregre_lm, fregre_lm_multi,
-    fregre_lm_multi_cv, fregre_np_cv, fregre_np_from_distances, fregre_np_mixed, fregre_pls,
-    functional_glm, functional_logistic, history_index, model_selection_ncomp,
-    permutation_test_fam, predict_curve_generic, predict_fregre_lm, predict_fregre_lm_multi,
-    predict_fregre_np, predict_fregre_np_from_distances, predict_fregre_pls, predict_fregre_robust,
+    bootstrap_ci_fregre_lm, bootstrap_ci_fregre_lm_with_argvals, bootstrap_ci_functional_logistic,
+    bootstrap_ci_functional_logistic_with_argvals, fam, fregre_basis_cv, fregre_cv,
+    fregre_cv_with_argvals, fregre_gkam, fregre_gsam, fregre_huber, fregre_huber_with_argvals,
+    fregre_l1, fregre_l1_with_argvals, fregre_lm, fregre_lm_multi, fregre_lm_multi_cv,
+    fregre_lm_with_argvals, fregre_np_cv, fregre_np_from_distances, fregre_np_mixed, fregre_pls,
+    functional_glm, functional_glm_with_argvals, functional_logistic,
+    functional_logistic_with_argvals, history_index, model_selection_ncomp,
+    model_selection_ncomp_with_argvals, permutation_test_fam, predict_curve_generic,
+    predict_fregre_lm, predict_fregre_lm_multi, predict_fregre_np,
+    predict_fregre_np_from_distances, predict_fregre_pls, predict_fregre_robust,
     predict_functional_glm, predict_functional_logistic, variable_selection, BootstrapCiResult,
     FamConfig, FamResult, FregreBasisCvResult, FregreCvResult, FregreLmResult, FregreNpCvResult,
     FregreNpResult, FregreRobustResult, FunctionalGlmResult, FunctionalLogisticResult, GkamConfig,
@@ -485,8 +493,8 @@ pub use explain_generic::{
     generic_ale, generic_anchor, generic_conditional_permutation_importance,
     generic_counterfactual, generic_domain_selection, generic_friedman_h, generic_lime,
     generic_pdp, generic_permutation_importance, generic_prototype_criticism, generic_saliency,
-    generic_shap_values, generic_sobol_indices, generic_stability, generic_vif, FpcPredictor,
-    TaskType,
+    generic_shap_values, generic_sobol_indices, generic_stability, generic_stability_with_argvals,
+    generic_vif, FpcPredictor, TaskType,
 };
 
 // Re-export explainability types
@@ -497,7 +505,8 @@ pub use explain::{
     conditional_permutation_importance_logistic, conformal_prediction_residuals,
     counterfactual_logistic, counterfactual_regression, dfbetas_dffits, domain_selection,
     domain_selection_logistic, expected_calibration_error, explanation_stability,
-    explanation_stability_logistic, fpc_ale, fpc_ale_logistic, fpc_permutation_importance,
+    explanation_stability_logistic, explanation_stability_logistic_with_argvals,
+    explanation_stability_with_argvals, fpc_ale, fpc_ale_logistic, fpc_permutation_importance,
     fpc_permutation_importance_logistic, fpc_shap_values, fpc_shap_values_logistic, fpc_vif,
     fpc_vif_logistic, friedman_h_statistic, friedman_h_statistic_logistic, functional_pdp,
     functional_pdp_logistic, functional_saliency, functional_saliency_logistic,
@@ -517,7 +526,9 @@ pub use explain::{
 // Re-export classification types
 pub use classification::{
     fclassif_cv, fclassif_cv_with_config, fclassif_dd, fclassif_kernel, fclassif_knn,
-    fclassif_knn_fit, fclassif_lda, fclassif_lda_fit, fclassif_qda, fclassif_qda_fit,
+    fclassif_knn_fit, fclassif_knn_fit_with_argvals, fclassif_knn_with_argvals, fclassif_lda,
+    fclassif_lda_fit, fclassif_lda_fit_with_argvals, fclassif_lda_with_argvals, fclassif_qda,
+    fclassif_qda_fit, fclassif_qda_fit_with_argvals, fclassif_qda_with_argvals,
     kernel_classify_from_distances, knn_classify_from_distances, ClassifCvConfig, ClassifCvResult,
     ClassifFit, ClassifMethod, ClassifResult,
 };
@@ -532,10 +543,11 @@ pub use shapelet::{
 
 // Re-export conformal prediction types
 pub use conformal::{
-    conformal_classif, conformal_elastic_logistic, conformal_elastic_pcr,
-    conformal_elastic_pcr_with_config, conformal_elastic_regression,
-    conformal_elastic_regression_with_config, conformal_fregre_lm, conformal_fregre_np,
-    conformal_generic_classification, conformal_generic_regression, conformal_logistic,
+    conformal_classif, conformal_classif_with_argvals, conformal_elastic_logistic,
+    conformal_elastic_pcr, conformal_elastic_pcr_with_config, conformal_elastic_regression,
+    conformal_elastic_regression_with_config, conformal_fregre_lm,
+    conformal_fregre_lm_with_argvals, conformal_fregre_np, conformal_generic_classification,
+    conformal_generic_regression, conformal_logistic, conformal_logistic_with_argvals,
     cv_conformal_classification, cv_conformal_regression, jackknife_plus_regression,
     partial_conformal_fit, partial_conformal_fit_with_template, partial_conformal_predict,
     partial_conformal_predict_observed, partial_conformal_select_bandwidth, ClassificationScore,

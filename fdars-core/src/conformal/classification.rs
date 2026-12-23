@@ -1,15 +1,17 @@
 //! Split-conformal prediction sets for classification models.
 
 use crate::classification::{
-    classif_predict_probs, fclassif_knn_fit, fclassif_lda_fit, fclassif_qda_fit, ClassifFit,
+    classif_predict_probs, fclassif_knn_fit_with_argvals, fclassif_lda_fit_with_argvals,
+    fclassif_qda_fit_with_argvals, ClassifFit,
 };
 use crate::cv::subset_vec;
 use crate::elastic_regression::elastic_logistic;
 use crate::error::FdarError;
 use crate::explain::{project_scores, subsample_rows};
 use crate::explain_generic::FpcPredictor;
+use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
-use crate::scalar_on_function::functional_logistic;
+use crate::scalar_on_function::functional_logistic_with_argvals;
 
 use super::{
     argmax, build_classification_result, compute_cal_scores, conformal_split, subset_vec_i8,
@@ -22,6 +24,9 @@ use super::{
 /// Splits data, refits the specified classifier on the proper-training subset,
 /// computes non-conformity scores on calibration, then builds prediction sets
 /// for test data.
+///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`conformal_classif_with_argvals`] for any other grid. A non-uniform grid changes the components.
 ///
 /// # Arguments
 /// * `classifier` — One of `"lda"`, `"qda"`, or `"knn"`
@@ -51,6 +56,51 @@ pub fn conformal_classif(
     alpha: f64,
     seed: u64,
 ) -> Result<ConformalClassificationResult, FdarError> {
+    conformal_classif_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        test_data,
+        covariates_train,
+        _covariates_test,
+        ncomp,
+        classifier,
+        k_nn,
+        score_type,
+        cal_fraction,
+        alpha,
+        seed,
+    )
+}
+
+/// [`conformal_classif`] for curves observed on the grid `argvals`.
+///
+/// The classifier is refitted on `argvals`; training and test curves share the grid.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`conformal_classif`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`conformal_classif`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn conformal_classif_with_argvals(
+    data: &FdMatrix,
+    y: &[usize],
+    argvals: &[f64],
+    test_data: &FdMatrix,
+    covariates_train: Option<&FdMatrix>,
+    _covariates_test: Option<&FdMatrix>,
+    ncomp: usize,
+    classifier: &str,
+    k_nn: usize,
+    score_type: ClassificationScore,
+    cal_fraction: f64,
+    alpha: f64,
+    seed: u64,
+) -> Result<ConformalClassificationResult, FdarError> {
     let n = data.nrows();
     validate_split_inputs(n, test_data.nrows(), cal_fraction, alpha)?;
     if y.len() != n {
@@ -68,6 +118,8 @@ pub fn conformal_classif(
         });
     }
 
+    validate_argvals(argvals, data.ncols())?;
+
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
 
     let proper_data = subsample_rows(data, &proper_idx);
@@ -76,9 +128,28 @@ pub fn conformal_classif(
 
     // Fit classifier on proper-training
     let fit: ClassifFit = match classifier {
-        "lda" => fclassif_lda_fit(&proper_data, &proper_y, proper_cov.as_ref(), ncomp)?,
-        "qda" => fclassif_qda_fit(&proper_data, &proper_y, proper_cov.as_ref(), ncomp)?,
-        "knn" => fclassif_knn_fit(&proper_data, &proper_y, proper_cov.as_ref(), ncomp, k_nn)?,
+        "lda" => fclassif_lda_fit_with_argvals(
+            &proper_data,
+            &proper_y,
+            argvals,
+            proper_cov.as_ref(),
+            ncomp,
+        )?,
+        "qda" => fclassif_qda_fit_with_argvals(
+            &proper_data,
+            &proper_y,
+            argvals,
+            proper_cov.as_ref(),
+            ncomp,
+        )?,
+        "knn" => fclassif_knn_fit_with_argvals(
+            &proper_data,
+            &proper_y,
+            argvals,
+            proper_cov.as_ref(),
+            ncomp,
+            k_nn,
+        )?,
         _ => {
             return Err(FdarError::InvalidParameter {
                 parameter: "classifier",
@@ -113,8 +184,11 @@ pub fn conformal_classif(
 
 /// Split-conformal prediction sets for functional logistic regression.
 ///
-/// Refits [`functional_logistic`] on the proper-training subset.
+/// Refits [`functional_logistic`](crate::scalar_on_function::functional_logistic) on the proper-training subset.
 /// Binary classification -> prediction sets of size 1 or 2.
+///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`conformal_logistic_with_argvals`] for any other grid.
 ///
 /// # Errors
 ///
@@ -128,6 +202,51 @@ pub fn conformal_classif(
 pub fn conformal_logistic(
     data: &FdMatrix,
     y: &[f64],
+    test_data: &FdMatrix,
+    scalar_train: Option<&FdMatrix>,
+    scalar_test: Option<&FdMatrix>,
+    ncomp: usize,
+    max_iter: usize,
+    tol: f64,
+    score_type: ClassificationScore,
+    cal_fraction: f64,
+    alpha: f64,
+    seed: u64,
+) -> Result<ConformalClassificationResult, FdarError> {
+    conformal_logistic_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        test_data,
+        scalar_train,
+        scalar_test,
+        ncomp,
+        max_iter,
+        tol,
+        score_type,
+        cal_fraction,
+        alpha,
+        seed,
+    )
+}
+
+/// [`conformal_logistic`] for curves observed on the grid `argvals`.
+///
+/// The refit uses [`functional_logistic_with_argvals`]; training and test curves share `argvals`.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`conformal_logistic`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`conformal_logistic`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn conformal_logistic_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
     test_data: &FdMatrix,
     scalar_train: Option<&FdMatrix>,
     scalar_test: Option<&FdMatrix>,
@@ -156,6 +275,8 @@ pub fn conformal_logistic(
         });
     }
 
+    validate_argvals(argvals, data.ncols())?;
+
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
     if proper_idx.len() < ncomp + 2 {
         return Err(FdarError::InvalidParameter {
@@ -172,9 +293,10 @@ pub fn conformal_logistic(
     let proper_y = subset_vec(y, &proper_idx);
     let proper_sc = scalar_train.map(|sc| subsample_rows(sc, &proper_idx));
 
-    let refit = functional_logistic(
+    let refit = functional_logistic_with_argvals(
         &proper_data,
         &proper_y,
+        argvals,
         proper_sc.as_ref(),
         ncomp,
         max_iter,

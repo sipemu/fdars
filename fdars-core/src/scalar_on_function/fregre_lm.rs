@@ -7,6 +7,7 @@ use super::{
 use crate::autodiff::Scalar;
 use crate::cv::create_folds;
 use crate::error::FdarError;
+use crate::grid::{unit_grid, validate_argvals};
 use crate::linalg::check_finite_regression;
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, project_scores_generic};
@@ -20,6 +21,10 @@ use crate::regression::{fdata_to_pc, project_scores_generic};
 /// Fits the model: `y = α + Σ_k γ_k ξ_k + γ_z' z + ε`
 /// where ξ_k are FPC scores of the functional predictor X(t) and z are scalar covariates.
 /// The functional coefficient is recovered as `β(t) = Σ_k γ_k φ_k(t)`.
+///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`. On another domain
+/// `beta_t` and `beta_se` are off by the length of the domain, and on a non-uniform grid the
+/// components differ too; use [`fregre_lm_with_argvals`] there.
 ///
 /// # Arguments
 /// * `data` - Functional predictor matrix (n × m)
@@ -69,14 +74,60 @@ pub fn fregre_lm(
     scalar_covariates: Option<&FdMatrix>,
     ncomp: usize,
 ) -> Result<FregreLmResult, FdarError> {
+    fregre_lm_with_argvals(data, y, &unit_grid(data.ncols()), scalar_covariates, ncomp)
+}
+
+/// [`fregre_lm`] for curves observed on the grid `argvals`.
+///
+/// The FPCA, the choice of `ncomp` (if 0) and `beta_t` use the inner product `∫ f(t) g(t) dt`
+/// over `argvals`, so `y = α + ∫ x(t) β(t) dt + …` holds in the units of the grid.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fregre_lm`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fregre_lm`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::scalar_on_function::fregre_lm_with_argvals;
+///
+/// // x_i(t) = a_i + b_i t on [0, 10] and y_i = ∫ x_i(t) dt, so β(t) = 1.
+/// let argvals: Vec<f64> = (0..21).map(|j| j as f64 * 0.5).collect();
+/// let coef = |i: usize| ((i as f64).sin(), (i as f64 * 1.7).cos());
+/// let mut data = FdMatrix::zeros(15, 21);
+/// let mut y = vec![0.0; 15];
+/// for i in 0..15 {
+///     let (a, b) = coef(i);
+///     for (j, &t) in argvals.iter().enumerate() {
+///         data[(i, j)] = a + b * t;
+///     }
+///     y[i] = 10.0 * a + 50.0 * b;
+/// }
+/// let fit = fregre_lm_with_argvals(&data, &y, &argvals, None, 2).unwrap();
+/// assert!(fit.beta_t.iter().all(|b| (b - 1.0).abs() < 1e-8));
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fregre_lm_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    ncomp: usize,
+) -> Result<FregreLmResult, FdarError> {
     let (n, m) = data.shape();
     validate_fregre_inputs(n, m, y, scalar_covariates)?;
     check_finite_regression(data, y, scalar_covariates)?;
+    validate_argvals(argvals, m)?;
 
-    let ncomp = resolve_ncomp(ncomp, data, y, scalar_covariates, n, m)?;
+    let ncomp = resolve_ncomp(ncomp, data, y, argvals, scalar_covariates, n, m)?;
 
-    let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1).max(1) as f64).collect();
-    let fpca = fdata_to_pc(data, ncomp, &argvals)?;
+    let fpca = fdata_to_pc(data, ncomp, argvals)?;
     let design = build_design_matrix(&fpca.scores, ncomp, scalar_covariates, n);
     let p_total = design.ncols();
     let (coeffs, hat_diag) = ols_solve(&design, y)?;
@@ -131,6 +182,7 @@ pub fn fregre_lm(
         gcv,
         aic,
         bic,
+        argvals: argvals.to_vec(),
     })
 }
 
@@ -152,6 +204,7 @@ fn copy_rows(dst: &mut FdMatrix, src: &FdMatrix, src_rows: &[usize]) {
 fn cv_error_for_k(
     data: &FdMatrix,
     y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     k: usize,
     n_folds: usize,
@@ -189,7 +242,8 @@ fn cv_error_for_k(
             m
         });
 
-        let Ok(fit) = fregre_lm(&train_data, &train_y, train_sc.as_ref(), k) else {
+        let Ok(fit) = fregre_lm_with_argvals(&train_data, &train_y, argvals, train_sc.as_ref(), k)
+        else {
             continue;
         };
 
@@ -222,6 +276,7 @@ fn cv_error_for_k(
 fn oof_fold_predict(
     data: &FdMatrix,
     y: &[f64],
+    argvals: &[f64],
     scalar_covariates: Option<&FdMatrix>,
     folds: &[usize],
     fold: usize,
@@ -254,7 +309,9 @@ fn oof_fold_predict(
         m
     });
 
-    if let Ok(fit) = fregre_lm(&train_data, &train_y, train_sc.as_ref(), optimal_k) {
+    if let Ok(fit) =
+        fregre_lm_with_argvals(&train_data, &train_y, argvals, train_sc.as_ref(), optimal_k)
+    {
         let preds = predict_fregre_lm(&fit, &test_data, test_sc.as_ref());
         let mut fold_mse = 0.0;
         for (ti, &i) in test_idx.iter().enumerate() {
@@ -268,6 +325,9 @@ fn oof_fold_predict(
 }
 
 /// K-fold cross-validation for selecting the number of FPC components.
+///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`fregre_cv_with_argvals`] for any other grid.
 ///
 /// # Arguments
 /// * `data` - Functional predictor matrix (n × m)
@@ -293,6 +353,39 @@ pub fn fregre_cv(
     k_max: usize,
     n_folds: usize,
 ) -> Result<FregreCvResult, FdarError> {
+    fregre_cv_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        scalar_covariates,
+        k_min,
+        k_max,
+        n_folds,
+    )
+}
+
+/// [`fregre_cv`] for curves observed on the grid `argvals`.
+///
+/// Every fold is fitted with [`fregre_lm_with_argvals`] on the same grid.
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`fregre_cv`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`fregre_cv`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fregre_cv_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    k_min: usize,
+    k_max: usize,
+    n_folds: usize,
+) -> Result<FregreCvResult, FdarError> {
     let n = data.nrows();
     if n < n_folds {
         return Err(FdarError::InvalidDimension {
@@ -309,6 +402,7 @@ pub fn fregre_cv(
     }
     // Without this the folds that train on the bad curve would be skipped silently.
     check_finite_regression(data, y, scalar_covariates)?;
+    validate_argvals(argvals, data.ncols())?;
 
     let k_max = k_max.min(n - 2).min(data.ncols());
 
@@ -319,7 +413,7 @@ pub fn fregre_cv(
     let mut cv_errors = Vec::new();
 
     for k in k_min..=k_max {
-        if let Ok(err) = cv_error_for_k(data, y, scalar_covariates, k, n_folds, &folds) {
+        if let Ok(err) = cv_error_for_k(data, y, argvals, scalar_covariates, k, n_folds, &folds) {
             k_values.push(k);
             cv_errors.push(err);
         }
@@ -349,6 +443,7 @@ pub fn fregre_cv(
         let err = oof_fold_predict(
             data,
             y,
+            argvals,
             scalar_covariates,
             &folds,
             fold,
@@ -380,6 +475,9 @@ pub fn fregre_cv(
 /// Fits models for `ncomp = 1..=max_ncomp`, collects information criteria,
 /// and returns the best ncomp under the chosen criterion.
 ///
+/// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
+/// [`model_selection_ncomp_with_argvals`] for any other grid.
+///
 /// # Arguments
 /// * `data` — Functional predictor matrix (n × m)
 /// * `y` — Scalar responses (length n)
@@ -400,6 +498,37 @@ pub fn model_selection_ncomp(
     max_ncomp: usize,
     criterion: SelectionCriterion,
 ) -> Result<ModelSelectionResult, FdarError> {
+    model_selection_ncomp_with_argvals(
+        data,
+        y,
+        &unit_grid(data.ncols()),
+        scalar_covariates,
+        max_ncomp,
+        criterion,
+    )
+}
+
+/// [`model_selection_ncomp`] for curves observed on the grid `argvals`.
+///
+/// Every candidate is fitted with [`fregre_lm_with_argvals`].
+///
+/// `argvals` are the m evaluation points; the other arguments are those of [`model_selection_ncomp`],
+/// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
+///
+/// # Errors
+///
+/// In addition to the errors of [`model_selection_ncomp`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m` and [`FdarError::InvalidParameter`] if `argvals` is not finite and
+/// strictly increasing.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn model_selection_ncomp_with_argvals(
+    data: &FdMatrix,
+    y: &[f64],
+    argvals: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    max_ncomp: usize,
+    criterion: SelectionCriterion,
+) -> Result<ModelSelectionResult, FdarError> {
     if max_ncomp == 0 {
         return Err(FdarError::InvalidParameter {
             parameter: "max_ncomp",
@@ -407,10 +536,12 @@ pub fn model_selection_ncomp(
         });
     }
 
+    validate_argvals(argvals, data.ncols())?;
+
     let mut criteria = Vec::with_capacity(max_ncomp);
 
     for k in 1..=max_ncomp {
-        if let Ok(fit) = fregre_lm(data, y, scalar_covariates, k) {
+        if let Ok(fit) = fregre_lm_with_argvals(data, y, argvals, scalar_covariates, k) {
             criteria.push((k, fit.aic, fit.bic, fit.gcv));
         }
     }

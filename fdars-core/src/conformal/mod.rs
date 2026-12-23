@@ -424,7 +424,10 @@ pub(super) fn validate_split_inputs(
 // Re-exports — preserves the external API
 // ═══════════════════════════════════════════════════════════════════════════
 
-pub use classification::{conformal_classif, conformal_elastic_logistic, conformal_logistic};
+pub use classification::{
+    conformal_classif, conformal_classif_with_argvals, conformal_elastic_logistic,
+    conformal_logistic, conformal_logistic_with_argvals,
+};
 pub use cv::{cv_conformal_classification, cv_conformal_regression, jackknife_plus_regression};
 pub use elastic::{
     conformal_elastic_pcr, conformal_elastic_pcr_with_config, conformal_elastic_regression,
@@ -438,4 +441,4 @@ pub use partial::{
     PartialConformalPrediction, PartialObservation, PartialPredictorDistance,
     PartialReferenceMissing,
 };
-pub use regression::{conformal_fregre_lm, conformal_fregre_np};
+pub use regression::{conformal_fregre_lm, conformal_fregre_lm_with_argvals, conformal_fregre_np};

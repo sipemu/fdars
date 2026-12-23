@@ -164,7 +164,7 @@ pub fn generic_domain_selection(
         }
     }
 
-    compute_domain_selection(&beta_t, window_width, threshold).ok_or_else(|| {
+    compute_domain_selection(&beta_t, model.argvals(), window_width, threshold).ok_or_else(|| {
         FdarError::ComputationFailed {
             operation: "generic_domain_selection",
             detail: "domain selection failed; the effective beta curve may be near-zero — check that the model has predictive signal".into(),

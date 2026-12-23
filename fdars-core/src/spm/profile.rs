@@ -39,6 +39,7 @@
 
 use crate::error::FdarError;
 use crate::function_on_scalar::{fosr, FosrResult};
+use crate::grid::{relative_cell_widths, unit_grid};
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 use crate::spm::control::{t2_control_limit, ControlLimit};
@@ -213,10 +214,7 @@ pub fn profile_phase1(
 
     // FPCA on vectorized betas
     let ncomp = config.ncomp.min(n_windows - 1).min(beta_vecs.ncols());
-    let beta_m = beta_vecs.ncols();
-    let beta_argvals: Vec<f64> = (0..beta_m)
-        .map(|j| j as f64 / (beta_m - 1).max(1) as f64)
-        .collect();
+    let beta_argvals = stacked_grid(argvals, predictors.ncols());
     let beta_fpca = fdata_to_pc(&beta_vecs, ncomp, &beta_argvals)?;
     let actual_ncomp = beta_fpca.scores.ncols();
 
@@ -380,7 +378,7 @@ fn profile_effective_n(n_windows: usize, lag1: f64) -> f64 {
 /// * `chart` - Phase I profile chart
 /// * `new_y` - New response functional data (n × m)
 /// * `new_predictors` - New scalar predictors (n × p)
-/// * `argvals` - Grid points (length m)
+/// * `argvals` - Grid points (length m); not used, the chart holds the grid
 /// * `config` - Profile monitoring configuration
 ///
 /// # Errors
@@ -436,6 +434,23 @@ pub fn profile_monitor(
         t2_alarm,
         beta_scores,
     })
+}
+
+/// Grid for `p` coefficient functions stacked one after the other, rescaled to `[0, 1]`.
+///
+/// Each block repeats the spacing of `argvals`; blocks are one mean spacing apart, so a
+/// uniform `argvals` gives a uniform stacked grid. T² does not depend on the total length.
+fn stacked_grid(argvals: &[f64], p: usize) -> Vec<f64> {
+    let m = argvals.len();
+    if relative_cell_widths(argvals).is_none() {
+        return unit_grid(p * m);
+    }
+    let length = argvals[m - 1] - argvals[0];
+    let gap = length / (m - 1) as f64;
+    let total = p as f64 * (length + gap) - gap;
+    (0..p * m)
+        .map(|k| ((k / m) as f64 * (length + gap) + argvals[k % m] - argvals[0]) / total)
+        .collect()
 }
 
 /// Extract vectorized FOSR betas from rolling windows.
@@ -514,4 +529,18 @@ fn rolling_betas(
     }
 
     Ok(beta_mat)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn stacked_grid_repeats_the_spacing() {
+        assert_eq!(stacked_grid(&[2.0, 4.0, 6.0], 2), unit_grid(6));
+        // Spacings 1, 3 and gap 2, total length 10.
+        let g = stacked_grid(&[0.0, 1.0, 4.0], 2);
+        let truth = [0.0, 0.1, 0.4, 0.6, 0.7, 1.0];
+        assert!(g.iter().zip(&truth).all(|(a, b)| (a - b).abs() < 1e-12));
+    }
 }
