@@ -1,7 +1,34 @@
 //! Shared helper functions for basis computations.
 
+use crate::error::FdarError;
 use crate::linalg::svd_checked;
+use crate::matrix::FdMatrix;
+use crate::metric::checks::check_points;
+use crate::utility::check_curves;
 use nalgebra::DMatrix;
+
+/// Require finite curves on a finite grid and at least `min_basis` basis functions.
+pub(super) fn check_basis_input(
+    data: &FdMatrix,
+    argvals: &[f64],
+    nbasis: usize,
+    min_basis: usize,
+) -> Result<(), FdarError> {
+    check_curves(data, 1, "data")?;
+    check_points(argvals, data.ncols(), "argvals")?;
+    check_basis_size(nbasis, min_basis)
+}
+
+/// Require at least `min_basis` basis functions.
+pub(super) fn check_basis_size(nbasis: usize, min_basis: usize) -> Result<(), FdarError> {
+    if nbasis >= min_basis {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter: "nbasis",
+        message: format!("must be at least {min_basis}, got {nbasis}"),
+    })
+}
 
 /// Compute pseudoinverse of a symmetric matrix via SVD.
 ///

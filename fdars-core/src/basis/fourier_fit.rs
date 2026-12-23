@@ -1,7 +1,8 @@
 //! Fourier basis fitting and GCV-based selection.
 
 use super::fourier::fourier_basis;
-use super::helpers::{compute_fit_criteria, svd_pseudoinverse};
+use super::helpers::{check_basis_input, compute_fit_criteria, svd_pseudoinverse};
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use nalgebra::{DMatrix, DVector};
 
@@ -39,6 +40,11 @@ pub struct FourierFitResult {
 ///
 /// # Returns
 /// FourierFitResult with coefficients, fitted values, and model selection criteria
+///
+/// # Errors
+/// [`crate::FdarError::InvalidDimension`] for inconsistent sizes or `nbasis < 3`,
+/// [`crate::FdarError::InvalidParameter`] if `data` or `argvals` has NaN or infinite values, and
+/// [`crate::FdarError::ComputationFailed`] if the least-squares system cannot be solved.
 pub fn fourier_fit(
     data: &FdMatrix,
     argvals: &[f64],
@@ -59,6 +65,9 @@ pub fn fourier_fit(
             ),
         });
     }
+
+    check_finite_input(argvals, "argvals")?;
+    check_finite_input(data.as_slice(), "data")?;
 
     // Ensure nbasis is odd (1 constant + pairs of sin/cos)
     let nbasis = if nbasis % 2 == 0 { nbasis + 1 } else { nbasis };
@@ -118,6 +127,9 @@ pub fn fourier_fit(
 ///
 /// Performs grid search over nbasis values and returns the one with minimum GCV.
 ///
+/// On invalid input nothing can be fitted and the result is `min_nbasis` (at least 3), which is also
+/// a possible selection. [`try_select_fourier_nbasis_gcv`] returns an error instead.
+///
 /// # Arguments
 /// * `data` - Column-major FdMatrix (n x m)
 /// * `argvals` - Evaluation points
@@ -157,4 +169,30 @@ pub fn select_fourier_nbasis_gcv(
     }
 
     best_nbasis
+}
+
+/// Fallible counterpart of [`select_fourier_nbasis_gcv`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`crate::FdarError::InvalidDimension`] if `data` is empty or `argvals` has the wrong length, and
+/// [`crate::FdarError::InvalidParameter`] if `data` or `argvals` is not finite or
+/// `max_nbasis < min_nbasis`.
+pub fn try_select_fourier_nbasis_gcv(
+    data: &FdMatrix,
+    argvals: &[f64],
+    min_nbasis: usize,
+    max_nbasis: usize,
+) -> Result<usize, crate::FdarError> {
+    let min_nb = min_nbasis.max(3);
+    check_basis_input(data, argvals, min_nb, 3)?;
+    if max_nbasis < min_nbasis {
+        return Err(crate::FdarError::InvalidParameter {
+            parameter: "max_nbasis",
+            message: format!("must be at least min_nbasis = {min_nbasis}, got {max_nbasis}"),
+        });
+    }
+    Ok(select_fourier_nbasis_gcv(
+        data, argvals, min_nbasis, max_nbasis,
+    ))
 }

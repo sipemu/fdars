@@ -1,9 +1,12 @@
 //! P-spline fitting and penalty (difference) matrices.
 
 use super::bspline::{bspline_basis, bspline_basis_from_knots, construct_bspline_knots};
-use super::helpers::svd_pseudoinverse;
+use super::helpers::{check_basis_input, svd_pseudoinverse};
+use crate::error::FdarError;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::new_data::nan_matrix;
+use crate::utility::{check_length, check_not_negative, check_not_zero};
 use nalgebra::{DMatrix, DVector};
 
 /// Compute difference matrix for P-spline penalty.
@@ -65,8 +68,78 @@ pub struct PsplineFitResult {
 
 /// Fit P-splines to functional data.
 ///
-/// Returns `None` for inconsistent sizes and for NaN or infinite `argvals` or `lambda`.
+/// Returns `None` for inconsistent sizes, NaN or infinite `data` or `argvals`, a `lambda` that is
+/// not finite and non-negative, or a penalty `order` that is not below the number of basis
+/// functions. [`try_pspline_fit`] returns an error instead.
 pub fn pspline_fit(
+    data: &FdMatrix,
+    argvals: &[f64],
+    nbasis: usize,
+    lambda: f64,
+    order: usize,
+) -> Option<PsplineFitResult> {
+    try_pspline_fit(data, argvals, nbasis, lambda, order).ok()
+}
+
+/// Fallible counterpart of [`pspline_fit`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `data` is empty or `argvals` has the wrong length,
+/// [`FdarError::InvalidParameter`] if `data` or `argvals` is not finite, `nbasis < 2`, `lambda` is
+/// not finite and non-negative or `order` is not below the number of basis functions, and
+/// [`FdarError::ComputationFailed`] if the penalized system cannot be solved.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::basis::try_pspline_fit;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let t: Vec<f64> = (0..30).map(|i| i as f64 / 29.0).collect();
+/// let mut data = FdMatrix::from_column_major(t.clone(), 1, 30).unwrap();
+/// assert!(try_pspline_fit(&data, &t, 10, 0.1, 2).is_ok());
+/// data[(0, 4)] = f64::NAN;
+/// assert!(try_pspline_fit(&data, &t, 10, 0.1, 2).is_err());
+/// ```
+pub fn try_pspline_fit(
+    data: &FdMatrix,
+    argvals: &[f64],
+    nbasis: usize,
+    lambda: f64,
+    order: usize,
+) -> Result<PsplineFitResult, FdarError> {
+    check_penalized_input(data, argvals, nbasis, order)?;
+    check_not_negative(lambda, "lambda")?;
+    compute_pspline_fit(data, argvals, nbasis, lambda, order).ok_or_else(|| {
+        FdarError::ComputationFailed {
+            operation: "P-spline fit",
+            detail: "the pseudoinverse of the penalized system failed".to_string(),
+        }
+    })
+}
+
+fn check_penalized_input(
+    data: &FdMatrix,
+    argvals: &[f64],
+    nbasis: usize,
+    order: usize,
+) -> Result<(), FdarError> {
+    check_basis_input(data, argvals, nbasis, 2)?;
+    // A cubic B-spline basis has at least 6 functions.
+    if order < nbasis.max(6) {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter: "order",
+        message: format!(
+            "must be below the number of basis functions, {}, got {order}",
+            nbasis.max(6)
+        ),
+    })
+}
+
+fn compute_pspline_fit(
     data: &FdMatrix,
     argvals: &[f64],
     nbasis: usize,
@@ -75,11 +148,6 @@ pub fn pspline_fit(
 ) -> Option<PsplineFitResult> {
     let n = data.nrows();
     let m = data.ncols();
-    if n == 0 || m == 0 || nbasis < 2 || argvals.len() != m {
-        return None;
-    }
-    // An infinite end point would give a finite but all-zero basis.
-    check_finite_input(argvals, "argvals").ok()?;
 
     // For order 4 B-splines: nbasis = nknots + order, so nknots = nbasis - 4
     let nknots = nbasis.saturating_sub(4).max(2);
@@ -163,12 +231,20 @@ pub fn pspline_fit(
 /// * `new_argvals` - New evaluation points
 ///
 /// # Returns
-/// Matrix (n x m_new) of evaluated curves
+/// Matrix (n x m_new) of evaluated curves. The column of a NaN or infinite point is NaN, and so is
+/// that of a point outside the fitted domain, where the B-splines fall to zero.
+/// [`try_pspline_evaluate`] returns an error instead.
 #[must_use]
 pub fn pspline_evaluate(result: &PsplineFitResult, new_argvals: &[f64]) -> FdMatrix {
     let n = result.coefficients.nrows();
     let m_new = new_argvals.len();
     let nbasis = result.n_basis;
+    if m_new == 0 {
+        return FdMatrix::zeros(n, 0);
+    }
+    if result.coefficients.ncols() != nbasis {
+        return nan_matrix(n, m_new);
+    }
 
     let basis = bspline_basis_from_knots(new_argvals, &result.knots, result.order);
     let actual_nbasis = basis.len() / m_new;
@@ -176,8 +252,12 @@ pub fn pspline_evaluate(result: &PsplineFitResult, new_argvals: &[f64]) -> FdMat
     // Column-major: iterate columns then rows
     let flat: Vec<f64> = (0..m_new)
         .flat_map(|j| {
+            let inside = in_domain(result, new_argvals[j]);
             (0..n)
                 .map(|i| {
+                    if !inside {
+                        return f64::NAN;
+                    }
                     let mut sum = 0.0;
                     for k in 0..actual_nbasis.min(nbasis) {
                         sum += result.coefficients[(i, k)] * basis[j + k * m_new];
@@ -189,6 +269,44 @@ pub fn pspline_evaluate(result: &PsplineFitResult, new_argvals: &[f64]) -> FdMat
         .collect();
 
     FdMatrix::from_column_major(flat, n, m_new).expect("dimension invariant")
+}
+
+/// Whether `t` is in the domain of the fit, up to rounding. False for NaN.
+fn in_domain(result: &PsplineFitResult, t: f64) -> bool {
+    let (knots, order) = (&result.knots, result.order);
+    if knots.len() < 2 * order + 2 {
+        return false;
+    }
+    let (a, b) = (knots[order], knots[knots.len() - order - 1]);
+    let slack = 1e-9 * (b - a);
+    t >= a - slack && t <= b + slack
+}
+
+/// Fallible counterpart of [`pspline_evaluate`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `new_argvals` is empty or the coefficients in `result` do not
+/// have `n_basis` columns, and [`FdarError::InvalidParameter`] if `new_argvals` is not finite or
+/// leaves the fitted domain.
+pub fn try_pspline_evaluate(
+    result: &PsplineFitResult,
+    new_argvals: &[f64],
+) -> Result<FdMatrix, FdarError> {
+    check_not_zero(new_argvals.len(), "new_argvals")?;
+    check_length(
+        result.coefficients.ncols(),
+        result.n_basis,
+        "result.coefficients",
+    )?;
+    check_finite_input(new_argvals, "new_argvals")?;
+    if let Some(t) = new_argvals.iter().find(|&&t| !in_domain(result, t)) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "new_argvals",
+            message: format!("must be in the fitted domain, got {t}"),
+        });
+    }
+    Ok(pspline_evaluate(result, new_argvals))
 }
 
 /// Fit P-splines with automatic lambda selection via GCV minimization.
@@ -204,7 +322,8 @@ pub fn pspline_evaluate(result: &PsplineFitResult, new_argvals: &[f64]) -> FdMat
 ///
 /// # Returns
 /// The P-spline fit result with optimal lambda, or `None` if all
-/// lambda values produce invalid fits.
+/// lambda values produce invalid fits or the input is invalid (see [`pspline_fit`]).
+/// [`try_pspline_fit_gcv`] returns an error instead.
 #[must_use]
 pub fn pspline_fit_gcv(
     data: &FdMatrix,
@@ -212,6 +331,21 @@ pub fn pspline_fit_gcv(
     nbasis: usize,
     order: usize,
 ) -> Option<PsplineFitResult> {
+    try_pspline_fit_gcv(data, argvals, nbasis, order).ok()
+}
+
+/// Fallible counterpart of [`pspline_fit_gcv`]: same result on valid input.
+///
+/// # Errors
+///
+/// As for [`try_pspline_fit`]; [`FdarError::ComputationFailed`] if no lambda gives a finite score.
+pub fn try_pspline_fit_gcv(
+    data: &FdMatrix,
+    argvals: &[f64],
+    nbasis: usize,
+    order: usize,
+) -> Result<PsplineFitResult, FdarError> {
+    check_penalized_input(data, argvals, nbasis, order)?;
     let lambdas: Vec<f64> = (-6..=6)
         .flat_map(|exp| {
             [1.0, 3.16]
@@ -224,7 +358,7 @@ pub fn pspline_fit_gcv(
     let mut best_gcv = f64::INFINITY;
 
     for &lambda in &lambdas {
-        if let Some(result) = pspline_fit(data, argvals, nbasis, lambda, order) {
+        if let Some(result) = compute_pspline_fit(data, argvals, nbasis, lambda, order) {
             if result.gcv.is_finite() && result.gcv < best_gcv {
                 best_gcv = result.gcv;
                 best = Some(result);
@@ -232,7 +366,10 @@ pub fn pspline_fit_gcv(
         }
     }
 
-    best
+    best.ok_or_else(|| FdarError::ComputationFailed {
+        operation: "P-spline fit",
+        detail: "no lambda gave a finite GCV score".to_string(),
+    })
 }
 
 #[cfg(test)]

@@ -2,12 +2,14 @@
 
 use super::bspline::bspline_basis;
 use super::fourier::fourier_basis;
-use super::helpers::{compute_model_criterion, svd_pseudoinverse};
+use super::helpers::{check_basis_input, compute_model_criterion, svd_pseudoinverse};
 use super::projection::ProjectionBasisType;
 use super::pspline::difference_matrix;
+use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::utility::check_finite_value;
 use nalgebra::{DMatrix, DVector};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -256,11 +258,41 @@ fn search_pspline_basis(
     best
 }
 
+/// Marker for a curve for which no basis could be fitted.
+fn no_selection(nbasis: usize, seasonal_detected: bool) -> SingleCurveSelection {
+    SingleCurveSelection {
+        basis_type: ProjectionBasisType::Bspline,
+        nbasis,
+        score: f64::INFINITY,
+        coefficients: Vec::new(),
+        fitted: Vec::new(),
+        edf: f64::NAN,
+        seasonal_detected,
+        lambda: f64::NAN,
+    }
+}
+
+/// Require a known criterion and a smoothing parameter that is not NaN or infinite.
+fn check_selection_options(criterion: i32, lambda_pspline: f64) -> Result<(), FdarError> {
+    if !(0..=2).contains(&criterion) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "criterion",
+            message: format!("must be 0 (GCV), 1 (AIC) or 2 (BIC), got {criterion}"),
+        });
+    }
+    check_finite_value(lambda_pspline, "lambda_pspline")
+}
+
 /// Select optimal basis type and parameters for each curve individually.
 ///
 /// This function compares Fourier and P-spline bases for each curve,
 /// selecting the optimal basis type and number of basis functions using
 /// model selection criteria (GCV, AIC, or BIC).
+///
+/// A curve for which no basis can be fitted has an infinite `score`, no coefficients and a NaN `edf`;
+/// its basis type and size mean nothing. That is so for a curve with a NaN or infinite value, and
+/// for all curves if `argvals` has the wrong length or is not finite, `criterion` is not 0, 1 or 2,
+/// or `lambda_pspline` is not finite. [`try_select_basis_auto`] returns an error instead.
 ///
 /// # Arguments
 /// * `data` - Column-major FdMatrix (n x m)
@@ -296,6 +328,13 @@ pub fn select_basis_auto(
     } else {
         (m / 2).min(40)
     };
+
+    if argvals.len() != m || check_selection_options(criterion, lambda_pspline).is_err() {
+        return BasisAutoSelectionResult {
+            selections: vec![no_selection(pspline_min, false); n],
+            criterion,
+        };
+    }
 
     let lambda_grid = [0.001, 0.01, 0.1, 1.0, 10.0, 100.0];
     let auto_lambda = lambda_pspline < 0.0;
@@ -341,18 +380,7 @@ pub fn select_basis_auto(
                 }
                 (Some(f), None) => (ProjectionBasisType::Fourier, f),
                 (None, Some(p)) => (ProjectionBasisType::Bspline, p),
-                (None, None) => {
-                    return SingleCurveSelection {
-                        basis_type: ProjectionBasisType::Bspline,
-                        nbasis: pspline_min,
-                        score: f64::INFINITY,
-                        coefficients: Vec::new(),
-                        fitted: Vec::new(),
-                        edf: 0.0,
-                        seasonal_detected,
-                        lambda: f64::NAN,
-                    };
-                }
+                (None, None) => return no_selection(pspline_min, seasonal_detected),
             };
 
             SingleCurveSelection {
@@ -372,4 +400,39 @@ pub fn select_basis_auto(
         selections,
         criterion,
     }
+}
+
+/// Fallible counterpart of [`select_basis_auto`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `data` is empty or `argvals` has the wrong length, and
+/// [`FdarError::InvalidParameter`] if `data`, `argvals` or `lambda_pspline` is not finite,
+/// `criterion` is not 0, 1 or 2 or `0 < nbasis_max < nbasis_min`.
+pub fn try_select_basis_auto(
+    data: &FdMatrix,
+    argvals: &[f64],
+    criterion: i32,
+    nbasis_min: usize,
+    nbasis_max: usize,
+    lambda_pspline: f64,
+    use_seasonal_hint: bool,
+) -> Result<BasisAutoSelectionResult, FdarError> {
+    check_basis_input(data, argvals, 2, 2)?;
+    check_selection_options(criterion, lambda_pspline)?;
+    if nbasis_max > 0 && nbasis_max < nbasis_min {
+        return Err(FdarError::InvalidParameter {
+            parameter: "nbasis_max",
+            message: format!("must be 0 or at least nbasis_min = {nbasis_min}, got {nbasis_max}"),
+        });
+    }
+    Ok(select_basis_auto(
+        data,
+        argvals,
+        criterion,
+        nbasis_min,
+        nbasis_max,
+        lambda_pspline,
+        use_seasonal_hint,
+    ))
 }

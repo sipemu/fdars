@@ -127,13 +127,17 @@ pub(crate) fn nan_scalar<S: Scalar>(curve: &[S]) -> S {
     out
 }
 
+/// Whether a value of any [`Scalar`] type is finite.
+pub(crate) fn is_finite_scalar<S: Scalar>(c: S) -> bool {
+    S::from_f64(f64::NEG_INFINITY) < c && c < S::infinity()
+}
+
 /// Require finite values in a curve of any [`Scalar`] type.
 pub(crate) fn check_finite_curve<S: Scalar>(
     curve: &[S],
     parameter: &'static str,
 ) -> Result<(), FdarError> {
-    let (low, high) = (S::from_f64(f64::NEG_INFINITY), S::infinity());
-    match curve.iter().position(|&c| !(low < c && c < high)) {
+    match curve.iter().position(|&c| !is_finite_scalar(c)) {
         None => Ok(()),
         Some(i) => Err(FdarError::InvalidParameter {
             parameter,
