@@ -37,6 +37,8 @@ use crate::linalg::{check_finite, check_finite_input};
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_curve_length, nan_scalar};
 #[cfg(feature = "linalg")]
+use crate::utility::{check_curves, check_length, check_not_negative};
+#[cfg(feature = "linalg")]
 use anofox_regression::solvers::RidgeRegressor;
 #[cfg(feature = "linalg")]
 use anofox_regression::{FittedRegressor, Regressor};
@@ -935,8 +937,9 @@ pub struct RidgeResult {
 /// * `lambda` - Regularization parameter
 /// * `with_intercept` - Whether to include intercept
 ///
-/// Mismatched sizes, NaN or infinite `x`, `y` or `lambda`, and a failed fit are
-/// reported in [`RidgeResult::error`] with empty coefficients.
+/// Mismatched sizes, NaN or infinite `x`, `y` or `lambda`, a negative `lambda` and a failed fit
+/// make every number NaN, with the reason in [`RidgeResult::error`].
+/// [`try_ridge_regression_fit`] returns an error instead.
 #[cfg(feature = "linalg")]
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn ridge_regression_fit(
@@ -945,34 +948,54 @@ pub fn ridge_regression_fit(
     lambda: f64,
     with_intercept: bool,
 ) -> RidgeResult {
-    let (n, m) = x.shape();
-    if n == 0 || m == 0 || y.len() != n {
-        return RidgeResult {
-            coefficients: Vec::new(),
-            intercept: 0.0,
-            fitted_values: Vec::new(),
-            residuals: Vec::new(),
-            r_squared: 0.0,
-            lambda,
-            error: Some("Invalid input dimensions".to_string()),
-        };
-    }
+    try_ridge_regression_fit(x, y, lambda, with_intercept).unwrap_or_else(|e| RidgeResult {
+        coefficients: vec![f64::NAN; x.ncols()],
+        intercept: f64::NAN,
+        fitted_values: vec![f64::NAN; x.nrows()],
+        residuals: vec![f64::NAN; x.nrows()],
+        r_squared: f64::NAN,
+        lambda,
+        error: Some(e.to_string()),
+    })
+}
 
+/// Fallible counterpart of [`ridge_regression_fit`]: same fit on valid input, with
+/// [`RidgeResult::error`] always `None`.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `x` is empty or `y` has not one value per row.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `lambda` is negative.
+/// * [`FdarError::ComputationFailed`] if the solver fails.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::regression::{ridge_regression_fit, try_ridge_regression_fit};
+///
+/// let x = FdMatrix::from_column_major(vec![0.0, 1.0, 2.0, 3.0], 4, 1).unwrap();
+/// let y = [1.0, 3.0, 5.0, 7.0];
+/// let fit = try_ridge_regression_fit(&x, &y, 1e-9, true).unwrap();
+/// assert!((fit.coefficients[0] - 2.0).abs() < 1e-6);
+///
+/// assert!(try_ridge_regression_fit(&x, &y[..3], 1e-9, true).is_err());
+/// assert!(ridge_regression_fit(&x, &y[..3], 1e-9, true).intercept.is_nan());
+/// ```
+#[cfg(feature = "linalg")]
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_ridge_regression_fit(
+    x: &FdMatrix,
+    y: &[f64],
+    lambda: f64,
+    with_intercept: bool,
+) -> Result<RidgeResult, FdarError> {
+    let (n, m) = x.shape();
     // The solver panics or returns NaN coefficients on non-finite input.
-    let finite = check_finite_input(x.as_slice(), "x")
-        .and_then(|()| check_finite_input(y, "y"))
-        .and_then(|()| check_finite_input(&[lambda], "lambda"));
-    if let Err(e) = finite {
-        return RidgeResult {
-            coefficients: Vec::new(),
-            intercept: 0.0,
-            fitted_values: Vec::new(),
-            residuals: Vec::new(),
-            r_squared: 0.0,
-            lambda,
-            error: Some(e.to_string()),
-        };
-    }
+    check_curves(x, 1, "x")?;
+    check_length(y.len(), n, "y")?;
+    check_finite_input(y, "y")?;
+    check_not_negative(lambda, "lambda")?;
 
     // Convert to faer Mat format
     let x_faer = faer::Mat::from_fn(n, m, |i, j| x[(i, j)]);
@@ -984,20 +1007,12 @@ pub fn ridge_regression_fit(
         .lambda(lambda)
         .build();
 
-    let fitted = match regressor.fit(&x_faer, &y_faer) {
-        Ok(f) => f,
-        Err(e) => {
-            return RidgeResult {
-                coefficients: Vec::new(),
-                intercept: 0.0,
-                fitted_values: Vec::new(),
-                residuals: Vec::new(),
-                r_squared: 0.0,
-                lambda,
-                error: Some(format!("Fit failed: {e:?}")),
-            }
-        }
-    };
+    let fitted = regressor
+        .fit(&x_faer, &y_faer)
+        .map_err(|e| FdarError::ComputationFailed {
+            operation: "ridge regression",
+            detail: format!("{e:?}"),
+        })?;
 
     // Extract coefficients
     let coefs = fitted.coefficients();
@@ -1033,7 +1048,7 @@ pub fn ridge_regression_fit(
         0.0
     };
 
-    RidgeResult {
+    Ok(RidgeResult {
         coefficients,
         intercept,
         fitted_values,
@@ -1041,7 +1056,7 @@ pub fn ridge_regression_fit(
         r_squared,
         lambda,
         error: None,
-    }
+    })
 }
 
 #[cfg(test)]

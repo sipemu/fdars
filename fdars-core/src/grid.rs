@@ -18,14 +18,30 @@ pub(crate) fn validate_argvals(argvals: &[f64], m: usize) -> Result<(), FdarErro
             actual: format!("{} elements", argvals.len()),
         });
     }
-    crate::linalg::check_finite_input(argvals, "argvals")?;
-    if let Some(j) = argvals.windows(2).position(|w| w[1] <= w[0]) {
+    validate_points(argvals, m, "argvals")
+}
+
+/// [`validate_argvals`] for a grid passed under another name.
+pub(crate) fn validate_points(
+    points: &[f64],
+    m: usize,
+    parameter: &'static str,
+) -> Result<(), FdarError> {
+    if points.len() != m {
+        return Err(FdarError::InvalidDimension {
+            parameter,
+            expected: format!("{m} elements"),
+            actual: format!("{} elements", points.len()),
+        });
+    }
+    crate::linalg::check_finite_input(points, parameter)?;
+    if let Some(j) = points.windows(2).position(|w| w[1] <= w[0]) {
         return Err(FdarError::InvalidParameter {
-            parameter: "argvals",
+            parameter,
             message: format!(
                 "must be strictly increasing, got {} followed by {} at index {j}",
-                argvals[j],
-                argvals[j + 1]
+                points[j],
+                points[j + 1]
             ),
         });
     }

@@ -2,6 +2,7 @@
 
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::utility::check_not_zero;
 
 use crate::dim::Dim;
 
@@ -240,7 +241,37 @@ fn hausdorff_cross_1d_impl(data1: &FdMatrix, data2: &FdMatrix, argvals: &[f64]) 
 }
 
 /// Compute Hausdorff distance between two 3D point clouds.
+///
+/// The clouds may have different numbers of points. An empty cloud and NaN or infinite coordinates
+/// give NaN; [`try_hausdorff_3d`] returns an error instead.
 pub fn hausdorff_3d(points1: &[(f64, f64, f64)], points2: &[(f64, f64, f64)]) -> f64 {
+    try_hausdorff_3d(points1, points2).unwrap_or(f64::NAN)
+}
+
+/// Fallible counterpart of [`hausdorff_3d`]: same distance on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if a cloud has no points.
+/// * [`FdarError::InvalidParameter`] if a coordinate is NaN or infinite.
+pub fn try_hausdorff_3d(
+    points1: &[(f64, f64, f64)],
+    points2: &[(f64, f64, f64)],
+) -> Result<f64, FdarError> {
+    for (points, parameter) in [(points1, "points1"), (points2, "points2")] {
+        check_not_zero(points.len(), parameter)?;
+        let finite = |p: &(f64, f64, f64)| p.0.is_finite() && p.1.is_finite() && p.2.is_finite();
+        if let Some(i) = points.iter().position(|p| !finite(p)) {
+            return Err(FdarError::InvalidParameter {
+                parameter,
+                message: format!("must be finite, got {:?} at index {i}", points[i]),
+            });
+        }
+    }
+    Ok(hausdorff_3d_unchecked(points1, points2))
+}
+
+fn hausdorff_3d_unchecked(points1: &[(f64, f64, f64)], points2: &[(f64, f64, f64)]) -> f64 {
     let h12 = points1
         .iter()
         .map(|p1| {
@@ -303,7 +334,7 @@ fn hausdorff_self_2d_impl(data: &FdMatrix, argvals_s: &[f64], argvals_t: &[f64])
         return FdMatrix::zeros(0, 0);
     }
     let surfaces = extract_surfaces(data, argvals_s, argvals_t);
-    self_distance_matrix(n, |i, j| hausdorff_3d(&surfaces[i], &surfaces[j]))
+    self_distance_matrix(n, |i, j| hausdorff_3d_unchecked(&surfaces[i], &surfaces[j]))
 }
 
 /// Compute Hausdorff cross-distance for 2D surfaces.
@@ -322,5 +353,7 @@ fn hausdorff_cross_2d_impl(
     }
     let surfaces1 = extract_surfaces(data1, argvals_s, argvals_t);
     let surfaces2 = extract_surfaces(data2, argvals_s, argvals_t);
-    cross_distance_matrix(n1, n2, |i, j| hausdorff_3d(&surfaces1[i], &surfaces2[j]))
+    cross_distance_matrix(n1, n2, |i, j| {
+        hausdorff_3d_unchecked(&surfaces1[i], &surfaces2[j])
+    })
 }

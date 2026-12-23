@@ -92,6 +92,8 @@
 use std::ops::{Add, AddAssign, Div, Mul, MulAssign, Neg, Sub, SubAssign};
 
 use super::Scalar;
+use crate::error::FdarError;
+use crate::utility::check_length;
 
 impl Scalar for f64 {
     #[inline]
@@ -531,11 +533,8 @@ pub fn jacobian<F: Fn(&[Dual]) -> Vec<Dual>>(f: F, x: &[f64]) -> (Vec<f64>, Vec<
 ///
 /// Each input `j` is lifted to `Dual { value: x[j], tangent: direction[j] }`, so
 /// the returned tangent is `∇f(x) · direction`. Requires
-/// `direction.len() == x.len()` (asserted).
-///
-/// # Panics
-///
-/// Panics if `direction.len() != x.len()`.
+/// `direction.len() == x.len()`; otherwise both results are NaN and `f` is not called
+/// ([`try_directional_derivative`] returns an error instead).
 ///
 /// ```
 /// use fdars_core::autodiff::{directional_derivative, Dual};
@@ -551,17 +550,26 @@ pub fn directional_derivative<F: Fn(&[Dual]) -> Dual>(
     x: &[f64],
     direction: &[f64],
 ) -> (f64, f64) {
-    assert_eq!(
-        direction.len(),
-        x.len(),
-        "direction length must match input length"
-    );
+    try_directional_derivative(f, x, direction).unwrap_or((f64::NAN, f64::NAN))
+}
+
+/// Fallible counterpart of [`directional_derivative`].
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `direction` and `x` have different lengths.
+pub fn try_directional_derivative<F: Fn(&[Dual]) -> Dual>(
+    f: F,
+    x: &[f64],
+    direction: &[f64],
+) -> Result<(f64, f64), FdarError> {
+    check_length(direction.len(), x.len(), "direction")?;
     let duals: Vec<Dual> = x
         .iter()
         .zip(direction.iter())
         .map(|(&value, &tangent)| Dual { value, tangent })
         .collect();
-    f(&duals).extract()
+    Ok(f(&duals).extract())
 }
 
 #[cfg(test)]

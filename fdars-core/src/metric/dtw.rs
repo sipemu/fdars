@@ -2,6 +2,7 @@
 
 use crate::dim::Dim;
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::utility::check_positive;
 
@@ -43,7 +44,42 @@ fn dtw_dp_loop(x: &[f64], y: &[f64], w: usize, cost_fn: impl Fn(f64, f64) -> f64
 /// Compute DTW distance between two time series using two-row DP.
 ///
 /// Uses O(m) memory instead of O(nm) by keeping only two rows of the DP table.
+///
+/// The series may have different lengths. If the window `w` admits no path (`w = 0`, or too
+/// small for the difference of the lengths) the distance is `+inf`. An empty series, a NaN or
+/// infinite value and an order `p` that is not finite and positive give NaN;
+/// [`try_dtw_distance`] returns an error instead.
 pub fn dtw_distance(x: &[f64], y: &[f64], p: f64, w: usize) -> f64 {
+    try_dtw_distance(x, y, p, w).unwrap_or(f64::NAN)
+}
+
+/// Fallible counterpart of [`dtw_distance`]: same distance on valid input, `+inf` included.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if a series is empty.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `p` is not finite and
+///   positive.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::metric::{dtw_distance, try_dtw_distance};
+///
+/// // Series of different lengths are valid.
+/// assert_eq!(try_dtw_distance(&[0.0, 1.0, 1.0], &[0.0, 1.0], 2.0, 3).unwrap(), 0.0);
+///
+/// assert!(try_dtw_distance(&[], &[0.0, 1.0], 2.0, 3).is_err());
+/// assert!(dtw_distance(&[], &[0.0, 1.0], 2.0, 3).is_nan());
+/// ```
+pub fn try_dtw_distance(x: &[f64], y: &[f64], p: f64, w: usize) -> Result<f64, FdarError> {
+    validate_dtw_inputs(x, y, p)?;
+    Ok(dtw_distance_unchecked(x, y, p, w))
+}
+
+fn dtw_distance_unchecked(x: &[f64], y: &[f64], p: f64, w: usize) -> f64 {
+    // Wider windows change nothing; the band bounds would overflow.
+    let w = w.min(x.len() + y.len());
     if (p - 2.0).abs() < 1e-14 {
         dtw_dp_loop(x, y, w, |a, b| {
             let d = a - b;
@@ -80,7 +116,7 @@ pub(crate) fn dtw_self_1d(data: &FdMatrix, p: f64, w: usize) -> FdMatrix {
         return FdMatrix::zeros(0, 0);
     }
     let rows: Vec<Vec<f64>> = (0..n).map(|i| data.row(i)).collect();
-    self_distance_matrix(n, |i, j| dtw_distance(&rows[i], &rows[j], p, w))
+    self_distance_matrix(n, |i, j| dtw_distance_unchecked(&rows[i], &rows[j], p, w))
 }
 
 /// Compute DTW cross-distance matrix.
@@ -92,7 +128,9 @@ pub(crate) fn dtw_cross_1d(data1: &FdMatrix, data2: &FdMatrix, p: f64, w: usize)
     }
     let rows1: Vec<Vec<f64>> = (0..n1).map(|i| data1.row(i)).collect();
     let rows2: Vec<Vec<f64>> = (0..n2).map(|i| data2.row(i)).collect();
-    cross_distance_matrix(n1, n2, |i, j| dtw_distance(&rows1[i], &rows2[j], p, w))
+    cross_distance_matrix(n1, n2, |i, j| {
+        dtw_distance_unchecked(&rows1[i], &rows2[j], p, w)
+    })
 }
 
 /// DTW self-distance matrix via a unified [`Dim`] dispatch.
@@ -255,7 +293,8 @@ pub(super) fn validate_dtw_inputs(x: &[f64], y: &[f64], p: f64) -> Result<(), Fd
             message: format!("must be finite and > 0, got {p}"),
         });
     }
-    Ok(())
+    check_finite_input(x, "x")?;
+    check_finite_input(y, "y")
 }
 
 /// Fill one DP row over the admissible 0-based columns `[lo, hi)`.

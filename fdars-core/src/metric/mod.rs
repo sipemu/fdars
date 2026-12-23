@@ -201,7 +201,7 @@ pub use deriv::{deriv_cross, deriv_self, try_deriv_cross, try_deriv_self};
 pub use dtw::{
     dtw_cross, dtw_distance, dtw_distance_multivariate, dtw_distance_windowed,
     dtw_pairwise_distance_multivariate, dtw_path, dtw_path_multivariate, dtw_self, try_dtw_cross,
-    try_dtw_self, DtwPath,
+    try_dtw_distance, try_dtw_self, DtwPath,
 };
 pub use dtw_lb::{
     dtw_distance_early_abandon, dtw_k_nearest_neighbors, dtw_nearest_neighbor, lb_enhanced,
@@ -238,11 +238,12 @@ pub use elastic_family::{
 };
 pub use fourier::{fourier_cross, fourier_self, try_fourier_cross, try_fourier_self};
 pub use gak::{
-    gak, gak_gram_matrix, gak_gram_predict, gak_gram_train, gak_triangular, sigma_gak, GakConfig,
-    GakGramTrain,
+    gak, gak_gram_matrix, gak_gram_predict, gak_gram_train, gak_triangular, sigma_gak, try_gak,
+    try_sigma_gak, GakConfig, GakGramTrain,
 };
 pub use hausdorff::{
-    hausdorff_3d, hausdorff_cross, hausdorff_self, try_hausdorff_cross, try_hausdorff_self,
+    hausdorff_3d, hausdorff_cross, hausdorff_self, try_hausdorff_3d, try_hausdorff_cross,
+    try_hausdorff_self,
 };
 pub use hshift::{hshift_cross, hshift_self, try_hshift_cross, try_hshift_self};
 pub use kl::{kl_cross, kl_self, try_kl_cross, try_kl_self};
@@ -252,9 +253,11 @@ pub use sbd::{sbd, sbd_distance_matrix, SbdResult};
 pub use soft_dtw::{
     soft_dtw_alignment, soft_dtw_barycenter, soft_dtw_barycenter_with_config, soft_dtw_cross,
     soft_dtw_distance, soft_dtw_distance_generic, soft_dtw_distance_windowed, soft_dtw_div_cross,
-    soft_dtw_div_self, soft_dtw_divergence, soft_dtw_self, try_soft_dtw_cross,
-    try_soft_dtw_div_cross, try_soft_dtw_div_self, try_soft_dtw_self, SoftDtwAlignment,
-    SoftDtwBarycenterConfig, SoftDtwBarycenterResult,
+    soft_dtw_div_self, soft_dtw_divergence, soft_dtw_self, try_soft_dtw_barycenter,
+    try_soft_dtw_barycenter_with_config, try_soft_dtw_cross, try_soft_dtw_distance,
+    try_soft_dtw_distance_generic, try_soft_dtw_div_cross, try_soft_dtw_div_self,
+    try_soft_dtw_divergence, try_soft_dtw_self, SoftDtwAlignment, SoftDtwBarycenterConfig,
+    SoftDtwBarycenterResult,
 };
 pub use window::DtwWindow;
 

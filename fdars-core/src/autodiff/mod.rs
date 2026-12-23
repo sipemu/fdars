@@ -123,5 +123,5 @@ mod reverse;
 //   autodiff::diff, autodiff::grad, autodiff::jacobian,
 //   autodiff::directional_derivative, autodiff::vjp
 // ---------------------------------------------------------------------------
-pub use forward::{diff, directional_derivative, grad, jacobian, Dual};
+pub use forward::{diff, directional_derivative, grad, jacobian, try_directional_derivative, Dual};
 pub use reverse::{vjp, Var};

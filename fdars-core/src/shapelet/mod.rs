@@ -32,5 +32,7 @@ pub use classifier::{
     shapelet_classifier_fit, ShapeletClassifier, ShapeletClassifierConfig, ShapeletClassifierFit,
 };
 pub use discovery::{discover_shapelets, QualityMeasure, ShapeletDiscoveryConfig, ShapeletSet};
-pub use distance::{shapelet_distance, z_normalize_into, z_normalize_window, Shapelet};
+pub use distance::{
+    shapelet_distance, try_z_normalize_into, z_normalize_into, z_normalize_window, Shapelet,
+};
 pub use transform::{shapelet_transform, shapelet_transform_fit, ShapeletTransformFit};

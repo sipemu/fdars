@@ -7,8 +7,10 @@ use crate::autodiff::Scalar;
 use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
-use crate::utility::check_positive;
+use crate::new_data::{check_finite_curve, nan_scalar};
+use crate::utility::{check_curves, check_positive};
 use rand::prelude::*;
 use rand::rngs::StdRng;
 use rand_distr::Normal;
@@ -206,8 +208,36 @@ fn soft_dtw_distance_inner<S: Scalar>(x: &[S], y: &[S], gamma: f64) -> S {
 /// * `x` - First time series
 /// * `y` - Second time series
 /// * `gamma` - Smoothing parameter (> 0). Smaller = closer to hard DTW.
+///
+/// The series may have different lengths. An empty series, a NaN or infinite value and a `gamma`
+/// that is not finite and positive give NaN; [`try_soft_dtw_distance`] returns an error instead.
 pub fn soft_dtw_distance(x: &[f64], y: &[f64], gamma: f64) -> f64 {
-    soft_dtw_distance_inner(x, y, gamma)
+    try_soft_dtw_distance(x, y, gamma).unwrap_or(f64::NAN)
+}
+
+/// Fallible counterpart of [`soft_dtw_distance`]: same distance on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if a series is empty.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `gamma` is not finite and
+///   positive.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::metric::{soft_dtw_distance, try_soft_dtw_distance};
+///
+/// let (x, y) = ([0.0, 1.0, 2.0], [0.0, 2.0]);
+/// let d = try_soft_dtw_distance(&x, &y, 1.0).unwrap();
+/// assert_eq!(d, soft_dtw_distance(&x, &y, 1.0));
+///
+/// assert!(try_soft_dtw_distance(&x, &y, 0.0).is_err());
+/// assert!(soft_dtw_distance(&x, &y, 0.0).is_nan());
+/// ```
+pub fn try_soft_dtw_distance(x: &[f64], y: &[f64], gamma: f64) -> Result<f64, FdarError> {
+    validate_sdtw_inputs(x, y, gamma)?;
+    Ok(soft_dtw_distance_inner(x, y, gamma))
 }
 
 /// Differentiable soft-DTW distance, generic over the [`Scalar`] substrate.
@@ -228,19 +258,51 @@ pub fn soft_dtw_distance(x: &[f64], y: &[f64], gamma: f64) -> f64 {
 /// * `x` - First time series (`&[S]`)
 /// * `y` - Second time series (`&[S]`)
 /// * `gamma` - Smoothing parameter (> 0). Smaller = closer to hard DTW.
+///
+/// Input that [`try_soft_dtw_distance_generic`] rejects gives NaN with a NaN gradient.
 pub fn soft_dtw_distance_generic<S: Scalar>(x: &[S], y: &[S], gamma: f64) -> S {
-    soft_dtw_distance_inner(x, y, gamma)
+    try_soft_dtw_distance_generic(x, y, gamma).unwrap_or_else(|_| nan_scalar(x) + nan_scalar(y))
+}
+
+/// Fallible counterpart of [`soft_dtw_distance_generic`]: same distance and gradient on valid
+/// input.
+///
+/// # Errors
+///
+/// As [`try_soft_dtw_distance`].
+pub fn try_soft_dtw_distance_generic<S: Scalar>(
+    x: &[S],
+    y: &[S],
+    gamma: f64,
+) -> Result<S, FdarError> {
+    check_sdtw_params(x.len(), y.len(), gamma)?;
+    check_finite_curve(x, "x")?;
+    check_finite_curve(y, "y")?;
+    Ok(soft_dtw_distance_inner(x, y, gamma))
 }
 
 /// Compute Soft-DTW divergence: `sdtw(x,y) - 0.5*(sdtw(x,x) + sdtw(y,y))`.
 ///
 /// The divergence is non-negative and equals zero when x == y, making it
 /// a proper discrepancy measure (unlike raw Soft-DTW which can be negative).
+///
+/// Invalid input gives NaN as in [`soft_dtw_distance`]; [`try_soft_dtw_divergence`] returns an
+/// error instead.
 pub fn soft_dtw_divergence(x: &[f64], y: &[f64], gamma: f64) -> f64 {
-    let xy = soft_dtw_distance(x, y, gamma);
-    let xx = soft_dtw_distance(x, x, gamma);
-    let yy = soft_dtw_distance(y, y, gamma);
-    xy - 0.5 * (xx + yy)
+    try_soft_dtw_divergence(x, y, gamma).unwrap_or(f64::NAN)
+}
+
+/// Fallible counterpart of [`soft_dtw_divergence`]: same value on valid input.
+///
+/// # Errors
+///
+/// As [`try_soft_dtw_distance`].
+pub fn try_soft_dtw_divergence(x: &[f64], y: &[f64], gamma: f64) -> Result<f64, FdarError> {
+    validate_sdtw_inputs(x, y, gamma)?;
+    let xy = soft_dtw_distance_inner(x, y, gamma);
+    let xx = soft_dtw_distance_inner(x, x, gamma);
+    let yy = soft_dtw_distance_inner(y, y, gamma);
+    Ok(xy - 0.5 * (xx + yy))
 }
 
 /// Compute Soft-DTW self-distance matrix (symmetric n x n).
@@ -253,10 +315,11 @@ pub(crate) fn soft_dtw_self_1d(data: &FdMatrix, gamma: f64) -> FdMatrix {
         return FdMatrix::zeros(0, 0);
     }
     let rows: Vec<Vec<f64>> = crate::helpers::extract_curves(data);
-    let mut dist = self_distance_matrix(n, |i, j| soft_dtw_distance(&rows[i], &rows[j], gamma));
+    let mut dist =
+        self_distance_matrix(n, |i, j| soft_dtw_distance_inner(&rows[i], &rows[j], gamma));
     // Fill diagonal: sdtw(x, x) is typically negative for finite gamma
     for i in 0..n {
-        dist[(i, i)] = soft_dtw_distance(&rows[i], &rows[i], gamma);
+        dist[(i, i)] = soft_dtw_distance_inner(&rows[i], &rows[i], gamma);
     }
     dist
 }
@@ -271,7 +334,7 @@ pub(crate) fn soft_dtw_cross_1d(data1: &FdMatrix, data2: &FdMatrix, gamma: f64) 
     let rows1: Vec<Vec<f64>> = crate::helpers::extract_curves(data1);
     let rows2: Vec<Vec<f64>> = crate::helpers::extract_curves(data2);
     cross_distance_matrix(n1, n2, |i, j| {
-        soft_dtw_distance(&rows1[i], &rows2[j], gamma)
+        soft_dtw_distance_inner(&rows1[i], &rows2[j], gamma)
     })
 }
 
@@ -284,10 +347,10 @@ pub(crate) fn soft_dtw_div_self_1d(data: &FdMatrix, gamma: f64) -> FdMatrix {
     let rows: Vec<Vec<f64>> = crate::helpers::extract_curves(data);
     // Pre-compute self-distances for divergence
     let self_dists: Vec<f64> = iter_maybe_parallel!(0..n)
-        .map(|i| soft_dtw_distance(&rows[i], &rows[i], gamma))
+        .map(|i| soft_dtw_distance_inner(&rows[i], &rows[i], gamma))
         .collect();
     self_distance_matrix(n, |i, j| {
-        let xy = soft_dtw_distance(&rows[i], &rows[j], gamma);
+        let xy = soft_dtw_distance_inner(&rows[i], &rows[j], gamma);
         xy - 0.5 * (self_dists[i] + self_dists[j])
     })
 }
@@ -302,13 +365,13 @@ pub(crate) fn soft_dtw_div_cross_1d(data1: &FdMatrix, data2: &FdMatrix, gamma: f
     let rows1: Vec<Vec<f64>> = crate::helpers::extract_curves(data1);
     let rows2: Vec<Vec<f64>> = crate::helpers::extract_curves(data2);
     let self1: Vec<f64> = iter_maybe_parallel!(0..n1)
-        .map(|i| soft_dtw_distance(&rows1[i], &rows1[i], gamma))
+        .map(|i| soft_dtw_distance_inner(&rows1[i], &rows1[i], gamma))
         .collect();
     let self2: Vec<f64> = iter_maybe_parallel!(0..n2)
-        .map(|j| soft_dtw_distance(&rows2[j], &rows2[j], gamma))
+        .map(|j| soft_dtw_distance_inner(&rows2[j], &rows2[j], gamma))
         .collect();
     cross_distance_matrix(n1, n2, |i, j| {
-        let xy = soft_dtw_distance(&rows1[i], &rows2[j], gamma);
+        let xy = soft_dtw_distance_inner(&rows1[i], &rows2[j], gamma);
         xy - 0.5 * (self1[i] + self2[j])
     })
 }
@@ -696,7 +759,7 @@ fn eval_obj_and_grad(
     }
     let mut f = 0.0_f64;
     for row in rows {
-        f += soft_dtw_distance(bary, row, gamma);
+        f += soft_dtw_distance_inner(bary, row, gamma);
         soft_dtw_accumulate_gradient_and_weight(bary, row, gamma, g, w_scratch);
     }
     f
@@ -785,7 +848,7 @@ fn backtrack_armijo(
             .collect();
         let f_new: f64 = rows
             .iter()
-            .map(|r| soft_dtw_distance(&x_new, r, gamma_sdtw))
+            .map(|r| soft_dtw_distance_inner(&x_new, r, gamma_sdtw))
             .sum();
         if f_new <= f0 + c1 * alpha * slope {
             return (alpha, f_new);
@@ -801,7 +864,7 @@ fn backtrack_armijo(
         .collect();
     let f_new: f64 = rows
         .iter()
-        .map(|r| soft_dtw_distance(&x_new, r, gamma_sdtw))
+        .map(|r| soft_dtw_distance_inner(&x_new, r, gamma_sdtw))
         .sum();
     (alpha_min, f_new)
 }
@@ -1064,7 +1127,7 @@ pub(crate) fn soft_dtw_barycenter_multirestart(
         // Compute total soft-DTW cost for this restart's barycenter
         let total: f64 = rows
             .iter()
-            .map(|r| soft_dtw_distance(&result.barycenter, r, gamma))
+            .map(|r| soft_dtw_distance_inner(&result.barycenter, r, gamma))
             .sum();
 
         // Strictly-less comparison: ties go to the earlier (lower-index) restart
@@ -1105,10 +1168,9 @@ pub(crate) fn soft_dtw_barycenter_multirestart(
 /// [`SoftDtwBarycenterResult`] containing the barycenter, iteration count, and convergence flag.
 ///
 /// # Notes
-/// `gamma` is clamped defensively: non-positive or non-finite values return the pointwise-mean
-/// barycenter immediately (n_iter=0, converged=false) to avoid NaN propagation. Strict
-/// `InvalidParameter` validation for gamma is deferred to the Phase 103 `Result`-returning
-/// config entry point (SDTW-03).
+/// Input that [`try_soft_dtw_barycenter`] rejects (no curves, a NaN or infinite value, a `gamma`
+/// that is not finite and positive, a NaN `tol`) gives a barycenter of NaN with `n_iter = 0` and
+/// `converged = false`.
 ///
 /// This function delegates to `soft_dtw_barycenter_multirestart` with `n_restarts=1, seed=0`,
 /// ensuring bit-identical output to `soft_dtw_barycenter_with_config` when `config.n_restarts=1`
@@ -1120,7 +1182,60 @@ pub fn soft_dtw_barycenter(
     max_iter: usize,
     tol: f64,
 ) -> SoftDtwBarycenterResult {
-    soft_dtw_barycenter_multirestart(data, gamma, max_iter, tol, 1, 0)
+    try_soft_dtw_barycenter(data, gamma, max_iter, tol).unwrap_or_else(|_| nan_barycenter(data))
+}
+
+/// Fallible counterpart of [`soft_dtw_barycenter`]: same result on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are no curves or no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `gamma` is not finite and
+///   positive, or `tol` is NaN.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{soft_dtw_barycenter, try_soft_dtw_barycenter};
+///
+/// let data = FdMatrix::from_column_major(vec![0.0, 1.0, 1.0, 2.0, 2.0, 3.0], 2, 3).unwrap();
+/// let b = try_soft_dtw_barycenter(&data, 1.0, 20, 1e-6).unwrap();
+/// assert_eq!(b, soft_dtw_barycenter(&data, 1.0, 20, 1e-6));
+///
+/// assert!(try_soft_dtw_barycenter(&data, -1.0, 20, 1e-6).is_err());
+/// assert!(soft_dtw_barycenter(&data, -1.0, 20, 1e-6).barycenter[0].is_nan());
+/// ```
+pub fn try_soft_dtw_barycenter(
+    data: &FdMatrix,
+    gamma: f64,
+    max_iter: usize,
+    tol: f64,
+) -> Result<SoftDtwBarycenterResult, FdarError> {
+    check_barycenter_inputs(data, gamma, tol)?;
+    Ok(soft_dtw_barycenter_multirestart(
+        data, gamma, max_iter, tol, 1, 0,
+    ))
+}
+
+fn check_barycenter_inputs(data: &FdMatrix, gamma: f64, tol: f64) -> Result<(), FdarError> {
+    check_curves(data, 1, "data")?;
+    check_positive(gamma, "gamma")?;
+    if !tol.is_nan() {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter: "tol",
+        message: "must not be NaN".to_string(),
+    })
+}
+
+fn nan_barycenter(data: &FdMatrix) -> SoftDtwBarycenterResult {
+    SoftDtwBarycenterResult {
+        barycenter: vec![f64::NAN; data.ncols()],
+        n_iter: 0,
+        converged: false,
+    }
 }
 
 /// Compute the Soft-DTW barycenter using a [`SoftDtwBarycenterConfig`] for all tuning parameters.
@@ -1141,7 +1256,8 @@ pub fn soft_dtw_barycenter(
 ///
 /// # Returns
 /// [`SoftDtwBarycenterResult`] containing the barycenter (length m), iteration count, and
-/// convergence flag of the winning restart.
+/// convergence flag of the winning restart. Invalid input gives NaN as in
+/// [`soft_dtw_barycenter`]; [`try_soft_dtw_barycenter_with_config`] returns an error instead.
 ///
 /// # Example
 /// ```rust
@@ -1175,14 +1291,27 @@ pub fn soft_dtw_barycenter_with_config(
     data: &FdMatrix,
     config: &SoftDtwBarycenterConfig,
 ) -> SoftDtwBarycenterResult {
-    soft_dtw_barycenter_multirestart(
+    try_soft_dtw_barycenter_with_config(data, config).unwrap_or_else(|_| nan_barycenter(data))
+}
+
+/// Fallible counterpart of [`soft_dtw_barycenter_with_config`]: same result on valid input.
+///
+/// # Errors
+///
+/// As [`try_soft_dtw_barycenter`].
+pub fn try_soft_dtw_barycenter_with_config(
+    data: &FdMatrix,
+    config: &SoftDtwBarycenterConfig,
+) -> Result<SoftDtwBarycenterResult, FdarError> {
+    check_barycenter_inputs(data, config.gamma, config.tol)?;
+    Ok(soft_dtw_barycenter_multirestart(
         data,
         config.gamma,
         config.max_iter,
         config.tol,
         config.n_restarts,
         config.seed,
-    )
+    ))
 }
 
 // ---------------------------------------------------------------------------
@@ -1211,11 +1340,18 @@ pub struct SoftDtwAlignment {
 
 /// Validate the shared inputs of the windowed soft-DTW entry points.
 fn validate_sdtw_inputs(x: &[f64], y: &[f64], gamma: f64) -> Result<(), FdarError> {
-    if x.is_empty() || y.is_empty() {
+    check_sdtw_params(x.len(), y.len(), gamma)?;
+    check_finite_input(x, "x")?;
+    check_finite_input(y, "y")
+}
+
+/// Require series that are not empty and a finite, positive `gamma`.
+fn check_sdtw_params(nx: usize, ny: usize, gamma: f64) -> Result<(), FdarError> {
+    if nx == 0 || ny == 0 {
         return Err(FdarError::InvalidDimension {
             parameter: "x/y",
             expected: "non-empty series".to_string(),
-            actual: format!("lengths {} and {}", x.len(), y.len()),
+            actual: format!("lengths {nx} and {ny}"),
         });
     }
     if !(gamma.is_finite() && gamma > 0.0) {
@@ -1382,7 +1518,7 @@ pub fn soft_dtw_distance_windowed(
 ) -> Result<f64, FdarError> {
     validate_sdtw_inputs(x, y, gamma)?;
     if window == DtwWindow::None {
-        return Ok(soft_dtw_distance(x, y, gamma));
+        return Ok(soft_dtw_distance_inner(x, y, gamma));
     }
     let bounds = window.row_bounds(x.len(), y.len())?;
     let value = soft_dtw_value_masked(x, y, gamma, &bounds);

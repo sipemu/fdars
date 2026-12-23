@@ -6,9 +6,15 @@
 //! common metrics (L2 functional distance and Euclidean multivariate
 //! distance). A cross-distance helper is also included.
 
+use crate::error::FdarError;
+use crate::grid::validate_weight_grid;
 use crate::helpers::{l2_distance, simpsons_weights};
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::metric::checks::mark_curves;
+use crate::new_data::nan_matrix;
+use crate::utility::check_not_zero;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -63,8 +69,50 @@ where
 /// let mat = l2_distance_matrix(&data, &t);
 /// assert_eq!(mat.shape(), (5, 5));
 /// ```
+///
+/// A NaN or infinite value in a curve makes the distances of this curve NaN; an `argvals` that has
+/// not one finite, increasing value per column makes every distance NaN.
+/// [`try_l2_distance_matrix`] returns an error instead.
 #[must_use]
 pub fn l2_distance_matrix(data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
+    let n = data.nrows();
+    if validate_weight_grid(argvals, data.ncols()).is_err() {
+        return nan_matrix(n, n);
+    }
+    let mut dist = l2_matrix_unchecked(data, argvals);
+    mark_curves(&mut dist, data, data, f64::is_finite);
+    dist
+}
+
+/// Fallible counterpart of [`l2_distance_matrix`]: same distances on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are no evaluation points or `argvals` has not one
+///   value per column.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::distance::{l2_distance_matrix, try_l2_distance_matrix};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let data = FdMatrix::from_column_major(vec![0.0, 1.0, 0.0, 1.0, 0.0, 1.0], 2, 3).unwrap();
+/// let d = try_l2_distance_matrix(&data, &[0.0, 0.5, 1.0]).unwrap();
+/// assert!((d[(0, 1)] - 1.0).abs() < 1e-12);
+///
+/// assert!(try_l2_distance_matrix(&data, &[0.0, 1.0]).is_err());
+/// assert!(l2_distance_matrix(&data, &[0.0, 1.0])[(0, 1)].is_nan());
+/// ```
+pub fn try_l2_distance_matrix(data: &FdMatrix, argvals: &[f64]) -> Result<FdMatrix, FdarError> {
+    check_not_zero(data.ncols(), "data")?;
+    validate_weight_grid(argvals, data.ncols())?;
+    check_finite_input(data.as_slice(), "data")?;
+    Ok(l2_matrix_unchecked(data, argvals))
+}
+
+fn l2_matrix_unchecked(data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
     let weights = simpsons_weights(argvals);
     let n = data.nrows();
     pairwise_distance_matrix(n, |i, j| l2_distance(&data.row(i), &data.row(j), &weights))

@@ -9,7 +9,7 @@ use crate::matrix::FdMatrix;
 use crate::new_data::nan_matrix;
 
 /// Curves whose distances are computed, with the outcome of the checks of the other parameters.
-pub(super) struct Distances<'a> {
+pub(crate) struct Distances<'a> {
     data1: &'a FdMatrix,
     /// `None` for the distances within `data1`.
     data2: Option<&'a FdMatrix>,
@@ -110,7 +110,7 @@ impl<'a> Distances<'a> {
 
 /// Set the rows and columns of curves with a value that is not `usable` to NaN. This includes
 /// the diagonal of a self-distance matrix.
-pub(super) fn mark_curves(
+pub(crate) fn mark_curves(
     dist: &mut FdMatrix,
     rows: &FdMatrix,
     cols: &FdMatrix,

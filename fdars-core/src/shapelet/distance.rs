@@ -29,6 +29,8 @@
 //! producing `NaN`/`Inf`.
 
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
+use crate::utility::{check_length, check_not_zero};
 
 /// Standard-deviation floor for the constant-window guard.
 ///
@@ -44,23 +46,20 @@ const STD_EPS: f64 = 1e-12;
 /// std from deviations) rather than the unstable `E[X²] - E[X]²` form.
 ///
 /// **Constant-window guard:** if the population std is ≤ `1e-12` the window is
-/// treated as constant and `dst` is filled with zeros. The output is therefore
-/// always finite — never `NaN` or `Inf`.
+/// treated as constant and `dst` is filled with zeros. The output for finite input
+/// is therefore always finite — never `NaN` or `Inf`.
 ///
 /// This is the allocation-free variant intended for the hot sliding-window loop,
 /// where `dst` is a reused scratch buffer.
 ///
-/// # Panics
-///
-/// In debug builds, panics if `src.len() != dst.len()`. In release builds the
-/// shorter length is used (no out-of-bounds access).
+/// If `src` and `dst` have different lengths, or `src` has a NaN or infinite value, `dst` is filled
+/// with NaN; [`try_z_normalize_into`] returns an error instead.
 pub fn z_normalize_into(src: &[f64], dst: &mut [f64]) {
-    debug_assert_eq!(
-        src.len(),
-        dst.len(),
-        "z_normalize_into: src and dst length mismatch"
-    );
-    let n = src.len().min(dst.len());
+    if src.len() != dst.len() {
+        dst.fill(f64::NAN);
+        return;
+    }
+    let n = src.len();
     if n == 0 {
         return;
     }
@@ -89,6 +88,20 @@ pub fn z_normalize_into(src: &[f64], dst: &mut [f64]) {
     for i in 0..n {
         dst[i] = (src[i] - mean) * inv;
     }
+}
+
+/// Fallible counterpart of [`z_normalize_into`]. `dst` is unchanged on an error.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `src` is empty or `dst` has another length.
+/// * [`FdarError::InvalidParameter`] if a value of `src` is NaN or infinite.
+pub fn try_z_normalize_into(src: &[f64], dst: &mut [f64]) -> Result<(), FdarError> {
+    check_not_zero(src.len(), "src")?;
+    check_length(dst.len(), src.len(), "dst")?;
+    check_finite_input(src, "src")?;
+    z_normalize_into(src, dst);
+    Ok(())
 }
 
 /// Z-normalize a window slice, returning a freshly allocated vector.

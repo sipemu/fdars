@@ -39,6 +39,7 @@
 
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -202,8 +203,9 @@ pub(crate) fn loggak(x: &[f64], y: &[f64], sigma: f64) -> f64 {
 /// Returns the triangular-normalized kernel
 /// `exp(logGAK(x, y) - 0.5·(logGAK(x, x) + logGAK(y, y)))`, a value in `[0, 1]`
 /// with `gak(x, x) == 1`. Wholly dissimilar curves yield a value near `0`
-/// (never `NaN`/`Inf`). `sigma` must be `> 0`; a non-positive σ yields `0.0`
-/// (the matrix-level entry points validate σ up front and return an error).
+/// (never `NaN`/`Inf`). The curves may have different lengths. An empty curve, a NaN or infinite
+/// value and a `sigma` that is not finite and positive give NaN; [`try_gak`] returns an error
+/// instead.
 ///
 /// # Examples
 /// ```
@@ -219,13 +221,18 @@ pub(crate) fn loggak(x: &[f64], y: &[f64], sigma: f64) -> f64 {
 /// ```
 #[must_use]
 pub fn gak(x: &[f64], y: &[f64], sigma: f64) -> f64 {
-    if sigma <= 0.0 || x.is_empty() || y.is_empty() {
-        return 0.0;
-    }
-    let log_xy = loggak(x, y, sigma);
-    let log_xx = loggak(x, x, sigma);
-    let log_yy = loggak(y, y, sigma);
-    normalize_log(log_xy, log_xx, log_yy)
+    try_gak(x, y, sigma).unwrap_or(f64::NAN)
+}
+
+/// Fallible counterpart of [`gak`]: same similarity on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if a curve is empty.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `sigma` is not finite and
+///   positive.
+pub fn try_gak(x: &[f64], y: &[f64], sigma: f64) -> Result<f64, FdarError> {
+    gak_triangular(x, y, sigma, 0)
 }
 
 /// Normalized triangular Global Alignment Kernel (Cuturi 2011) with parameter `T`.
@@ -276,6 +283,8 @@ pub fn gak_triangular(
             message: format!("bandwidth must be finite and > 0, got {sigma}"),
         });
     }
+    check_finite_input(x, "x")?;
+    check_finite_input(y, "y")?;
     let log_xy = loggak_triangular(x, y, sigma, triangular);
     let log_xx = loggak_triangular(x, x, sigma, triangular);
     let log_yy = loggak_triangular(y, y, sigma, triangular);
@@ -307,8 +316,34 @@ fn normalize_log(log_xy: f64, log_xx: f64, log_yy: f64) -> f64 {
 /// `sqrt(median_length)`; fdars uses the exact median of full-curve Euclidean
 /// distances (deterministic, no RNG), which yields an equivalently healthy
 /// bandwidth for the fixed-length `FdMatrix` layout.
+///
+/// Fewer than 2 curves, no evaluation points and NaN or infinite values give NaN;
+/// [`try_sigma_gak`] returns an error instead.
 #[must_use]
 pub fn sigma_gak(data: &FdMatrix) -> f64 {
+    try_sigma_gak(data).unwrap_or(f64::NAN)
+}
+
+/// Fallible counterpart of [`sigma_gak`]: same bandwidth on valid input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are fewer than 2 curves or no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite.
+pub fn try_sigma_gak(data: &FdMatrix) -> Result<f64, FdarError> {
+    if data.nrows() < 2 || data.ncols() == 0 {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data",
+            expected: "at least 2 curves and 1 evaluation point".to_string(),
+            actual: format!("{} x {}", data.nrows(), data.ncols()),
+        });
+    }
+    check_finite_input(data.as_slice(), "data")?;
+    Ok(median_distance(data))
+}
+
+/// Median distance between the curves, 1 if there is no pair.
+fn median_distance(data: &FdMatrix) -> f64 {
     const SIGMA_FLOOR: f64 = 1e-8;
     let n = data.nrows();
     let m = data.ncols();
@@ -404,9 +439,11 @@ fn build_train_gram(
         });
     }
 
+    check_finite_input(data.as_slice(), "data")?;
+
     let sigma = match config.sigma {
         Some(s) => s,
-        None => sigma_gak(data),
+        None => median_distance(data),
     };
     // Reject non-positive or NaN bandwidth (NaN fails the `> 0.0` test).
     if sigma.is_nan() || sigma <= 0.0 {
@@ -622,6 +659,8 @@ pub fn gak_gram_predict(train: &GakGramTrain, new_data: &FdMatrix) -> Result<FdM
             actual: format!("{m_test}"),
         });
     }
+
+    check_finite_input(new_data.as_slice(), "new_data")?;
 
     // Pre-collect test rows once (avoid repeated row materializations).
     let test_rows: Vec<Vec<f64>> = (0..n_test).map(|t| new_data.row(t)).collect();
