@@ -42,10 +42,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `try_predict`, and `FpcaResult` has `try_project_generic`.
 - `FpcPredictor` has methods `try_project`, `try_predict_from_scores` and `n_scalar_covariates`
   (default `None`: not known) (GH #117).
-- **`try_*` versions of the depth, distance, cluster-validity, outlier and utility functions that
-  do not return `Result`** (GH #118). They return `FdarError` for mismatched lengths, empty input,
-  invalid parameters and data with NaN, and otherwise the same values as the existing functions,
-  bit for bit.
+- **`try_*` versions of the functions that take data and do not return `Result`** (GH #118). They
+  return `FdarError` for mismatched lengths, empty input, invalid parameters, data with NaN and,
+  where a method needs even spacing, uneven grids. The error names the parameter. For valid input
+  they return the same values as the existing functions, bit for bit. What the existing functions
+  return for invalid input is under "Fixed".
   - Depth: `try_band`, `try_modified_band`, `try_modified_epigraph_index`, `try_fraiman_muniz`,
     `try_modal`, `try_modal_depth_generic`, `try_random_projection`,
     `try_random_projection_1d_seeded`, `try_random_tukey`, `try_random_tukey_1d_seeded`,
@@ -59,11 +60,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `try_detect_outliers_lrt`.
   - Utility: `try_integrate_simpson`, `try_inner_product`, `try_inner_product_matrix`,
     `try_compute_adot`, `try_pcvm_statistic`, `try_rp_stat`, `try_knn_predict`, `try_knn_loocv`.
-- **`try_*` versions of the seasonal, detrending, basis, smoothing, cross-validation, helper,
-  irregular-data, simulation, streaming-depth and equivalence functions that do not return
-  `Result`** (GH #118). They return `FdarError` for mismatched lengths, empty input, invalid
-  parameters, data with NaN and, where a method needs even spacing, uneven grids, and otherwise
-  the same values as the existing functions, bit for bit.
   - Seasonal: all functions of `seasonal` that take data, for example `try_estimate_period_fft`,
     `try_autoperiod`, `try_sazed`, `try_lomb_scargle`, `try_ssa`, `try_matrix_profile`,
     `try_detect_peaks`, `try_seasonal_strength_variance` and `try_classify_seasonality`.
@@ -89,10 +85,78 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     `try_from_reference` of the streaming reference states, `StreamingDepth::try_depth_one` and
     `try_depth_batch`, `RollingReference::try_push` and `try_mbd_one`, `try_equivalence_test`,
     `try_equivalence_test_one_sample`, `try_conformal_prediction_band`.
+  - Elastic alignment of pairs: `try_elastic_align_pair_banded`, `try_elastic_distance`,
+    `try_elastic_distance_banded`, `try_amplitude_distance`, `try_phase_distance_pair`,
+    `try_elastic_decomposition`, `try_diagnose_pairwise`; for curves in R^d
+    `try_elastic_align_pair_nd`, `try_elastic_distance_nd`, `try_srsf_transform_nd` and
+    `try_srsf_inverse_nd`.
+  - Elastic alignment of sets: `try_elastic_self_distance_matrix` and
+    `try_elastic_cross_distance_matrix` with their `_banded` and `_with_band` versions,
+    `try_amplitude_self_distance_matrix`, `try_phase_self_distance_matrix`, `try_karcher_mean` with
+    `_banded` and `_with_band`, `try_align_to_target`, `try_alignment_quality`,
+    `try_pairwise_consistency`, `try_tsrvf_transform` and `try_tsrvf_from_alignment` with their
+    `_with_method` versions, `try_tsrvf_inverse`.
+  - SRSFs and warps: `try_srsf_transform`, `try_srsf_inverse`, `try_reparameterize_curve`,
+    `try_compose_warps`, `try_warp_inverse_error`, `try_warp_complexity`, `try_warp_smoothness`,
+    `try_normalize_warp`, `try_invert_gamma`, `try_phase_distance`, `try_gam_to_psi`,
+    `try_gam_to_psi_smooth`, `try_psi_to_gam`, `try_inner_product_l2`, `try_l2_norm_l2`,
+    `try_exp_map_sphere`, `try_inv_exp_map_sphere`, `WarpOptimConfig::try_rbfgs_lambda_factor`,
+    and `try_registered_data` of `ExpFamRegistration` and `RegisterFpcaResult`.
+  - DTW and kernels: `try_dtw_distance`, `try_soft_dtw_distance`, `try_soft_dtw_divergence`,
+    `try_soft_dtw_barycenter`, `try_soft_dtw_barycenter_with_config`, `try_gak`, `try_sigma_gak`,
+    `try_hausdorff_3d`.
+  - Differentiable: `try_amplitude_distance_at_warp_generic`, `try_soft_dtw_distance_generic`,
+    `try_directional_derivative`.
+  - `try_detect_landmarks`, `try_l2_distance_matrix`, `try_z_normalize_into` and, with `linalg`,
+    `try_ridge_regression_fit`.
 - `rpd_depth_1d_seeded` is re-exported from the crate root (GH #118).
 
 ### Fixed
 
+- **Invalid input no longer gives results that look valid** (GH #118). This applies to the whole
+  crate; the next entries give the details by area. A function that does not return `Result` gives
+  NaN of the usual shape, one that returns `Option` gives `None`, and one that returns `Result` gives
+  an error. Results that cannot be NaN take the value that misleads least, for example
+  `converged = false`; the docs of each function name it. A few functions keep an older documented
+  result, such as an empty vector for empty input; their `try_*` version gives the error. Results for
+  valid input do not change, bit for bit, except where an entry says so.
+- **Elastic alignment, warping, landmark, DTW and kernel functions check their input** (GH #118).
+  - The elastic functions skipped NaN values, so a curve with NaN had a finite distance and a warp,
+    and was part of the Karcher mean. Now its distance, warp and aligned curve are NaN. In distance
+    matrices and `align_to_target` only the results of this curve are NaN;
+    `karcher_mean` and `tsrvf_transform` give NaN for everything and `converged = false`.
+  - The same functions give NaN for an `argvals` of the wrong length, or one that is not finite and
+    strictly increasing, for curves of different lengths, a negative `lambda` and a NaN band, and
+    `karcher_mean` for `max_iter = 0` and a NaN `tol`. They used parts of the data, gave zeros or
+    panicked. `elastic_align_pair` still treats a negative `lambda` as no penalty, and gives the
+    identity warp with a NaN distance for curves of different lengths.
+  - Elastic functions that return `Result` give an error for NaN or infinite data and invalid grids.
+    They gave plausible results: the `*_with_config` functions, `karcher_mean_nd`, `karcher_median`,
+    `robust_karcher_mean`, `elastic_depth`, `elastic_outlier_detection`, `elastic_boxplots`,
+    `elastic_dpmeans`, `lambda_cv`, `peak_persistence`, `transfer_alignment`, `curve_geodesic`,
+    `elastic_align_pair_multires`, `elastic_align_pair_closed`, `elastic_partial_match`,
+    `bayesian_align_pair`, `shape_mean`, `shape_distance`, `horiz_fpns`, `gauss_model`,
+    `warp_statistics`, `phase_boxplot`, `diagnose_alignment`, the registration scores,
+    `elastic_logistic`, the elastic changepoint tests, `elastic_spm_monitor` and others. Those that
+    compute a Karcher mean also reject `max_iter = 0` and a negative `lambda`.
+    `elastic_align_pair_constrained_with_config` still returns `Ok` for curves with NaN, but with a
+    NaN warp, curve and distance; its `try_*` version gives the error.
+  - `diagnose_pairwise` flags a pair that it cannot diagnose.
+  - The warp and sphere functions of `warping` give NaN for lengths that do not match and for NaN;
+    `invert_gamma` also for a warp that decreases or is constant.
+  - `landmark_register` and `detect_and_register` give NaN curves for an invalid grid. They returned
+    the curves unchanged, or registered them on the wrong grid.
+  - `dtw_distance`, `soft_dtw_distance`, `soft_dtw_divergence`, `soft_dtw_barycenter`, `gak`,
+    `sigma_gak` and `hausdorff_3d` give NaN for empty input, NaN and invalid parameters. They gave 0,
+    1, infinity or another plausible value. Series of different lengths are still valid, and a DTW
+    window that allows no path still gives infinity. `dtw_distance_windowed`, `gak_triangular`,
+    `gak_gram_matrix` and `gak_gram_predict` give an error for NaN. `dtw_distance` no longer
+    overflows for a very large window.
+  - `l2_distance_matrix` gives NaN for a grid that does not match, where it could panic;
+    `dbscan_fd` gives an error for data with NaN. `ridge_regression_fit` gives NaN for all numbers
+    where it reports an error, and reports a negative `lambda`; intercept and R² were 0.
+    `z_normalize_into` fills the output with NaN if the lengths differ, and `directional_derivative`
+    gives NaN; both panicked.
 - **Seasonal methods that need an even grid no longer answer on an uneven one** (GH #118). The FFT,
   the autocorrelation, the Hilbert and wavelet transforms and moving windows use only the mean step
   of `argvals`. For a true period of 2.5, `estimate_period_fft` gave values between 1.5 and 5.0
@@ -106,8 +170,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   which panicked. `smooth_basis_gcv`, `smooth_basis_aic`, `basis_nbasis_cv` and `pspline_fit_gcv`
   return `None` for such data.
 - **Seasonal, detrending, basis, smoothing, cross-validation and other functions give NaN for
-  invalid input instead of a plausible value or a panic** (GH #118). Results for valid input do not
-  change, bit for bit, except as noted.
+  invalid input instead of a plausible value or a panic** (GH #118).
   - Detrending a curve with NaN gives NaN for that curve; it gave a zero trend. `rss` is NaN if no
     trend could be fitted, not 0.
   - Seasonal strengths and amplitudes that cannot be computed are NaN, not 0.
@@ -139,7 +202,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `equivalence_test`, `equivalence_test_one_sample` and `conformal_prediction_band` return `None`
     for data with NaN.
 - **Depths, distances, cluster-validity scores, outlier flags and k-NN predictions of invalid
-  input no longer look valid** (GH #118). Results for valid input do not change, bit for bit.
+  input no longer look valid** (GH #118).
   - Functions that do not return `Result` now return NaN of the usual shape. The depths gave
     zeros, other plausible values or a panic if the reference curves had another number of
     columns, and plausible depths for data with NaN (`random_tukey` gave every curve the same
