@@ -68,7 +68,7 @@ pip install git+https://github.com/sipemu/pyfda
 ## Feature Flags
 
 - `parallel` (default): Enable rayon-based parallel processing
-- `linalg`: Enable linear algebra features (faer, ridge regression) — requires Rust 1.84+
+- `linalg`: Enable linear algebra features (faer, ridge regression) — requires Rust 1.87+
 - `serde`: Add `Serialize`/`Deserialize` to core types and enable JSON support
 - `js`: Enable WASM support with JS random number generation
 

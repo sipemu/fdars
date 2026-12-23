@@ -13,8 +13,8 @@ The repository is a minimal Cargo workspace with a single published member:
 ```
 fdars/
 ├── Cargo.toml              # Workspace root (resolver = "2", members = ["fdars-core"])
-├── Cargo.lock              # Pinned dependency versions
-├── fdars-core/             # Published crate (fdars-core v0.47.0)
+├── Cargo.lock              # Generated locally, not committed
+├── fdars-core/             # Published crate (fdars-core)
 │   ├── Cargo.toml          # Package manifest — features, bench/example entries
 │   ├── src/
 │   │   ├── lib.rs          # Crate root: module declarations, clippy allows, root re-exports
@@ -53,7 +53,7 @@ from the workspace root). The CI workflow sets `working-directory: fdars-core` f
 | Tool | Minimum version | Notes |
 |------|-----------------|-------|
 | Rust toolchain | 1.81.0 | MSRV — set for CRAN Windows compatibility |
-| Rust (linalg feature) | 1.84.0 | Required by `faer 0.23+` |
+| Rust (linalg feature) | 1.87.0 | Required by `argmin 0.11` (via `anofox-regression`) |
 | Rust (development) | 1.97.0 | Current development toolchain |
 | rustfmt | stable | `rustup component add rustfmt` |
 | clippy | stable | `rustup component add clippy` |
@@ -84,7 +84,7 @@ cargo build --features linalg,parallel,serde
 | Feature | Default | Requires | Description |
 |---------|---------|----------|-------------|
 | `parallel` | **yes** | — | Enables rayon-backed parallelism via `iter_maybe_parallel!` macros |
-| `linalg` | no | Rust 1.84+ | Enables `faer 0.23` and `anofox-regression` (Cholesky, ridge). Not WASM-compatible. |
+| `linalg` | no | Rust 1.87+ | Enables `faer 0.23` and `anofox-regression` (Cholesky, ridge). Not WASM-compatible. |
 | `serde` | no | — | Adds `Serialize`/`Deserialize` to core types; enables `serde_json::Value` in `ExplainLayer.extra` |
 | `js` | no | WASM target | Enables `getrandom/js` for `wasm32-unknown-unknown` builds |
 | `dhat-heap` | no | dev only | Activates `#[global_allocator]` in the test harness for allocation profiling. **Never enable in regular CI** — parallel test execution triggers a `"A profiler already exists"` panic. Run manually: `cargo test --features dhat-heap` |

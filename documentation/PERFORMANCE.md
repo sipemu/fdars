@@ -959,7 +959,7 @@ clean clone:
    ```
 
 2. Install a Rust toolchain matching the [Environment](#environment) table
-   above (the `linalg` feature needs Rust 1.84+; the `crosslang_grid` bench
+   above (the `linalg` feature needs Rust 1.87+; the `crosslang_grid` bench
    itself only needs the workspace MSRV):
 
    ```bash

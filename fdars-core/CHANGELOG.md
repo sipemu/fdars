@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Minimum Rust version
+
+- The `linalg` feature needs Rust 1.87, not 1.84 as documented: `argmin` 0.11, a dependency of
+  `anofox-regression`, does not build on older versions. Default features still build on 1.81. CI now
+  checks both (#119).
+
 ### Added
 
 - **`*_with_argvals` versions of the FPC-based models** (GH #116). `fregre_lm` and the functions

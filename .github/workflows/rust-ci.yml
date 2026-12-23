@@ -278,6 +278,41 @@ jobs:
         env:
           RUSTDOCFLAGS: -Dwarnings
 
+  msrv:
+    # #119: the documented minimum versions. Library only: dev-dependencies may
+    # need a newer compiler, and users do not build them.
+    name: MSRV (${{ matrix.rust }}, ${{ matrix.features }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - rust: '1.81'
+            features: parallel,serde
+          - rust: '1.87'
+            features: linalg,parallel,serde
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install stable Rust (resolves the dependencies)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install Rust ${{ matrix.rust }}
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: ${{ matrix.rust }}
+
+      # Cargo.lock is not committed. Choose dependency versions that support the
+      # crate's `rust-version`; Cargo 1.81 cannot do that itself.
+      - name: Resolve compatible dependencies
+        run: cargo +stable generate-lockfile
+        env:
+          CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS: fallback
+
+      - name: Check the library
+        run: cargo +${{ matrix.rust }} check --locked -p fdars-core --lib --no-default-features --features ${{ matrix.features }}
+
   wasm:
     name: WASM Build
     runs-on: ubuntu-latest
@@ -369,7 +404,7 @@ jobs:
   publish:
     name: Publish to crates.io
     runs-on: ubuntu-latest
-    needs: [test, clippy, fmt, docs, wasm, determinism-guardrail, pmat-quality-gate]
+    needs: [test, msrv, clippy, fmt, docs, wasm, determinism-guardrail, pmat-quality-gate]
     if: github.event_name == 'release' && github.event.action == 'published'
     defaults:
       run:

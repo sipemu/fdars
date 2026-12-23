@@ -44,7 +44,7 @@
 //! | Feature | Default | Description |
 //! |---------|---------|-------------|
 //! | `parallel` | **yes** | Enables rayon-based parallelism via `iter_maybe_parallel!` macro |
-//! | `linalg` | no | Enables `faer` and `anofox-regression` dependencies (requires Rust 1.84+). Gates `ridge_regression_fit`. Not WASM-compatible. |
+//! | `linalg` | no | Enables `faer` and `anofox-regression` dependencies (requires Rust 1.87+). Gates `ridge_regression_fit`. Not WASM-compatible. |
 //! | `serde` | no | Adds `Serialize`/`Deserialize` to core types (`FdMatrix`, `FpcaResult`, `SpmChart`, etc.) and enables `serde_json::Value` in `ExplainLayer.extra`. |
 //! | `js` | no | Enables `getrandom/js` for WASM builds. |
 //!

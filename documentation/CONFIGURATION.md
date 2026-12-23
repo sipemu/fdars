@@ -23,7 +23,7 @@ Defined in `fdars-core/Cargo.toml` under `[features]`:
 | Feature | Default | Enables | MSRV | WASM-compatible |
 |---------|---------|---------|------|-----------------|
 | `parallel` | **yes** | `rayon` 1.10 — multi-threaded iterators via five `maybe_parallel!` macros | 1.81 | yes |
-| `linalg` | no | `faer` 0.23 + `anofox-regression` 0.4 — Cholesky, ridge regression (`ridge_regression_fit`) | **1.84** | **no** |
+| `linalg` | no | `faer` 0.23 + `anofox-regression` 0.4 — Cholesky, ridge regression (`ridge_regression_fit`) | **1.87** | **no** |
 | `serde` | no | `serde` 1 (derive) + `serde_json` 1 — `Serialize`/`Deserialize` on 157+ types | 1.81 | yes |
 | `js` | no | `getrandom` 0.2 with `js` feature — secure RNG seeding in WASM via JavaScript | 1.81 | yes (WASM only) |
 | `dhat-heap` | no | Allocation-profiling gate for dev integration tests; activates `#[global_allocator]` in test harness | 1.81 | no |
@@ -68,16 +68,21 @@ cargo build -p fdars-core --no-default-features
 ### `linalg` — advanced linear algebra (Cholesky, ridge regression)
 
 - **Dependencies added:** `faer = "0.23"` (optional), `anofox-regression = "0.4"` (optional)
-- **MSRV raised to 1.84:** `faer` 0.23 requires Rust 1.84.0. The global MSRV in `Cargo.toml` is
-  1.81 for CRAN Windows compatibility; `linalg` is intentionally excluded from the default set.
+- **MSRV raised to 1.87:** `argmin` 0.11, a dependency of `anofox-regression` 0.4, requires Rust 1.87.0.
+  On 1.87 the newest versions of some transitive dependencies need 1.88, so let Cargo choose
+  compatible ones (see below). The global MSRV in `Cargo.toml` is 1.81 for CRAN Windows
+  compatibility; `linalg` is intentionally excluded from the default set.
 - **Public API gated:** `ridge_regression_fit` + `RidgeResult` (re-exported from `src/lib.rs` at
   line 585 under `#[cfg(feature = "linalg")]`). Basic OLS and Cholesky are always available via
   `src/linalg.rs` without this feature.
 - **Not WASM-compatible:** `faer` uses native CPU intrinsics and cannot compile for `wasm32-unknown-unknown`.
 
 ```bash
-# Enable linalg (requires Rust >= 1.84):
+# Enable linalg (requires Rust >= 1.87):
 cargo build -p fdars-core --features linalg,parallel
+
+# On Rust 1.87, first resolve dependencies that support it:
+CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo update
 
 # Combined with serde:
 cargo build -p fdars-core --features linalg,parallel,serde
@@ -166,7 +171,7 @@ TMPDIR=~/.cache/fdars-bench-tmp cargo test -p fdars-core \
 | Requirement | Value | Source |
 |-------------|-------|--------|
 | MSRV (all features except `linalg`) | `1.81.0` | `fdars-core/Cargo.toml` `rust-version` |
-| MSRV with `linalg` feature | `1.84.0` | `faer` 0.23 constraint, documented in `[features]` comment |
+| MSRV with `linalg` feature | `1.87.0` | `argmin` 0.11 constraint (via `anofox-regression` 0.4), checked in CI |
 | Development runtime | `1.97.0` (stable) | Project context |
 | WASM target | `wasm32-unknown-unknown` | `fdars-core/Cargo.toml` target table |
 | CRAN Windows constraint | 1.81.0 — reason `linalg` is not in default | `Cargo.toml` comment line 14 |

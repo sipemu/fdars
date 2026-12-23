@@ -4,7 +4,7 @@
 
 **fdars**
 
-fdars is a mature Rust functional-data-analysis (FDA) library (crate `fdars-core`, v0.14.0) with broad algorithm coverage — regression, classification, clustering, depth measures, elastic shape analysis, seasonal decomposition, statistical process monitoring, and model explainability — plus WASM/JS and R bindings. This milestone is an **audit**: proactively review execution performance and map functionality gaps against Python's scikit-fda, producing a report and a prioritized, GSD-ready backlog for future work.
+fdars is a mature Rust functional-data-analysis (FDA) library (crate `fdars-core`) with broad algorithm coverage — regression, classification, clustering, depth measures, elastic shape analysis, seasonal decomposition, statistical process monitoring, and model explainability — plus WASM/JS and R bindings. This milestone is an **audit**: proactively review execution performance and map functionality gaps against Python's scikit-fda, producing a report and a prioritized, GSD-ready backlog for future work.
 
 **Core Value:** Produce an evidence-backed picture of where fdars is slow and what it is missing (relative to scikit-fda), turned into a prioritized backlog — so future milestones target the highest-leverage performance and functionality work first.
 
@@ -40,7 +40,7 @@ fdars is a mature Rust functional-data-analysis (FDA) library (crate `fdars-core
 - nalgebra 0.33 - Linear algebra operations (matrix/vector computations)
 - rustfft 6.2 - Fast Fourier Transform for seasonal/frequency analysis
 - rayon 1.10 - Parallel iteration (optional, enabled by default via `parallel` feature)
-- faer 0.23 - Advanced linear algebra (Cholesky, ridge regression) — requires Rust 1.84+ (behind `linalg` feature)
+- faer 0.23 - Advanced linear algebra (Cholesky, ridge regression) — behind the `linalg` feature, which requires Rust 1.87+ (argmin 0.11)
 - anofox-regression 0.4 - Ridge regression optimization via argmin solver
 - argmin 0.11 - Gradient-free optimization framework (used by anofox-regression)
 - statrs - Statistical distributions and functions
@@ -79,7 +79,7 @@ fdars is a mature Rust functional-data-analysis (FDA) library (crate `fdars-core
 ## Platform Requirements
 
 - Rust toolchain 1.81.0 or higher
-- For `linalg` feature: Rust 1.84.0 or higher
+- For `linalg` feature: Rust 1.87.0 or higher
 - For WASM builds: `wasm32-unknown-unknown` target installed
 - For documentation: `rustfmt` and `clippy` components
 - Tested on: Linux (primary CI platform)
@@ -140,7 +140,7 @@ fdars is a mature Rust functional-data-analysis (FDA) library (crate `fdars-core
 
 ## Error Handling
 
-- All public functions return `Result<T, FdarError>` (not `Option<T>`)
+- New public functions return `Result<T, FdarError>` (not `Option<T>`). Older functions without `Result` give NaN of the usual shape on bad input and have a `try_*` version that returns the error
 - `FdarError` enum variants: `InvalidDimension`, `InvalidParameter`, `ComputationFailed`, `InvalidEnumValue`
 - Each variant includes descriptive context: parameter name, expected vs. actual values
 - Example (from `matrix.rs`):
@@ -184,7 +184,7 @@ fdars is a mature Rust functional-data-analysis (FDA) library (crate `fdars-core
 - Convenience projections: `FpcaResult.project(&new_data)` for reuse pattern
 - `#[must_use]` on expensive computations (74+ functions marked):
 - `#[inline]` on hot-path methods: `row_to_buf`, `row_dot`, `row_l2_sq` (matrix access)
-- Feature gates for heavy dependencies: `linalg` feature requires Rust 1.84+
+- Feature gates for heavy dependencies: `linalg` feature requires Rust 1.87+
 
 ## Module Design
 
@@ -240,7 +240,7 @@ fdars is a mature Rust functional-data-analysis (FDA) library (crate `fdars-core
 ## Pattern Overview
 
 - **Column-major matrix storage**: All functional data uses `FdMatrix` (column-major Vec<f64>)
-- **Error-based flow control**: All public functions return `Result<T, FdarError>` (no panics)
+- **Error-based flow control**: Public functions return `Result<T, FdarError>`, or NaN plus a `try_*` version (no panics)
 - **Trait-based abstraction**: Generic explainability via `FpcPredictor` trait (Send+Sync)
 - **Parallel-first, sequential-compatible**: 5 macros in `parallel.rs` gate rayon usage by feature flag
 - **Per-thread RNG seeding**: `StdRng::seed_from_u64(seed + k as u64)` for thread safety
@@ -308,7 +308,7 @@ fdars is a mature Rust functional-data-analysis (FDA) library (crate `fdars-core
 ## Architectural Constraints
 
 - **Column-major layout**: All matrices stored as flat Vec<f64> in column-major order. Index arithmetic: `data[i + j*nrows]`
-- **Rust 1.81+ minimum**: Lower version to support CRAN Windows. `linalg` feature requires Rust 1.84+ (faer 0.23+)
+- **Rust 1.81+ minimum**: Lower version to support CRAN Windows. `linalg` feature requires Rust 1.87+ (argmin 0.11)
 - **Single-threaded by default in tests**: Tests use sequential iterators; `parallel` feature gates rayon usage
 - **No interior mutability**: Result types are immutable after construction; no RefCell/Mutex in public API
 - **Deterministic seeding**: Per-thread RNG in parallel loops seeded as `StdRng::seed_from_u64(seed + k as u64)` for reproducibility

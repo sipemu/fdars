@@ -129,7 +129,7 @@ them:
 | Tier | MSRV | Where it applies | Why |
 |------|------|------------------|-----|
 | **Crate (default features)** | **1.81** | The crate as built with `default = ["parallel"]` and all non-`linalg` features | Set for **CRAN Windows** compatibility — the R toolchain on CRAN's Windows builders uses Rust 1.81.0, and the `fdars-r` package builds `fdars-core` with `default-features = false`. |
-| **`linalg` feature** | **1.84** | Only when the optional `linalg` feature is enabled | The `linalg` feature pulls in `faer 0.23+` (Cholesky, ridge regression via `anofox-regression`), and `faer 0.23` requires Rust **1.84.0**. `linalg` is therefore *not* in the default feature set. |
+| **`linalg` feature** | **1.87** | Only when the optional `linalg` feature is enabled | The `linalg` feature pulls in `faer 0.23` and `anofox-regression 0.4`, whose dependency `argmin 0.11` requires Rust **1.87.0** (`faer 0.23` alone needs 1.84.0). `linalg` is therefore *not* in the default feature set. |
 
 ### Consistency with `Cargo.toml`
 
@@ -137,10 +137,13 @@ The crate MSRV documented here — **1.81** — matches `fdars-core/Cargo.toml`
 (`rust-version = "1.81"`) exactly. That field is the single source of truth for the base MSRV
 and this document must not drift from it.
 
-The `linalg`-feature requirement of **1.84** is a *feature-conditional* MSRV. It is enforced by
-the `faer 0.23` dependency (which is optional and behind the `linalg` feature) rather than by a
+The `linalg`-feature requirement of **1.87** is a *feature-conditional* MSRV. It comes
+from optional dependencies behind the `linalg` feature rather than from a
 second `rust-version` field, so it is surfaced here and in the crate's inline documentation
-rather than in `Cargo.toml`.
+rather than in `Cargo.toml`. CI checks both tiers (job "MSRV").
+
+On Rust 1.87 the newest versions of some transitive dependencies need 1.88. Resolve compatible
+ones with `CARGO_RESOLVER_INCOMPATIBLE_RUST_VERSIONS=fallback cargo update` (Cargo 1.84+).
 
 ### Bump policy
 
@@ -148,7 +151,7 @@ rather than in `Cargo.toml`.
 - The base crate MSRV (1.81) is held deliberately low for CRAN compatibility; it will not be
   raised casually.
 - Because `linalg` is opt-in and non-default, downstream users who need the base 1.81 MSRV
-  (including WASM and CRAN builds) are unaffected by the 1.84 `linalg` requirement.
+  (including WASM and CRAN builds) are unaffected by the 1.87 `linalg` requirement.
 
 ---
 

@@ -50,7 +50,7 @@ domain modules, all re-exported through a flat public API at the crate root and 
 │  External Crates                                                           │
 │  nalgebra 0.33  — DMatrix, SVD (always present)                           │
 │  rayon 1.10     — parallel iterators (feature = "parallel")               │
-│  faer 0.23      — thin SVD for FPCA (feature = "linalg", Rust >= 1.84)   │
+│  faer 0.23      — thin SVD for FPCA (feature = "linalg", Rust >= 1.87)   │
 │  anofox-regression 0.4 — ridge solve (feature = "linalg")                │
 │  rustfft 6.2    — FFT for seasonal / spectral modules                     │
 │  serde 1.0      — serialization (feature = "serde")                      │
@@ -130,12 +130,12 @@ Declared in `fdars-core/Cargo.toml`:
 | Feature | Default | Description |
 |---------|---------|-------------|
 | `parallel` | **yes** | Enables rayon-based parallelism via the 5 macros in `src/parallel.rs` |
-| `linalg` | no | Enables `faer 0.23` (thin SVD) and `anofox-regression 0.4` (ridge). Requires Rust >= 1.84. Not WASM-compatible. |
+| `linalg` | no | Enables `faer 0.23` (thin SVD) and `anofox-regression 0.4` (ridge). Requires Rust >= 1.87. Not WASM-compatible. |
 | `serde` | no | Adds `Serialize`/`Deserialize` to `FdMatrix`, `FpcaResult`, `SpmChart`, and other core types |
 | `js` | no | Enables `getrandom/js` for WASM builds (`wasm32-unknown-unknown` target) |
 | `dhat-heap` | no | Dev-only: activates `#[global_allocator]` for allocation profiling. Never use in production. |
 
-The `linalg` feature is **not** in `default` because it requires Rust 1.84+, which is above
+The `linalg` feature is **not** in `default` because it requires Rust 1.87+, which is above
 the MSRV of 1.81 set for CRAN Windows compatibility. The R package uses
 `default-features = false`.
 
@@ -177,7 +177,7 @@ Tests always run in sequential mode (no `parallel` feature in test invocations w
   when `#[cfg(feature = "linalg")]` is active. Provides better performance for large matrices
   but requires Rust >= 1.84.
 - `anofox-regression 0.4`: ridge regression via `RidgeRegressor` / `FittedRegressor` from
-  the `argmin` solver framework.
+  the `argmin` solver framework. `argmin 0.11` raises the requirement to Rust >= 1.87.
 
 The SVD implementation is dual-pathed with equivalence tests ensuring faer and nalgebra produce
 identical results (up to sign conventions enforced by the codebase).
@@ -465,7 +465,7 @@ fdars-core/
    Simpson's rule weights (`helpers::simpsons_weights`) or caller-supplied weights. Raw sums
    without quadrature weights are considered a bug.
 
-5. **MSRV 1.81 for the crate**: The `linalg` feature alone requires Rust 1.84+ (faer 0.23+).
+5. **MSRV 1.81 for the crate**: The `linalg` feature alone requires Rust 1.87+ (argmin 0.11).
    All code outside `#[cfg(feature = "linalg")]` must compile on Rust 1.81. The R package
    (external CRAN package `fdars-r`) uses `default-features = false` to stay within MSRV.
 

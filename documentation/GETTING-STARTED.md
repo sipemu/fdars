@@ -6,7 +6,7 @@
 ## Prerequisites
 
 - **Rust toolchain**: `>= 1.81.0` (MSRV for the default feature set)
-- **Rust toolchain for `linalg` feature**: `>= 1.84.0` (required by `faer 0.23`)
+- **Rust toolchain for `linalg` feature**: `>= 1.87.0` (required by `argmin 0.11`, via `anofox-regression`)
 - **Cargo**: included with the standard Rust toolchain installation
 
 Install or update Rust via [rustup](https://rustup.rs/):
@@ -38,7 +38,7 @@ fdars-core = "0.48"
 | Flag | Default | Requires | Description |
 |------|---------|----------|-------------|
 | `parallel` | yes | — | Rayon-based multi-core processing |
-| `linalg` | no | Rust >= 1.84 | Faer Cholesky, ridge regression (`fregre_huber`, `fregre_l1`, `scalar_on_function` advanced models) |
+| `linalg` | no | Rust >= 1.87 | Faer Cholesky, ridge regression (`fregre_huber`, `fregre_l1`, `scalar_on_function` advanced models) |
 | `serde` | no | — | `Serialize`/`Deserialize` on all public types |
 | `js` | no | `wasm32` target | WASM/JavaScript random number seeding |
 
@@ -130,7 +130,7 @@ cargo run -p fdars-core --example depth_measures
 cargo run -p fdars-core --example regression
 cargo run -p fdars-core --example elastic_alignment
 
-# Examples that require --features linalg (Rust >= 1.84 required)
+# Examples that require --features linalg (Rust >= 1.87 required)
 cargo run -p fdars-core --example scalar_on_function --features linalg
 cargo run -p fdars-core --example classification --features linalg
 cargo run -p fdars-core --example elastic_analysis --features linalg
@@ -173,11 +173,11 @@ cargo run -p fdars-core --example elastic_analysis --features linalg
 
 **Wrong Rust version for `linalg` feature**
 
-The `linalg` feature requires `faer 0.23`, which in turn requires Rust `>= 1.84.0`. If you see a compile error about `faer` or `anofox-regression` when using `--features linalg`, update your toolchain:
+The `linalg` feature depends on `anofox-regression` and `argmin 0.11`, which requires Rust `>= 1.87.0`. If you see a compile error about `argmin`, `faer` or `anofox-regression` when using `--features linalg`, update your toolchain:
 
 ```bash
 rustup update stable
-rustc --version  # should be >= 1.84.0
+rustc --version  # should be >= 1.87.0
 ```
 
 **Parallel feature and WASM**
