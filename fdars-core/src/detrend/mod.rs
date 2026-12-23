@@ -8,8 +8,13 @@
 //! - LOESS detrending (local polynomial regression)
 //! - Spline detrending (P-splines)
 //! - Automatic method selection via AIC
+//!
+//! Each function has a `try_*` counterpart that returns an error for input it cannot use.
 
+use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::metric::checks::check_points;
+use crate::new_data::nan_matrix;
 use std::borrow::Cow;
 
 pub mod auto;
@@ -47,7 +52,8 @@ pub struct TrendResult {
 }
 
 impl TrendResult {
-    /// Construct a no-op TrendResult (zero trend, data copied to detrended).
+    /// Construct a no-op TrendResult (zero trend, data copied to detrended, unknown residual sum
+    /// of squares).
     pub(super) fn empty(
         data: &FdMatrix,
         n: usize,
@@ -61,7 +67,24 @@ impl TrendResult {
                 .unwrap_or_else(|_| FdMatrix::zeros(n, m)),
             method,
             coefficients: None,
-            rss: vec![0.0; n],
+            rss: vec![f64::NAN; n],
+            n_params,
+        }
+    }
+
+    /// Failure value: NaN trend, detrended data and residual sums of squares.
+    pub(super) fn unusable(
+        data: &FdMatrix,
+        method: impl Into<Cow<'static, str>>,
+        n_params: usize,
+    ) -> Self {
+        let (n, m) = data.shape();
+        TrendResult {
+            trend: nan_matrix(n, m),
+            detrended: nan_matrix(n, m),
+            method: method.into(),
+            coefficients: None,
+            rss: vec![f64::NAN; n],
             n_params,
         }
     }
@@ -86,6 +109,46 @@ pub struct DecomposeResult {
 // ---------------------------------------------------------------------------
 // Shared helpers
 // ---------------------------------------------------------------------------
+
+/// Require at least one curve of `min_points` values on finite grid points, in any order, that are
+/// not all equal. The values of the curves are not checked.
+pub(super) fn check_grid(
+    data: &FdMatrix,
+    argvals: &[f64],
+    min_points: usize,
+) -> Result<(), FdarError> {
+    let (n, m) = data.shape();
+    if n == 0 || m < min_points {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data",
+            expected: format!("at least 1 curve and {min_points} evaluation points"),
+            actual: format!("{n} x {m}"),
+        });
+    }
+    check_points(argvals, m, "argvals")?;
+    if argvals.iter().all(|&t| t == argvals[0]) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "argvals",
+            message: "must not all be equal".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Set the rows of curves with a NaN or infinite value to NaN: such a curve has no trend.
+pub(super) fn mark_bad_curves(data: &FdMatrix, parts: &mut [&mut FdMatrix], rss: &mut [f64]) {
+    let (n, m) = data.shape();
+    for i in (0..n).filter(|&i| (0..m).any(|j| !data[(i, j)].is_finite())) {
+        for part in parts.iter_mut() {
+            for j in 0..part.ncols() {
+                part[(i, j)] = f64::NAN;
+            }
+        }
+        if let Some(r) = rss.get_mut(i) {
+            *r = f64::NAN;
+        }
+    }
+}
 
 /// Reassemble per-curve (trend, detrended, coefficients, rss) results into FdMatrix outputs.
 pub(super) fn reassemble_polynomial_results(
@@ -134,10 +197,16 @@ pub(super) fn reassemble_trend_results(
 // Re-exports -- preserves the external API
 // ---------------------------------------------------------------------------
 
-pub use auto::auto_detrend;
-pub use decompose::{decompose_additive, decompose_multiplicative};
-pub use diff::detrend_diff;
-pub use linear::detrend_linear;
-pub use loess::detrend_loess;
-pub use polynomial::detrend_polynomial;
-pub use stl::{stl_decompose, stl_decompose_with_config, stl_fdata, StlConfig, StlResult};
+pub use auto::{auto_detrend, try_auto_detrend};
+pub use decompose::{
+    decompose_additive, decompose_multiplicative, try_decompose_additive,
+    try_decompose_multiplicative,
+};
+pub use diff::{detrend_diff, try_detrend_diff};
+pub use linear::{detrend_linear, try_detrend_linear};
+pub use loess::{detrend_loess, try_detrend_loess};
+pub use polynomial::{detrend_polynomial, try_detrend_polynomial};
+pub use stl::{
+    stl_decompose, stl_decompose_with_config, stl_fdata, try_stl_decompose,
+    try_stl_decompose_with_config, try_stl_fdata, StlConfig, StlResult,
+};

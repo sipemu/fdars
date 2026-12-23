@@ -1,7 +1,14 @@
+use crate::error::FdarError;
+use crate::grid::validate_even_grid;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::new_data::nan_matrix;
+use crate::utility::check_not_zero;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
+
+use super::mark_bad_curves;
 
 // ============================================================================
 // STL Decomposition (Cleveland et al., 1990)
@@ -66,6 +73,13 @@ pub struct StlConfig {
 /// This is the config-based alternative to [`stl_decompose`]. It takes data
 /// and period directly, and reads all tuning parameters from the config.
 ///
+/// The points must be evenly spaced. `l_window` is not used: the low-pass filter is a moving average
+/// over one period.
+///
+/// Input that cannot be used (fewer than 2 periods, `period < 2`, no iterations) gives NaN parts and
+/// weights, windows and iterations 0. A NaN or infinite value in a curve makes the results of this curve
+/// NaN. [`try_stl_decompose_with_config`] returns an error for both.
+///
 /// # Arguments
 /// * `data` — Functional data matrix (n x m)
 /// * `period` — Seasonal period length
@@ -83,7 +97,79 @@ pub fn stl_decompose_with_config(data: &FdMatrix, period: usize, config: &StlCon
     )
 }
 
+/// Fallible counterpart of [`stl_decompose_with_config`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are no curves, fewer than `2 * period` points or a number
+///   of iterations is 0.
+/// - [`FdarError::InvalidParameter`] if `period < 2` or the data are not finite.
+pub fn try_stl_decompose_with_config(
+    data: &FdMatrix,
+    period: usize,
+    config: &StlConfig,
+) -> Result<StlResult, FdarError> {
+    try_stl_decompose(
+        data,
+        period,
+        config.s_window,
+        config.t_window,
+        config.l_window,
+        config.robust,
+        config.inner_iterations,
+        config.outer_iterations,
+    )
+}
+
+/// Require curves of at least two periods and at least one iteration.
+fn check_stl(
+    data: &FdMatrix,
+    period: usize,
+    inner_iterations: Option<usize>,
+    outer_iterations: Option<usize>,
+) -> Result<(), FdarError> {
+    if period < 2 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "period",
+            message: format!("must be >= 2, got {period}"),
+        });
+    }
+    let (n, m) = data.shape();
+    if n == 0 || m / 2 < period {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data",
+            expected: format!("at least 1 curve and 2 periods of {period} points"),
+            actual: format!("{n} x {m}"),
+        });
+    }
+    check_not_zero(inner_iterations.unwrap_or(2), "inner_iterations")?;
+    check_not_zero(outer_iterations.unwrap_or(1), "outer_iterations")
+}
+
+/// Failure value: NaN parts, windows and iterations 0.
+fn unusable(data: &FdMatrix, period: usize) -> StlResult {
+    let (n, m) = data.shape();
+    StlResult {
+        trend: nan_matrix(n, m),
+        seasonal: nan_matrix(n, m),
+        remainder: nan_matrix(n, m),
+        weights: nan_matrix(n, m),
+        period,
+        s_window: 0,
+        t_window: 0,
+        inner_iterations: 0,
+        outer_iterations: 0,
+    }
+}
+
 /// STL Decomposition: Seasonal and Trend decomposition using LOESS.
+///
+/// The points must be evenly spaced. `l_window` is not used: the low-pass filter is a moving average
+/// over one period.
+///
+/// Input that cannot be used (fewer than 2 periods, `period < 2`, no iterations) gives NaN parts and
+/// weights, windows and iterations 0. A NaN or infinite value in a curve makes the results of this curve
+/// NaN. [`try_stl_decompose`] returns an error for both.
 ///
 /// # Arguments
 /// * `data` - Functional data matrix (n x m)
@@ -125,22 +211,63 @@ pub fn stl_decompose(
     inner_iterations: Option<usize>,
     outer_iterations: Option<usize>,
 ) -> StlResult {
-    let (n, m) = data.shape();
-    if n == 0 || m < 2 * period || period < 2 {
-        return StlResult {
-            trend: FdMatrix::zeros(n, m),
-            seasonal: FdMatrix::zeros(n, m),
-            remainder: FdMatrix::from_slice(data.as_slice(), n, m)
-                .unwrap_or_else(|_| FdMatrix::zeros(n, m)),
-            weights: FdMatrix::from_column_major(vec![1.0; n * m], n, m)
-                .unwrap_or_else(|_| FdMatrix::zeros(n, m)),
-            period,
-            s_window: 0,
-            t_window: 0,
-            inner_iterations: 0,
-            outer_iterations: 0,
-        };
+    if check_stl(data, period, inner_iterations, outer_iterations).is_err() {
+        return unusable(data, period);
     }
+    compute_stl_decompose(
+        data,
+        period,
+        s_window,
+        t_window,
+        l_window,
+        robust,
+        inner_iterations,
+        outer_iterations,
+    )
+}
+
+/// Fallible counterpart of [`stl_decompose`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if there are no curves, fewer than `2 * period` points or a number
+///   of iterations is 0.
+/// - [`FdarError::InvalidParameter`] if `period < 2` or the data are not finite.
+pub fn try_stl_decompose(
+    data: &FdMatrix,
+    period: usize,
+    s_window: Option<usize>,
+    t_window: Option<usize>,
+    l_window: Option<usize>,
+    robust: bool,
+    inner_iterations: Option<usize>,
+    outer_iterations: Option<usize>,
+) -> Result<StlResult, FdarError> {
+    check_stl(data, period, inner_iterations, outer_iterations)?;
+    check_finite_input(data.as_slice(), "data")?;
+    Ok(compute_stl_decompose(
+        data,
+        period,
+        s_window,
+        t_window,
+        l_window,
+        robust,
+        inner_iterations,
+        outer_iterations,
+    ))
+}
+
+fn compute_stl_decompose(
+    data: &FdMatrix,
+    period: usize,
+    s_window: Option<usize>,
+    t_window: Option<usize>,
+    l_window: Option<usize>,
+    robust: bool,
+    inner_iterations: Option<usize>,
+    outer_iterations: Option<usize>,
+) -> StlResult {
+    let (n, m) = data.shape();
     let s_win = s_window.unwrap_or(7).max(3) | 1;
     let t_win = t_window.unwrap_or_else(|| {
         let ratio = 1.5 * period as f64 / (1.0 - 1.5 / s_win as f64);
@@ -171,6 +298,11 @@ pub fn stl_decompose(
             weights[(i, j)] = w[j];
         }
     }
+    mark_bad_curves(
+        data,
+        &mut [&mut trend, &mut seasonal, &mut remainder, &mut weights],
+        &mut [],
+    );
     StlResult {
         trend,
         seasonal,
@@ -368,13 +500,39 @@ fn compute_robustness_weights(residuals: &[f64]) -> Vec<f64> {
 }
 
 /// Wrapper function for functional data STL decomposition.
+///
+/// `period` is a number of points. `argvals` is only used to check that the grid is evenly spaced.
+///
+/// An uneven grid, or one of the wrong length, gives NaN parts, as does other input that
+/// [`stl_decompose`] cannot use. [`try_stl_fdata`] returns an error instead.
 pub fn stl_fdata(
     data: &FdMatrix,
-    _argvals: &[f64],
+    argvals: &[f64],
     period: usize,
     s_window: Option<usize>,
     t_window: Option<usize>,
     robust: bool,
 ) -> StlResult {
+    if validate_even_grid(argvals, data.ncols()).is_err() {
+        return unusable(data, period);
+    }
     stl_decompose(data, period, s_window, t_window, None, robust, None, None)
+}
+
+/// Fallible counterpart of [`stl_fdata`]: same result on valid input.
+///
+/// # Errors
+///
+/// Those of [`try_stl_decompose`], and an error if `argvals` does not have one value per point or is not
+/// finite, strictly increasing and evenly spaced.
+pub fn try_stl_fdata(
+    data: &FdMatrix,
+    argvals: &[f64],
+    period: usize,
+    s_window: Option<usize>,
+    t_window: Option<usize>,
+    robust: bool,
+) -> Result<StlResult, FdarError> {
+    validate_even_grid(argvals, data.ncols())?;
+    try_stl_decompose(data, period, s_window, t_window, None, robust, None, None)
 }

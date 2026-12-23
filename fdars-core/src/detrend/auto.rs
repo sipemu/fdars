@@ -1,19 +1,55 @@
 use std::borrow::Cow;
 
+use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 
-use super::{detrend_linear, detrend_loess, detrend_polynomial, TrendResult};
+use super::{check_grid, detrend_linear, detrend_loess, detrend_polynomial, TrendResult};
+
+fn finite_curves(data: &FdMatrix) -> impl Iterator<Item = usize> + '_ {
+    let (n, m) = data.shape();
+    (0..n).filter(move |&i| (0..m).all(|j| data[(i, j)].is_finite()))
+}
+
+fn has_finite_curve(data: &FdMatrix) -> bool {
+    finite_curves(data).next().is_some()
+}
 
 /// Automatically select the best detrending method using AIC.
+///
+/// Curves with a NaN or infinite value are left out of the selection and get NaN results. Input that
+/// cannot be used at all (wrong lengths, no curves, fewer than 4 points, a grid that is not finite or
+/// has one distinct point, no finite curve) gives a NaN trend, detrended data and `rss` with the method
+/// `"auto(none)"`. [`try_auto_detrend`] returns an error for both.
 #[must_use = "returns the detrending result which should not be discarded"]
 pub fn auto_detrend(data: &FdMatrix, argvals: &[f64]) -> TrendResult {
-    let (n, m) = data.shape();
-    if n == 0 || m < 4 || argvals.len() != m {
-        return TrendResult::empty(data, n, m, Cow::Borrowed("auto(none)"), 0);
+    if check_grid(data, argvals, 4).is_err() || !has_finite_curve(data) {
+        return TrendResult::unusable(data, "auto(none)", 0);
     }
+    compute_auto_detrend(data, argvals)
+}
+
+/// Fallible counterpart of [`auto_detrend`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 4 points.
+/// - [`FdarError::InvalidParameter`] if the data or `argvals` are not finite, or all `argvals` are
+///   equal.
+#[must_use = "returns the detrending result which should not be discarded"]
+pub fn try_auto_detrend(data: &FdMatrix, argvals: &[f64]) -> Result<TrendResult, FdarError> {
+    check_grid(data, argvals, 4)?;
+    check_finite_input(data.as_slice(), "data")?;
+    Ok(compute_auto_detrend(data, argvals))
+}
+
+fn compute_auto_detrend(data: &FdMatrix, argvals: &[f64]) -> TrendResult {
+    let m = data.ncols();
+    let used: Vec<usize> = finite_curves(data).collect();
     let compute_aic = |result: &TrendResult| -> f64 {
         let mut total_aic = 0.0;
-        for i in 0..n {
+        for &i in &used {
             let rss = result.rss[i];
             let k = result.n_params as f64;
             let aic = if rss > 1e-15 {
@@ -23,7 +59,7 @@ pub fn auto_detrend(data: &FdMatrix, argvals: &[f64]) -> TrendResult {
             };
             total_aic += aic;
         }
-        total_aic / n as f64
+        total_aic / used.len() as f64
     };
     let linear = detrend_linear(data, argvals);
     let poly2 = detrend_polynomial(data, argvals, 2);

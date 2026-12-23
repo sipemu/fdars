@@ -1,12 +1,18 @@
+use crate::error::FdarError;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 use std::borrow::Cow;
 
-use super::TrendResult;
+use super::{check_grid, mark_bad_curves, TrendResult};
 
 /// Remove linear trend from functional data using least squares.
+///
+/// Input that cannot be used (wrong lengths, no curves, a grid that is not finite or has one distinct
+/// point) gives a NaN trend, detrended data and `rss` and no coefficients. A NaN or infinite value in a curve makes the results of this curve NaN.
+/// [`try_detrend_linear`] returns an error for both.
 ///
 /// # Arguments
 /// * `data` - Matrix (n x m): n samples, m evaluation points
@@ -16,11 +22,44 @@ use super::TrendResult;
 /// TrendResult with trend, detrended data, and coefficients (intercept, slope)
 #[must_use = "returns the detrending result which should not be discarded"]
 pub fn detrend_linear(data: &FdMatrix, argvals: &[f64]) -> TrendResult {
-    let (n, m) = data.shape();
-    if n == 0 || m < 2 || argvals.len() != m {
-        return TrendResult::empty(data, n, m, Cow::Borrowed("linear"), 2);
+    if check_grid(data, argvals, 2).is_err() {
+        return TrendResult::unusable(data, "linear", 2);
     }
+    compute_detrend_linear(data, argvals)
+}
 
+/// Fallible counterpart of [`detrend_linear`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than 2 points.
+/// - [`FdarError::InvalidParameter`] if the data or `argvals` are not finite, or all `argvals` are
+///   equal.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::detrend::{detrend_linear, try_detrend_linear};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let t = [0.0, 1.0, 2.0, 4.0];
+/// let data = FdMatrix::from_column_major(t.iter().map(|t| 2.0 * t + 1.0).collect(), 1, 4).unwrap();
+/// assert!(try_detrend_linear(&data, &t).unwrap().rss[0] < 1e-20);
+///
+/// // A grid of the wrong length: NaN, or an error.
+/// assert!(detrend_linear(&data, &t[..3]).rss[0].is_nan());
+/// assert!(try_detrend_linear(&data, &t[..3]).is_err());
+/// ```
+#[must_use = "returns the detrending result which should not be discarded"]
+pub fn try_detrend_linear(data: &FdMatrix, argvals: &[f64]) -> Result<TrendResult, FdarError> {
+    check_grid(data, argvals, 2)?;
+    check_finite_input(data.as_slice(), "data")?;
+    Ok(compute_detrend_linear(data, argvals))
+}
+
+fn compute_detrend_linear(data: &FdMatrix, argvals: &[f64]) -> TrendResult {
+    let (n, m) = data.shape();
     let mean_t: f64 = argvals.iter().sum::<f64>() / m as f64;
     let ss_t: f64 = argvals.iter().map(|&t| (t - mean_t).powi(2)).sum();
 
@@ -64,6 +103,11 @@ pub fn detrend_linear(data: &FdMatrix, argvals: &[f64]) -> TrendResult {
         }
     }
 
+    mark_bad_curves(
+        data,
+        &mut [&mut trend, &mut detrended, &mut coefficients],
+        &mut rss,
+    );
     TrendResult {
         trend,
         detrended,

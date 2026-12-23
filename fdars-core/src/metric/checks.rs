@@ -143,7 +143,7 @@ pub(super) fn check_same_columns(data1: &FdMatrix, data2: &FdMatrix) -> Result<(
 }
 
 /// Require finite `argvals` of length `m`, in any order.
-pub(super) fn check_points(
+pub(crate) fn check_points(
     argvals: &[f64],
     m: usize,
     parameter: &'static str,

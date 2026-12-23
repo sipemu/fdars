@@ -26,7 +26,7 @@ use crate::matrix::FdMatrix;
 use rayon::iter::ParallelIterator;
 
 pub mod basis_coef;
-mod checks;
+pub(crate) mod checks;
 pub mod dba;
 pub mod deriv;
 pub mod dtw;

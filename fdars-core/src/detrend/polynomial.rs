@@ -1,4 +1,6 @@
+use crate::error::FdarError;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::linalg::svd_checked;
 use crate::matrix::FdMatrix;
 use nalgebra::{DMatrix, DVector, Dyn, SVD};
@@ -6,7 +8,7 @@ use nalgebra::{DMatrix, DVector, Dyn, SVD};
 use rayon::iter::ParallelIterator;
 use std::borrow::Cow;
 
-use super::{reassemble_polynomial_results, TrendResult};
+use super::{check_grid, mark_bad_curves, reassemble_polynomial_results, TrendResult};
 
 pub(super) fn build_vandermonde_matrix(t_norm: &[f64], m: usize, n_coef: usize) -> DMatrix<f64> {
     let mut design = DMatrix::zeros(m, n_coef);
@@ -45,23 +47,54 @@ pub(super) fn fit_polynomial_single_curve(
     (trend, detrended, coefs, rss)
 }
 
+fn check_polynomial(data: &FdMatrix, argvals: &[f64], degree: usize) -> Result<(), FdarError> {
+    crate::utility::check_not_zero(degree, "degree")?;
+    check_grid(data, argvals, degree + 1)
+}
+
 /// Remove polynomial trend from functional data by least squares (SVD).
 ///
-/// Invalid dimensions, `degree == 0` and, for `degree >= 2`, NaN or infinite
-/// `argvals` give a zero trend, no coefficients and `detrended` equal to `data`.
-/// Non-finite values in a curve affect only that curve.
+/// For `degree >= 2`, NaN or infinite `argvals` give a zero trend, no coefficients, `detrended`
+/// equal to `data` and NaN `rss`. Other input that cannot be used (wrong lengths, `degree == 0`, no
+/// more than `degree` points, one distinct point) gives a NaN trend and detrended data as well.
+/// Non-finite values in a curve make the results of that curve NaN.
+/// [`try_detrend_polynomial`] returns an error in all these cases.
 #[must_use = "returns the detrending result which should not be discarded"]
 pub fn detrend_polynomial(data: &FdMatrix, argvals: &[f64], degree: usize) -> TrendResult {
     let (n, m) = data.shape();
-    if n == 0 || m < degree + 1 || argvals.len() != m || degree == 0 {
-        return TrendResult::empty(
-            data,
-            n,
-            m,
-            Cow::Owned(format!("polynomial({degree})")),
-            degree + 1,
-        );
+    let method = Cow::Owned(format!("polynomial({degree})"));
+    let non_finite_grid = argvals.len() == m && argvals.iter().any(|t| !t.is_finite());
+    if n > 0 && degree >= 2 && m > degree && non_finite_grid {
+        return TrendResult::empty(data, n, m, method, degree + 1);
     }
+    if check_polynomial(data, argvals, degree).is_err() {
+        return TrendResult::unusable(data, method, degree + 1);
+    }
+    compute_detrend_polynomial(data, argvals, degree)
+}
+
+/// Fallible counterpart of [`detrend_polynomial`]: same result on valid input.
+///
+/// # Errors
+///
+/// - [`FdarError::InvalidDimension`] if `argvals` does not have one value per point, there are no curves
+///   or fewer than `degree + 1` points, or
+///   `degree == 0`.
+/// - [`FdarError::InvalidParameter`] if the data or `argvals` are not finite, or all `argvals` are
+///   equal.
+#[must_use = "returns the detrending result which should not be discarded"]
+pub fn try_detrend_polynomial(
+    data: &FdMatrix,
+    argvals: &[f64],
+    degree: usize,
+) -> Result<TrendResult, FdarError> {
+    check_polynomial(data, argvals, degree)?;
+    check_finite_input(data.as_slice(), "data")?;
+    Ok(compute_detrend_polynomial(data, argvals, degree))
+}
+
+fn compute_detrend_polynomial(data: &FdMatrix, argvals: &[f64], degree: usize) -> TrendResult {
+    let (n, m) = data.shape();
     if degree == 1 {
         let mut result = super::linear::detrend_linear(data, argvals);
         result.method = Cow::Borrowed("polynomial(1)");
@@ -92,8 +125,13 @@ pub fn detrend_polynomial(data: &FdMatrix, argvals: &[f64], degree: usize) -> Tr
             fit_polynomial_single_curve(&curve, &svd, &design, n_coef, m)
         })
         .collect();
-    let (trend, detrended, coefficients, rss) =
+    let (mut trend, mut detrended, mut coefficients, mut rss) =
         reassemble_polynomial_results(results, n, m, n_coef);
+    mark_bad_curves(
+        data,
+        &mut [&mut trend, &mut detrended, &mut coefficients],
+        &mut rss,
+    );
     TrendResult {
         trend,
         detrended,
