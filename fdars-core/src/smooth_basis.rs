@@ -12,9 +12,13 @@
 
 use crate::autodiff::Scalar;
 use crate::basis::{bspline_basis, fourier_basis_with_period};
+use crate::error::FdarError;
 use crate::helpers::simpsons_weights;
 use crate::linalg::{check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
+use crate::metric::checks::check_points;
+use crate::new_data::{check_finite_curve, nan_scalar};
+use crate::utility::{check_curves, check_not_negative, check_not_zero};
 use nalgebra::DMatrix;
 use std::f64::consts::PI;
 
@@ -111,7 +115,9 @@ pub struct SmoothBasisResult {
 /// * `lfd_order` — Derivative order for penalty (typically 2)
 ///
 /// # Returns
-/// K × K penalty matrix in column-major layout (K = nbasis)
+/// K × K penalty matrix in column-major layout (K = nbasis). It is NaN if `argvals` is not finite or
+/// does not end after it starts. Fewer than two points, `nbasis < 2` or `lfd_order >= order` give
+/// zeros, that is no penalty; [`try_bspline_penalty_matrix`] returns an error in all these cases.
 pub fn bspline_penalty_matrix(
     argvals: &[f64],
     nbasis: usize,
@@ -120,6 +126,10 @@ pub fn bspline_penalty_matrix(
 ) -> Vec<f64> {
     if nbasis < 2 || order < 1 || lfd_order >= order || argvals.len() < 2 {
         return vec![0.0; nbasis * nbasis];
+    }
+    if check_penalty_grid(argvals).is_err() {
+        let k = nbasis.max(order + 2);
+        return vec![f64::NAN; k * k];
     }
 
     let nknots = nbasis.saturating_sub(order).max(2);
@@ -146,6 +156,59 @@ pub fn bspline_penalty_matrix(
 
     // Compute penalty matrix: R[j,k] = ∫ D^m B_j · D^m B_k dt
     integrate_symmetric_penalty(&deriv_basis, &weights, actual_nbasis, n_quad)
+}
+
+/// Require a finite grid that ends after it starts.
+fn check_penalty_grid(argvals: &[f64]) -> Result<(), FdarError> {
+    check_finite_input(argvals, "argvals")?;
+    if argvals[0] < argvals[argvals.len() - 1] {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter: "argvals",
+        message: "must end after it starts".to_string(),
+    })
+}
+
+/// Fallible counterpart of [`bspline_penalty_matrix`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `argvals` has fewer than two points, and
+/// [`FdarError::InvalidParameter`] if `argvals` is not finite or does not end after it starts,
+/// `nbasis < 2` or `lfd_order >= order`.
+pub fn try_bspline_penalty_matrix(
+    argvals: &[f64],
+    nbasis: usize,
+    order: usize,
+    lfd_order: usize,
+) -> Result<Vec<f64>, FdarError> {
+    if argvals.len() < 2 {
+        return Err(FdarError::InvalidDimension {
+            parameter: "argvals",
+            expected: "at least 2 points".to_string(),
+            actual: argvals.len().to_string(),
+        });
+    }
+    check_penalty_grid(argvals)?;
+    check_nbasis(nbasis)?;
+    if lfd_order >= order {
+        return Err(FdarError::InvalidParameter {
+            parameter: "lfd_order",
+            message: format!("must be below the spline order {order}, got {lfd_order}"),
+        });
+    }
+    Ok(bspline_penalty_matrix(argvals, nbasis, order, lfd_order))
+}
+
+fn check_nbasis(nbasis: usize) -> Result<(), FdarError> {
+    if nbasis >= 2 {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter: "nbasis",
+        message: format!("must be at least 2, got {nbasis}"),
+    })
 }
 
 /// Compute the roughness penalty matrix for a Fourier basis.
@@ -203,13 +266,8 @@ pub fn fourier_penalty_matrix(nbasis: usize, period: f64, lfd_order: usize) -> V
 /// normal-equations solve. At `T = f64` it is bit-identical to a direct `λ·cᵀRc`
 /// computation with the same accumulation order (`f64::from_f64` is the identity).
 ///
-/// `penalty` must be the `k × k` penalty matrix where `k == coef.len()`.
-///
-/// # Panics
-///
-/// Panics if `penalty` is not at least `k × k` for `k = coef.len()` (out-of-bounds
-/// `penalty[(i, j)]` access) — the penalty matrix must match the coefficient count.
-/// A `debug_assert` guards this in debug builds.
+/// `penalty` must be the `k × k` penalty matrix where `k == coef.len()`; any other size gives NaN.
+/// [`try_penalty_value_generic`] returns an error instead.
 ///
 /// # Examples
 ///
@@ -229,11 +287,9 @@ pub fn fourier_penalty_matrix(nbasis: usize, period: f64, lfd_order: usize) -> V
 #[must_use]
 pub fn penalty_value_generic<T: Scalar>(coef: &[T], penalty: &FdMatrix, lambda: f64) -> T {
     let k = coef.len();
-    let (pr, pc) = penalty.shape();
-    debug_assert!(
-        pr >= k && pc >= k,
-        "penalty_value_generic: penalty matrix ({pr}x{pc}) smaller than coef length {k}"
-    );
+    if penalty.shape() != (k, k) {
+        return nan_scalar(coef);
+    }
     // λ · cᵀ R c = λ · Σ_i Σ_j c_i · R[i,j] · c_j
     let mut sum = T::zero();
     for i in 0..k {
@@ -242,6 +298,32 @@ pub fn penalty_value_generic<T: Scalar>(coef: &[T], penalty: &FdMatrix, lambda: 
         }
     }
     T::from_f64(lambda) * sum
+}
+
+/// Fallible counterpart of [`penalty_value_generic`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `penalty` is not `k × k` for `k = coef.len()`, and
+/// [`FdarError::InvalidParameter`] if `coef` or `penalty` is not finite or `lambda` is not finite
+/// and non-negative.
+pub fn try_penalty_value_generic<T: Scalar>(
+    coef: &[T],
+    penalty: &FdMatrix,
+    lambda: f64,
+) -> Result<T, FdarError> {
+    let k = coef.len();
+    if penalty.shape() != (k, k) {
+        return Err(FdarError::InvalidDimension {
+            parameter: "penalty",
+            expected: format!("{k} x {k} (number of coefficients)"),
+            actual: format!("{} x {}", penalty.nrows(), penalty.ncols()),
+        });
+    }
+    check_finite_curve(coef, "coef")?;
+    check_finite_input(penalty.as_slice(), "penalty")?;
+    check_not_negative(lambda, "lambda")?;
+    Ok(penalty_value_generic(coef, penalty, lambda))
 }
 
 // ─── Smoothing Functions ────────────────────────────────────────────────────
@@ -261,9 +343,9 @@ pub fn penalty_value_generic<T: Scalar>(coef: &[T], penalty: &FdMatrix, lambda: 
 ///
 /// # Errors
 /// [`crate::FdarError::InvalidDimension`] for inconsistent sizes,
-/// [`crate::FdarError::InvalidParameter`] for NaN or infinite `argvals`, and
-/// [`crate::FdarError::ComputationFailed`] if the penalized system is not finite or
-/// cannot be inverted. NaN in a curve affects that curve and the pooled criteria only.
+/// [`crate::FdarError::InvalidParameter`] for NaN or infinite `data` or `argvals` or a
+/// `lambda` that is not finite and non-negative, and [`crate::FdarError::ComputationFailed`] if the penalized system is not finite or
+/// cannot be inverted.
 pub fn smooth_basis(
     data: &FdMatrix,
     argvals: &[f64],
@@ -286,10 +368,19 @@ pub fn smooth_basis(
 
     // An infinite end point would give a finite but all-zero B-spline basis.
     check_finite_input(argvals, "argvals")?;
+    check_finite_input(data.as_slice(), "data")?;
+    check_not_negative(fdpar.lambda, "lambda")?;
 
     // Evaluate basis on argvals
     let (basis_flat, actual_nbasis) = evaluate_basis(argvals, &fdpar.basis_type, fdpar.nbasis);
     let k = actual_nbasis;
+    if fdpar.penalty_matrix.len() != k * k {
+        return Err(crate::FdarError::InvalidDimension {
+            parameter: "penalty_matrix",
+            expected: format!("{} values for {k} basis functions", k * k),
+            actual: fdpar.penalty_matrix.len().to_string(),
+        });
+    }
 
     let b_mat = DMatrix::from_column_slice(m, k, &basis_flat);
     let r_mat = DMatrix::from_column_slice(k, k, &fdpar.penalty_matrix);
@@ -335,9 +426,43 @@ pub fn smooth_basis(
     })
 }
 
+/// Check the arguments of a search over a grid of `log10(lambda)`.
+fn check_lambda_search(
+    data: &FdMatrix,
+    argvals: &[f64],
+    nbasis: usize,
+    log_lambda_range: (f64, f64),
+    n_grid: usize,
+) -> Result<(), FdarError> {
+    check_curves(data, 1, "data")?;
+    check_points(argvals, data.ncols(), "argvals")?;
+    check_nbasis(nbasis)?;
+    check_finite_input(
+        &[log_lambda_range.0, log_lambda_range.1],
+        "log_lambda_range",
+    )?;
+    if n_grid >= 2 {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter: "n_grid",
+        message: format!("must be at least 2, got {n_grid}"),
+    })
+}
+
+fn no_valid_lambda(criterion: &str) -> FdarError {
+    FdarError::ComputationFailed {
+        operation: "lambda search",
+        detail: format!("no lambda in the grid gave a finite {criterion}"),
+    }
+}
+
 /// Perform basis-penalized smoothing with GCV-optimal lambda.
 ///
 /// Searches over a log-lambda grid and selects the lambda minimizing GCV.
+///
+/// Returns `None` for invalid input, including data with NaN, and if no lambda gives a finite score.
+/// [`try_smooth_basis_gcv`] returns an error instead.
 ///
 /// # Arguments
 /// * `data` — Functional data matrix (n × m)
@@ -356,10 +481,36 @@ pub fn smooth_basis_gcv(
     log_lambda_range: (f64, f64),
     n_grid: usize,
 ) -> Option<SmoothBasisResult> {
-    let m = argvals.len();
-    if m == 0 || nbasis < 2 || n_grid < 2 {
-        return None;
-    }
+    try_smooth_basis_gcv(
+        data,
+        argvals,
+        basis_type,
+        nbasis,
+        lfd_order,
+        log_lambda_range,
+        n_grid,
+    )
+    .ok()
+}
+
+/// Fallible counterpart of [`smooth_basis_gcv`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `data` is empty or `argvals` has the wrong length,
+/// [`FdarError::InvalidParameter`] if `data`, `argvals` or `log_lambda_range` is not finite,
+/// `nbasis < 2` or `n_grid < 2`, and [`FdarError::ComputationFailed`] if no lambda gives a finite
+/// score.
+pub fn try_smooth_basis_gcv(
+    data: &FdMatrix,
+    argvals: &[f64],
+    basis_type: &BasisType,
+    nbasis: usize,
+    lfd_order: usize,
+    log_lambda_range: (f64, f64),
+    n_grid: usize,
+) -> Result<SmoothBasisResult, FdarError> {
+    check_lambda_search(data, argvals, nbasis, log_lambda_range, n_grid)?;
 
     // Compute penalty matrix once
     let penalty = match basis_type {
@@ -391,7 +542,7 @@ pub fn smooth_basis_gcv(
         }
     }
 
-    best_result
+    best_result.ok_or_else(|| no_valid_lambda("GCV"))
 }
 
 /// Perform basis-penalized smoothing with AIC-optimal lambda.
@@ -404,6 +555,9 @@ pub fn smooth_basis_gcv(
 /// AICc form). It searches the identical
 /// log-lambda grid, so it is a drop-in AIC alternative that leaves
 /// [`smooth_basis_gcv`] untouched.
+///
+/// Returns `None` for invalid input, including data with NaN, and if no lambda gives a finite score.
+/// [`try_smooth_basis_aic`] returns an error instead.
 ///
 /// # Arguments
 /// * `data` — Functional data matrix (n × m)
@@ -440,10 +594,36 @@ pub fn smooth_basis_aic(
     log_lambda_range: (f64, f64),
     n_grid: usize,
 ) -> Option<SmoothBasisResult> {
-    let m = argvals.len();
-    if m == 0 || nbasis < 2 || n_grid < 2 {
-        return None;
-    }
+    try_smooth_basis_aic(
+        data,
+        argvals,
+        basis_type,
+        nbasis,
+        lfd_order,
+        log_lambda_range,
+        n_grid,
+    )
+    .ok()
+}
+
+/// Fallible counterpart of [`smooth_basis_aic`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `data` is empty or `argvals` has the wrong length,
+/// [`FdarError::InvalidParameter`] if `data`, `argvals` or `log_lambda_range` is not finite,
+/// `nbasis < 2` or `n_grid < 2`, and [`FdarError::ComputationFailed`] if no lambda gives a finite
+/// score.
+pub fn try_smooth_basis_aic(
+    data: &FdMatrix,
+    argvals: &[f64],
+    basis_type: &BasisType,
+    nbasis: usize,
+    lfd_order: usize,
+    log_lambda_range: (f64, f64),
+    n_grid: usize,
+) -> Result<SmoothBasisResult, FdarError> {
+    check_lambda_search(data, argvals, nbasis, log_lambda_range, n_grid)?;
 
     // Compute penalty matrix once (same as smooth_basis_gcv).
     let penalty = match basis_type {
@@ -477,7 +657,7 @@ pub fn smooth_basis_aic(
         }
     }
 
-    best_result
+    best_result.ok_or_else(|| no_valid_lambda("AIC"))
 }
 
 /// Positive-valued smoothing via log-domain transformation.
@@ -499,7 +679,7 @@ pub fn smooth_basis_aic(
 /// Returns [`crate::FdarError::InvalidDimension`] if dimensions are inconsistent or
 /// `n == 0 || m == 0`.
 /// Returns [`crate::FdarError::InvalidParameter`] if any element of `data` is ≤ 0 (the
-/// log transform is undefined there).
+/// log transform is undefined there), or if `data` or `argvals` has NaN or infinite values.
 /// Propagates [`crate::FdarError::ComputationFailed`] from the inner [`smooth_basis`]
 /// call if matrix inversion fails.
 ///
@@ -641,16 +821,19 @@ fn smooth_monotone_validate(
             message: format!("smooth_monotone requires order >= 1, got {}", order),
         });
     }
-    if lambda < 0.0 {
-        return Err(crate::FdarError::InvalidParameter {
-            parameter: "lambda",
-            message: format!("smooth_monotone requires lambda >= 0, got {}", lambda),
-        });
-    }
+    check_not_negative(lambda, "lambda")?;
     if max_iter < 1 {
         return Err(crate::FdarError::InvalidParameter {
             parameter: "max_iter",
             message: format!("smooth_monotone requires max_iter >= 1, got {}", max_iter),
+        });
+    }
+    check_finite_input(data, "data")?;
+    check_finite_input(argvals, "argvals")?;
+    if argvals[0] == argvals[m - 1] || argvals.windows(2).any(|w| w[1] < w[0]) {
+        return Err(crate::FdarError::InvalidParameter {
+            parameter: "argvals",
+            message: "must increase".to_string(),
         });
     }
     Ok(m)
@@ -781,7 +964,7 @@ fn smooth_monotone_gn_step(
 /// # Errors
 /// * [`crate::FdarError::InvalidDimension`] — `data.len() < 3`, `argvals.len() != data.len()`
 /// * [`crate::FdarError::InvalidParameter`] — `nbasis < 2`, `order < 1`, `lambda < 0`,
-///   `max_iter < 1`
+///   `max_iter < 1`, NaN or infinite `data`, `argvals` or `lambda`, or decreasing `argvals`
 /// * [`crate::FdarError::ComputationFailed`] — Cholesky of the GN normal equations failed
 ///   after Levenberg ridge augmentation (rank-deficient system)
 ///
@@ -970,15 +1153,14 @@ impl Default for SmoothBasisGcvConfig {
 ///
 /// # Errors
 ///
-/// Returns [`crate::FdarError::ComputationFailed`] if no valid smoothing result
-/// is found for any lambda in the search grid.
+/// As for [`try_smooth_basis_gcv`].
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn smooth_basis_gcv_with_config(
     data: &FdMatrix,
     argvals: &[f64],
     config: &SmoothBasisGcvConfig,
 ) -> Result<SmoothBasisResult, crate::FdarError> {
-    smooth_basis_gcv(
+    try_smooth_basis_gcv(
         data,
         argvals,
         &config.basis_type,
@@ -987,10 +1169,6 @@ pub fn smooth_basis_gcv_with_config(
         config.log_lambda_range,
         config.n_grid,
     )
-    .ok_or_else(|| crate::FdarError::ComputationFailed {
-        operation: "smooth_basis_gcv_with_config",
-        detail: "no valid smoothing result found in GCV lambda search".to_string(),
-    })
 }
 
 /// Configuration for cross-validation-based basis selection.
@@ -1053,8 +1231,7 @@ impl Default for BasisNbasisCvConfig {
 ///
 /// # Errors
 ///
-/// Returns [`crate::FdarError::ComputationFailed`] if no valid result is found
-/// for any nbasis in the search range.
+/// As for [`try_basis_nbasis_cv`].
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn basis_nbasis_cv_with_config(
     data: &FdMatrix,
@@ -1062,7 +1239,7 @@ pub fn basis_nbasis_cv_with_config(
     config: &BasisNbasisCvConfig,
 ) -> Result<BasisNbasisCvResult, crate::FdarError> {
     let nbasis_range: Vec<usize> = (config.nbasis_range.0..=config.nbasis_range.1).collect();
-    basis_nbasis_cv(
+    try_basis_nbasis_cv(
         data,
         argvals,
         &nbasis_range,
@@ -1071,10 +1248,6 @@ pub fn basis_nbasis_cv_with_config(
         config.n_folds,
         config.lambda,
     )
-    .ok_or_else(|| crate::FdarError::ComputationFailed {
-        operation: "basis_nbasis_cv_with_config",
-        detail: "no valid result found in nbasis CV search".to_string(),
-    })
 }
 
 // ─── Internal Helpers ───────────────────────────────────────────────────────
@@ -1392,6 +1565,11 @@ fn evaluate_nbasis_cv(
 
 /// Select the optimal number of basis functions using multiple criteria
 /// (R's `fdata2basis_cv`).
+///
+/// Returns `None` if `data` or `nbasis_range` is empty, `argvals` has the wrong length or `data` has
+/// NaN or infinite values. If `argvals` or `lambda` is not valid, or no candidate can be fitted, all
+/// `scores` are infinite and `optimal_nbasis`, the first candidate, means nothing.
+/// [`try_basis_nbasis_cv`] returns an error in all these cases.
 pub fn basis_nbasis_cv(
     data: &FdMatrix,
     argvals: &[f64],
@@ -1401,10 +1579,49 @@ pub fn basis_nbasis_cv(
     n_folds: usize,
     lambda: f64,
 ) -> Option<BasisNbasisCvResult> {
-    let (n, m) = data.shape();
-    if n == 0 || m == 0 || argvals.len() != m || nbasis_range.is_empty() {
+    if argvals.len() != data.ncols()
+        || nbasis_range.is_empty()
+        || check_curves(data, 1, "data").is_err()
+    {
         return None;
     }
+    let result = try_basis_nbasis_cv(
+        data,
+        argvals,
+        nbasis_range,
+        basis_type,
+        criterion,
+        n_folds,
+        lambda,
+    );
+    Some(result.unwrap_or_else(|_| BasisNbasisCvResult {
+        optimal_nbasis: nbasis_range[0],
+        scores: vec![f64::INFINITY; nbasis_range.len()],
+        nbasis_range: nbasis_range.to_vec(),
+        criterion,
+    }))
+}
+
+/// Fallible counterpart of [`basis_nbasis_cv`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `data` or `nbasis_range` is empty or `argvals` has the wrong
+/// length, [`FdarError::InvalidParameter`] if `data` or `argvals` is not finite or `lambda` is not
+/// finite and non-negative, and [`FdarError::ComputationFailed`] if no candidate can be fitted.
+pub fn try_basis_nbasis_cv(
+    data: &FdMatrix,
+    argvals: &[f64],
+    nbasis_range: &[usize],
+    basis_type: &BasisType,
+    criterion: BasisCriterion,
+    n_folds: usize,
+    lambda: f64,
+) -> Result<BasisNbasisCvResult, FdarError> {
+    check_curves(data, 1, "data")?;
+    check_points(argvals, data.ncols(), "argvals")?;
+    check_not_zero(nbasis_range.len(), "nbasis_range")?;
+    check_not_negative(lambda, "lambda")?;
 
     let scores = match criterion {
         BasisCriterion::Gcv | BasisCriterion::Aic | BasisCriterion::Bic => {
@@ -1425,9 +1642,14 @@ pub fn basis_nbasis_cv(
     let (best_idx, _) = scores
         .iter()
         .enumerate()
-        .min_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))?;
+        .filter(|(_, score)| score.is_finite())
+        .min_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
+        .ok_or_else(|| FdarError::ComputationFailed {
+            operation: "nbasis selection",
+            detail: "no candidate in nbasis_range gave a finite score".to_string(),
+        })?;
 
-    Some(BasisNbasisCvResult {
+    Ok(BasisNbasisCvResult {
         optimal_nbasis: nbasis_range[best_idx],
         scores,
         nbasis_range: nbasis_range.to_vec(),

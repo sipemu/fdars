@@ -4,7 +4,9 @@
 //! Nadaraya-Watson, local linear, and local polynomial regression.
 
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::slice_maybe_parallel;
+use crate::utility::{check_length, check_not_zero, check_positive};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -41,41 +43,9 @@ fn get_kernel(kernel_type: &str) -> fn(f64) -> f64 {
     }
 }
 
-/// Nadaraya-Watson kernel smoother.
-///
-/// # Arguments
-/// * `x` - Predictor values
-/// * `y` - Response values
-/// * `x_new` - Points at which to evaluate the smoother
-/// * `bandwidth` - Kernel bandwidth
-/// * `kernel` - Kernel type ("gaussian" or "epanechnikov")
-///
-/// # Returns
-/// Smoothed values at x_new
-///
-/// # Errors
-/// Returns [`FdarError::InvalidDimension`] if `x` is empty, `x_new` is empty,
-/// or `x` and `y` have different lengths.
-/// Returns [`FdarError::InvalidParameter`] if `bandwidth` is not positive.
-///
-/// # Examples
-///
-/// ```
-/// use fdars_core::smoothing::nadaraya_watson;
-///
-/// let x: Vec<f64> = (0..20).map(|i| i as f64 / 19.0).collect();
-/// let y: Vec<f64> = x.iter().map(|&xi| (xi * 6.0).sin()).collect();
-/// let smoothed = nadaraya_watson(&x, &y, &x, 0.1, "gaussian").unwrap();
-/// assert_eq!(smoothed.len(), 20);
-/// assert!(smoothed.iter().all(|v| v.is_finite()));
-/// ```
-pub fn nadaraya_watson(
-    x: &[f64],
-    y: &[f64],
-    x_new: &[f64],
-    bandwidth: f64,
-    kernel: &str,
-) -> Result<Vec<f64>, FdarError> {
+/// Check the arguments of a smoother and return the number of observations. `y` may contain NaN,
+/// which gives NaN at the points it contributes to.
+fn check_points_and_values(x: &[f64], y: &[f64], x_new: &[f64]) -> Result<usize, FdarError> {
     let n = x.len();
     if n == 0 {
         return Err(FdarError::InvalidDimension {
@@ -98,12 +68,49 @@ pub fn nadaraya_watson(
             actual: "empty".to_string(),
         });
     }
-    if bandwidth <= 0.0 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "bandwidth",
-            message: format!("must be positive, got {bandwidth}"),
-        });
-    }
+    check_finite_input(x, "x")?;
+    check_finite_input(x_new, "x_new")?;
+    Ok(n)
+}
+
+/// Nadaraya-Watson kernel smoother.
+///
+/// # Arguments
+/// * `x` - Predictor values
+/// * `y` - Response values
+/// * `x_new` - Points at which to evaluate the smoother
+/// * `bandwidth` - Kernel bandwidth
+/// * `kernel` - Kernel type ("gaussian" or "epanechnikov")
+///
+/// # Returns
+/// Smoothed values at x_new
+///
+/// # Errors
+/// Returns [`FdarError::InvalidDimension`] if `x` is empty, `x_new` is empty,
+/// or `x` and `y` have different lengths.
+/// Returns [`FdarError::InvalidParameter`] if `bandwidth` is not finite and positive or a point is
+/// NaN or infinite. NaN in `y` gives NaN.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::smoothing::nadaraya_watson;
+///
+/// let x: Vec<f64> = (0..20).map(|i| i as f64 / 19.0).collect();
+/// let y: Vec<f64> = x.iter().map(|&xi| (xi * 6.0).sin()).collect();
+/// let smoothed = nadaraya_watson(&x, &y, &x, 0.1, "gaussian").unwrap();
+/// assert_eq!(smoothed.len(), 20);
+/// assert!(smoothed.iter().all(|v| v.is_finite()));
+/// ```
+pub fn nadaraya_watson(
+    x: &[f64],
+    y: &[f64],
+    x_new: &[f64],
+    bandwidth: f64,
+    kernel: &str,
+) -> Result<Vec<f64>, FdarError> {
+    let n = check_points_and_values(x, y, x_new)?;
+    check_positive(bandwidth, "bandwidth")?;
 
     let kernel_fn = get_kernel(kernel);
 
@@ -143,7 +150,8 @@ pub fn nadaraya_watson(
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `x` is empty, `x_new` is empty,
 /// or `x` and `y` have different lengths.
-/// Returns [`FdarError::InvalidParameter`] if `bandwidth` is not positive.
+/// Returns [`FdarError::InvalidParameter`] if `bandwidth` is not finite and positive or a point is
+/// NaN or infinite. NaN in `y` gives NaN.
 ///
 /// # Examples
 ///
@@ -164,34 +172,8 @@ pub fn local_linear(
     bandwidth: f64,
     kernel: &str,
 ) -> Result<Vec<f64>, FdarError> {
-    let n = x.len();
-    if n == 0 {
-        return Err(FdarError::InvalidDimension {
-            parameter: "x",
-            expected: "non-empty slice".to_string(),
-            actual: "empty".to_string(),
-        });
-    }
-    if y.len() != n {
-        return Err(FdarError::InvalidDimension {
-            parameter: "y",
-            expected: format!("length {n} (matching x)"),
-            actual: format!("length {}", y.len()),
-        });
-    }
-    if x_new.is_empty() {
-        return Err(FdarError::InvalidDimension {
-            parameter: "x_new",
-            expected: "non-empty slice".to_string(),
-            actual: "empty".to_string(),
-        });
-    }
-    if bandwidth <= 0.0 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "bandwidth",
-            message: format!("must be positive, got {bandwidth}"),
-        });
-    }
+    let n = check_points_and_values(x, y, x_new)?;
+    check_positive(bandwidth, "bandwidth")?;
 
     let kernel_fn = get_kernel(kernel);
 
@@ -353,7 +335,8 @@ pub(crate) fn solve_gaussian_pub(a: &mut [f64], b: &mut [f64], p: usize) -> Vec<
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `x` is empty, `x_new` is empty,
 /// or `x` and `y` have different lengths.
-/// Returns [`FdarError::InvalidParameter`] if `bandwidth` is not positive.
+/// Returns [`FdarError::InvalidParameter`] if `bandwidth` is not finite and positive or a point is
+/// NaN or infinite. NaN in `y` gives NaN.
 pub fn local_polynomial(
     x: &[f64],
     y: &[f64],
@@ -362,34 +345,8 @@ pub fn local_polynomial(
     degree: usize,
     kernel: &str,
 ) -> Result<Vec<f64>, FdarError> {
-    let n = x.len();
-    if n == 0 {
-        return Err(FdarError::InvalidDimension {
-            parameter: "x",
-            expected: "non-empty slice".to_string(),
-            actual: "empty".to_string(),
-        });
-    }
-    if y.len() != n {
-        return Err(FdarError::InvalidDimension {
-            parameter: "y",
-            expected: format!("length {n} (matching x)"),
-            actual: format!("length {}", y.len()),
-        });
-    }
-    if x_new.is_empty() {
-        return Err(FdarError::InvalidDimension {
-            parameter: "x_new",
-            expected: "non-empty slice".to_string(),
-            actual: "empty".to_string(),
-        });
-    }
-    if bandwidth <= 0.0 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "bandwidth",
-            message: format!("must be positive, got {bandwidth}"),
-        });
-    }
+    check_points_and_values(x, y, x_new)?;
+    check_positive(bandwidth, "bandwidth")?;
     if degree == 0 {
         return nadaraya_watson(x, y, x_new, bandwidth, kernel);
     }
@@ -425,30 +382,10 @@ pub fn local_polynomial(
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `x` is empty, `x_new` is empty,
 /// or `x` and `y` have different lengths.
-/// Returns [`FdarError::InvalidParameter`] if `k` is zero.
+/// Returns [`FdarError::InvalidParameter`] if `k` is zero or a point is NaN or infinite. NaN in `y`
+/// gives NaN at the points that have it as a neighbour.
 pub fn knn_smoother(x: &[f64], y: &[f64], x_new: &[f64], k: usize) -> Result<Vec<f64>, FdarError> {
-    let n = x.len();
-    if n == 0 {
-        return Err(FdarError::InvalidDimension {
-            parameter: "x",
-            expected: "non-empty slice".to_string(),
-            actual: "empty".to_string(),
-        });
-    }
-    if y.len() != n {
-        return Err(FdarError::InvalidDimension {
-            parameter: "y",
-            expected: format!("length {n} (matching x)"),
-            actual: format!("length {}", y.len()),
-        });
-    }
-    if x_new.is_empty() {
-        return Err(FdarError::InvalidDimension {
-            parameter: "x_new",
-            expected: "non-empty slice".to_string(),
-            actual: "empty".to_string(),
-        });
-    }
+    let n = check_points_and_values(x, y, x_new)?;
     if k == 0 {
         return Err(FdarError::InvalidParameter {
             parameter: "k",
@@ -483,7 +420,8 @@ pub fn knn_smoother(x: &[f64], y: &[f64], x_new: &[f64], k: usize) -> Result<Vec
 ///
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `x` is empty.
-/// Returns [`FdarError::InvalidParameter`] if `bandwidth` is not positive.
+/// Returns [`FdarError::InvalidParameter`] if `bandwidth` is not finite and positive or `x` has NaN
+/// or infinite values.
 pub fn smoothing_matrix_nw(x: &[f64], bandwidth: f64, kernel: &str) -> Result<Vec<f64>, FdarError> {
     let n = x.len();
     if n == 0 {
@@ -493,12 +431,8 @@ pub fn smoothing_matrix_nw(x: &[f64], bandwidth: f64, kernel: &str) -> Result<Ve
             actual: "empty".to_string(),
         });
     }
-    if bandwidth <= 0.0 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "bandwidth",
-            message: format!("must be positive, got {bandwidth}"),
-        });
-    }
+    check_finite_input(x, "x")?;
+    check_positive(bandwidth, "bandwidth")?;
 
     let kernel_fn = get_kernel(kernel);
     let mut s = vec![0.0; n * n];
@@ -571,6 +505,20 @@ pub struct OptimBandwidthResult {
     pub h_range: (f64, f64),
 }
 
+/// Require at least two observations, all finite.
+fn check_smoother_data(x: &[f64], y: &[f64]) -> Result<(), FdarError> {
+    if x.len() < 2 {
+        return Err(FdarError::InvalidDimension {
+            parameter: "x",
+            expected: "at least 2 values".to_string(),
+            actual: x.len().to_string(),
+        });
+    }
+    check_length(y.len(), x.len(), "y")?;
+    check_finite_input(x, "x")?;
+    check_finite_input(y, "y")
+}
+
 /// LOO-CV score for a kernel smoother (R's `CV.S`).
 ///
 /// Computes the leave-one-out CV score by zeroing the diagonal of the
@@ -583,10 +531,11 @@ pub struct OptimBandwidthResult {
 /// * `kernel` — Kernel type ("gaussian", "epanechnikov", "tricube")
 ///
 /// # Returns
-/// Mean squared LOO prediction error, or `INFINITY` if inputs are invalid.
+/// Mean squared LOO prediction error, or `INFINITY` if inputs are invalid, including NaN in `x` or
+/// `y`. [`try_cv_smoother`] returns an error instead.
 pub fn cv_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
     let n = x.len();
-    if n < 2 || y.len() != n || bandwidth <= 0.0 {
+    if check_smoother_data(x, y).is_err() {
         return f64::INFINITY;
     }
 
@@ -621,6 +570,24 @@ pub fn cv_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
     mse / n as f64
 }
 
+/// Fallible counterpart of [`cv_smoother`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than two observations or `y` has the wrong
+/// length, and [`FdarError::InvalidParameter`] if `x` or `y` is not finite or `bandwidth` is not
+/// finite and positive.
+pub fn try_cv_smoother(
+    x: &[f64],
+    y: &[f64],
+    bandwidth: f64,
+    kernel: &str,
+) -> Result<f64, FdarError> {
+    check_smoother_data(x, y)?;
+    check_positive(bandwidth, "bandwidth")?;
+    Ok(cv_smoother(x, y, bandwidth, kernel))
+}
+
 /// GCV score for a kernel smoother (R's `GCV.S`).
 ///
 /// Computes `(RSS / n) / (1 - tr(S) / n)²`.
@@ -632,10 +599,11 @@ pub fn cv_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
 /// * `kernel` — Kernel type
 ///
 /// # Returns
-/// GCV score, or `INFINITY` if inputs are invalid or denominator is near zero.
+/// GCV score, or `INFINITY` if inputs are invalid (including NaN in `x` or `y`) or denominator is
+/// near zero. [`try_gcv_smoother`] returns an error for invalid input.
 pub fn gcv_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
     let n = x.len();
-    if n < 2 || y.len() != n || bandwidth <= 0.0 {
+    if check_smoother_data(x, y).is_err() {
         return f64::INFINITY;
     }
 
@@ -663,6 +631,24 @@ pub fn gcv_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
     }
 }
 
+/// Fallible counterpart of [`gcv_smoother`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than two observations or `y` has the wrong
+/// length, and [`FdarError::InvalidParameter`] if `x` or `y` is not finite or `bandwidth` is not
+/// finite and positive.
+pub fn try_gcv_smoother(
+    x: &[f64],
+    y: &[f64],
+    bandwidth: f64,
+    kernel: &str,
+) -> Result<f64, FdarError> {
+    check_smoother_data(x, y)?;
+    check_positive(bandwidth, "bandwidth")?;
+    Ok(gcv_smoother(x, y, bandwidth, kernel))
+}
+
 /// AICc score for a kernel smoother (Hurvich, Simonoff & Tsai 1998).
 ///
 /// Computes the corrected AIC
@@ -686,9 +672,9 @@ pub fn gcv_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
 /// * `kernel` — Kernel type ("gaussian", "epanechnikov", "tricube")
 ///
 /// # Returns
-/// AICc score, or `INFINITY` if inputs are invalid (n < 2, length mismatch, or
+/// AICc score, or `INFINITY` if inputs are invalid (n < 2, length mismatch, NaN in `x` or `y`, or
 /// non-positive bandwidth) or the smoother is too close to interpolation
-/// (`n − tr(S) − 2 ≤ 0`).
+/// (`n − tr(S) − 2 ≤ 0`). [`try_aic_smoother`] returns an error for invalid input.
 ///
 /// # Examples
 ///
@@ -703,7 +689,7 @@ pub fn gcv_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
 /// ```
 pub fn aic_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
     let n = x.len();
-    if n < 2 || y.len() != n || bandwidth <= 0.0 {
+    if check_smoother_data(x, y).is_err() {
         return f64::INFINITY;
     }
 
@@ -729,6 +715,24 @@ pub fn aic_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
         return f64::INFINITY;
     }
     (rss / n_f).max(1e-300).ln() + 1.0 + 2.0 * (trace_s + 1.0) / denom
+}
+
+/// Fallible counterpart of [`aic_smoother`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than two observations or `y` has the wrong
+/// length, and [`FdarError::InvalidParameter`] if `x` or `y` is not finite or `bandwidth` is not
+/// finite and positive.
+pub fn try_aic_smoother(
+    x: &[f64],
+    y: &[f64],
+    bandwidth: f64,
+    kernel: &str,
+) -> Result<f64, FdarError> {
+    check_smoother_data(x, y)?;
+    check_positive(bandwidth, "bandwidth")?;
+    Ok(aic_smoother(x, y, bandwidth, kernel))
 }
 
 /// Relative kernel weight `K(u)/K(0)` a neighbour must keep at the smallest
@@ -843,6 +847,10 @@ fn golden_section_log_h(f: impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> (f64,
 /// (`Lower` / `Upper`, no refinement) — in the latter case the true optimum may
 /// lie outside the range and the search should be widened.
 ///
+/// With fewer than two observations, a wrong length of `y` or NaN or infinite values in `x` or `y`,
+/// `h_opt`, `value` and `h_range` are NaN and `boundary` means nothing. [`try_optim_bandwidth`]
+/// returns an error instead.
+///
 /// # Arguments
 /// * `x` — Predictor values
 /// * `y` — Response values
@@ -882,6 +890,15 @@ pub fn optim_bandwidth(
     kernel: &str,
     n_grid: usize,
 ) -> OptimBandwidthResult {
+    if check_smoother_data(x, y).is_err() {
+        return OptimBandwidthResult {
+            h_opt: f64::NAN,
+            criterion,
+            value: f64::NAN,
+            boundary: BandwidthBoundary::Lower,
+            h_range: (f64::NAN, f64::NAN),
+        };
+    }
     let n_grid = n_grid.max(2);
 
     let (h_min, h_max) = match h_range {
@@ -934,6 +951,53 @@ pub fn optim_bandwidth(
         boundary,
         h_range: (h_min, h_max),
     }
+}
+
+/// Fallible counterpart of [`optim_bandwidth`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than two observations or `y` has the wrong
+/// length, and [`FdarError::InvalidParameter`] if `x` or `y` is not finite, `h_range` is not finite
+/// with `0 < h_min < h_max` or `n_grid < 2`.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::smoothing::{try_optim_bandwidth, CvCriterion};
+///
+/// let x: Vec<f64> = (0..20).map(|i| i as f64 / 19.0).collect();
+/// let mut y: Vec<f64> = x.iter().map(|&t| (6.0 * t).sin()).collect();
+/// assert!(try_optim_bandwidth(&x, &y, None, CvCriterion::Gcv, "gaussian", 20).is_ok());
+/// y[3] = f64::NAN;
+/// assert!(try_optim_bandwidth(&x, &y, None, CvCriterion::Gcv, "gaussian", 20).is_err());
+/// ```
+pub fn try_optim_bandwidth(
+    x: &[f64],
+    y: &[f64],
+    h_range: Option<(f64, f64)>,
+    criterion: CvCriterion,
+    kernel: &str,
+    n_grid: usize,
+) -> Result<OptimBandwidthResult, FdarError> {
+    check_smoother_data(x, y)?;
+    if let Some((lo, hi)) = h_range {
+        check_positive(lo, "h_range")?;
+        check_positive(hi, "h_range")?;
+        if hi <= lo {
+            return Err(FdarError::InvalidParameter {
+                parameter: "h_range",
+                message: format!("must have h_min < h_max, got ({lo}, {hi})"),
+            });
+        }
+    }
+    if n_grid < 2 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "n_grid",
+            message: format!("must be at least 2, got {n_grid}"),
+        });
+    }
+    Ok(optim_bandwidth(x, y, h_range, criterion, kernel, n_grid))
 }
 
 // ─── kNN CV Functions ───────────────────────────────────────────────────────
@@ -1021,7 +1085,9 @@ fn knn_epan_predict(neighbors: &[(usize, f64)], y: &[f64], k: usize) -> f64 {
 /// neighbours receives positive weight.
 ///
 /// With fewer than two observations LOO is undefined and `cv_errors` is
-/// `[NaN]` (`optimal_k = 1`).
+/// `[NaN]` (`optimal_k = 1`). If `y` has the wrong length or `x` or `y` has NaN
+/// or infinite values, all `cv_errors` are NaN and `optimal_k = 1` means
+/// nothing. [`try_knn_gcv`] returns an error instead.
 ///
 /// # Arguments
 /// * `x` — Predictor values
@@ -1047,6 +1113,12 @@ pub fn knn_gcv(x: &[f64], y: &[f64], max_k: usize) -> KnnCvResult {
         };
     }
     let max_k = max_k.min(n - 1).max(1);
+    if check_smoother_data(x, y).is_err() {
+        return KnnCvResult {
+            optimal_k: 1,
+            cv_errors: vec![f64::NAN; max_k],
+        };
+    }
 
     let sorted_neighbors: Vec<Vec<(usize, f64)>> =
         (0..n).map(|i| sorted_loo_neighbors(x, i)).collect();
@@ -1072,6 +1144,18 @@ pub fn knn_gcv(x: &[f64], y: &[f64], max_k: usize) -> KnnCvResult {
     }
 }
 
+/// Fallible counterpart of [`knn_gcv`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than two observations, `y` has the wrong length
+/// or `max_k` is zero, and [`FdarError::InvalidParameter`] if `x` or `y` is not finite.
+pub fn try_knn_gcv(x: &[f64], y: &[f64], max_k: usize) -> Result<KnnCvResult, FdarError> {
+    check_smoother_data(x, y)?;
+    check_not_zero(max_k, "max_k")?;
+    Ok(knn_gcv(x, y, max_k))
+}
+
 /// Local (per-observation) LOO-CV for kNN k selection (R's `knn.lcv`).
 ///
 /// For each observation, independently selects the best k by minimizing
@@ -1083,10 +1167,15 @@ pub fn knn_gcv(x: &[f64], y: &[f64], max_k: usize) -> KnnCvResult {
 /// * `max_k` — Maximum k to test
 ///
 /// # Returns
-/// Vector of per-observation optimal k values (length n).
+/// Vector of per-observation optimal k values (length n). They are 0, which is not a valid number of
+/// neighbours, if there are fewer than two observations, `y` has the wrong length or `x` or `y` has
+/// NaN or infinite values. [`try_knn_lcv`] returns an error instead.
 pub fn knn_lcv(x: &[f64], y: &[f64], max_k: usize) -> Vec<usize> {
     let n = x.len();
-    let max_k = max_k.min(n.saturating_sub(1)).max(1);
+    if check_smoother_data(x, y).is_err() {
+        return vec![0; n];
+    }
+    let max_k = max_k.min(n - 1).max(1);
 
     let mut per_obs_k = vec![1usize; n];
 
@@ -1111,6 +1200,18 @@ pub fn knn_lcv(x: &[f64], y: &[f64], max_k: usize) -> Vec<usize> {
     }
 
     per_obs_k
+}
+
+/// Fallible counterpart of [`knn_lcv`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than two observations, `y` has the wrong length
+/// or `max_k` is zero, and [`FdarError::InvalidParameter`] if `x` or `y` is not finite.
+pub fn try_knn_lcv(x: &[f64], y: &[f64], max_k: usize) -> Result<Vec<usize>, FdarError> {
+    check_smoother_data(x, y)?;
+    check_not_zero(max_k, "max_k")?;
+    Ok(knn_lcv(x, y, max_k))
 }
 
 #[cfg(test)]

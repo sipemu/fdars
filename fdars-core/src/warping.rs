@@ -60,9 +60,10 @@ pub fn gam_to_psi_smooth(gam: &[f64], h: f64) -> Vec<f64> {
     // Smooth gamma with Nadaraya-Watson (bandwidth = 2 grid spacings).
     // This removes DP kinks while preserving the overall warp shape.
     let bandwidth = 2.0 * h;
-    // nadaraya_watson cannot fail here: time/gam are non-empty (m >= 3) and bandwidth > 0.
-    let gam_smooth = nadaraya_watson(&time, gam, &time, bandwidth, "gaussian")
-        .expect("smoothing valid warp data should not fail");
+    // time and gam are not empty (m >= 3), so this fails only for an `h` that is not positive.
+    let Ok(gam_smooth) = nadaraya_watson(&time, gam, &time, bandwidth, "gaussian") else {
+        return vec![f64::NAN; m];
+    };
 
     gradient_uniform(&gam_smooth, h)
         .iter()

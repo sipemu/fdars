@@ -583,9 +583,10 @@ pub use fem_smoothing::{
 pub use smooth_basis::{
     basis_nbasis_cv, basis_nbasis_cv_with_config, bspline_penalty_matrix, fourier_penalty_matrix,
     penalty_value_generic, smooth_basis, smooth_basis_aic, smooth_basis_gcv,
-    smooth_basis_gcv_with_config, smooth_monotone, smooth_positive, BasisCriterion,
-    BasisNbasisCvConfig, BasisNbasisCvResult, BasisType, FdPar, SmoothBasisGcvConfig,
-    SmoothBasisResult, SmoothMonotoneResult, SmoothPositiveResult,
+    smooth_basis_gcv_with_config, smooth_monotone, smooth_positive, try_basis_nbasis_cv,
+    try_bspline_penalty_matrix, try_penalty_value_generic, try_smooth_basis_aic,
+    try_smooth_basis_gcv, BasisCriterion, BasisNbasisCvConfig, BasisNbasisCvResult, BasisType,
+    FdPar, SmoothBasisGcvConfig, SmoothBasisResult, SmoothMonotoneResult, SmoothPositiveResult,
 };
 
 // Re-export elastic FPCA types
@@ -661,8 +662,9 @@ pub use validation::{
 
 // Re-export smoothing CV types
 pub use smoothing::{
-    aic_smoother, cv_smoother, gcv_smoother, knn_gcv, knn_lcv, optim_bandwidth, BandwidthBoundary,
-    CvCriterion, KnnCvResult, OptimBandwidthResult,
+    aic_smoother, cv_smoother, gcv_smoother, knn_gcv, knn_lcv, optim_bandwidth, try_aic_smoother,
+    try_cv_smoother, try_gcv_smoother, try_knn_gcv, try_knn_lcv, try_optim_bandwidth,
+    BandwidthBoundary, CvCriterion, KnnCvResult, OptimBandwidthResult,
 };
 
 // Re-export regression types
@@ -833,8 +835,13 @@ pub use basis::{
     exponential_basis, fdata_to_basis, fdata_to_basis_1d, fdata_to_basis_with_range, fourier_basis,
     fourier_basis_eval, fourier_basis_with_period, fourier_fit, monomial_basis, polygonal_basis,
     power_basis, pspline_evaluate, pspline_fit, pspline_fit_gcv, select_basis_auto,
-    select_fourier_nbasis_gcv, BasisAutoSelectionResult, BasisProjectionResult, BasisSystem,
-    FourierFitResult, ProjectionBasisType, PsplineFitResult, SingleCurveSelection,
+    select_fourier_nbasis_gcv, try_basis_to_fdata, try_basis_to_fdata_1d,
+    try_basis_to_fdata_with_range, try_bspline_basis, try_bspline_basis_from_knots,
+    try_fdata_to_basis, try_fdata_to_basis_1d, try_fdata_to_basis_with_range, try_fourier_basis,
+    try_fourier_basis_eval, try_fourier_basis_with_period, try_pspline_evaluate, try_pspline_fit,
+    try_pspline_fit_gcv, try_select_basis_auto, try_select_fourier_nbasis_gcv,
+    BasisAutoSelectionResult, BasisProjectionResult, BasisSystem, FourierFitResult,
+    ProjectionBasisType, PsplineFitResult, SingleCurveSelection,
 };
 
 // Re-export functional scoring metrics
