@@ -592,6 +592,10 @@ fn derivatives_and_medians_check_the_grid() {
     };
     all_nan_matrix(&d, (3, 10), "deriv");
     names(try_deriv(&x, on(&t[..9])), "argvals", "deriv");
+    // The derivative at a single point stays 0; `try_deriv` rejects it.
+    names(try_deriv(&curves(3, 2), on(&t[..1])), "argvals", "deriv");
+    let point = FdMatrix::from_column_major(vec![2.0], 1, 1).unwrap();
+    names(try_deriv(&point, on(&[0.0])), "data", "one point");
     let (s, u) = ([0.0, 1.0], [0.0, 0.3, 0.6, 0.8, NAN]);
     let surface = DerivDomain::TwoD {
         argvals_s: &s,

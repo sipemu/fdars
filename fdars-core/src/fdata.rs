@@ -1030,9 +1030,9 @@ pub enum DerivResult {
 /// `TwoD` routes to 2D partial differentiation. Numeric output is identical to the former
 /// suffixed 1D/2D differentiation functions.
 ///
-/// In 1D the result is NaN if `argvals` has the wrong length or is not finite, or if there is only one
-/// point; in 2D it is [`DerivResult::None`]. A NaN in `data` gives NaN next to it. [`try_deriv`]
-/// returns an error instead.
+/// In 1D the result is NaN if `argvals` has the wrong length or is not finite, and 0 for a single
+/// point; in 2D it is [`DerivResult::None`] if the grids do not match or are not finite. A NaN in
+/// `data` gives NaN next to it. [`try_deriv`] returns an error in all these cases.
 ///
 /// # Arguments
 /// * `data` - Functional data matrix
@@ -1133,8 +1133,11 @@ fn deriv_1d_impl(data: &FdMatrix, argvals: &[f64], nderiv: usize) -> FdMatrix {
     if n == 0 || m == 0 {
         return FdMatrix::zeros(n, m);
     }
-    if m < 2 || check_points(argvals, m, "argvals").is_err() {
+    if check_points(argvals, m, "argvals").is_err() {
         return nan_matrix(n, m);
+    }
+    if m < 2 {
+        return FdMatrix::zeros(n, m);
     }
     if nderiv == 0 {
         return data.clone();
