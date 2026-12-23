@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-23T17:38:37.562Z"
+last_updated: "2026-12-23T21:40:32.099Z"
 last_activity: 2026-12-23
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 951645e012635df22eba6f479e7a74047ef5699b
+state_head: 14b3732079bab8cb7b911bbc59f8e0003a7dfc7e
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-23 - Completed quick task 261223-naq: GH #118 part 2, bad-input checks in seasonal, detrend, basis, smoothing, cv, helpers, fdata, irregular, simulation, streaming depth and tolerance functions
+Last activity: 2026-12-23 - Completed quick task 261223-qhd: GH #118 part 3, bad-input checks in alignment, warping, DTW-family, landmark and remaining functions
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -252,6 +252,7 @@ Decisions relevant to current work (v0.47.0):
 | 261223-jqr | GH #117 grid and covariate checks for new data in predict/project functions, try_* versions | 2026-12-23 | 32955eea | [261223-jqr-grid-and-covariate-checks-in-predict-and](./quick/261223-jqr-grid-and-covariate-checks-in-predict-and/) |
 | 261223-l4x | GH #118 part 1: bad-input checks in depth, metric, clustering, outliers, utility; covariates in explain functions; triage table | 2026-12-23 | e20755b7 | [261223-l4x-gh-118-part-1-bad-input-checks-in-depth-](./quick/261223-l4x-gh-118-part-1-bad-input-checks-in-depth-/) |
 | 261223-naq | GH #118 part 2: bad-input checks in seasonal, detrend, basis, smoothing, cv, helpers, fdata, irregular, simulation, streaming depth and tolerance functions | 2026-12-23 | 951645e0 | [261223-naq-gh-118-part-2-bad-input-checks-in-season](./quick/261223-naq-gh-118-part-2-bad-input-checks-in-season/) |
+| 261223-qhd | GH #118 part 3: bad-input checks in alignment, warping, DTW-family, landmark and remaining functions | 2026-12-23 | 14b37320 | [261223-qhd-gh-118-part-3-bad-input-checks-in-alignm](./quick/261223-qhd-gh-118-part-3-bad-input-checks-in-alignm/) |
 
 ## Deferred Items
 
