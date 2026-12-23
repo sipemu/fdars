@@ -145,6 +145,7 @@ pub mod explain;
 pub mod explain_generic;
 pub mod jfpca_model;
 pub mod multi_fdata;
+pub(crate) mod new_data;
 pub mod pace_fpca;
 pub mod pda;
 pub(crate) mod permutation_test;
@@ -444,8 +445,8 @@ pub use fts::{
 pub use famm::{
     dense_flmm, dense_flmm_with_argvals, fast_fmm, fmm, fmm_predict, fmm_test_fixed,
     fmm_test_fixed_with_argvals, fmm_with_argvals, multi_famm, multi_famm_with_argvals,
-    DenseFlmmConfig, DenseFlmmResult, FastFmmConfig, FastFmmResult, FmmResult, FmmTestResult,
-    MultiFammConfig, MultiFammResult,
+    try_fmm_predict, DenseFlmmConfig, DenseFlmmResult, FastFmmConfig, FastFmmResult, FmmResult,
+    FmmTestResult, MultiFammConfig, MultiFammResult,
 };
 
 // Re-export concurrent (varying-coefficient) regression types
@@ -462,8 +463,8 @@ pub use fof_regression::{
 
 // Re-export function-on-scalar regression types.
 pub use function_on_scalar::{
-    fanova_seeded, fosr, fosr_fpc, fosr_fpc_with_argvals, predict_fosr, FanovaResult,
-    FosrFpcResult, FosrResult,
+    fanova_seeded, fosr, fosr_fpc, fosr_fpc_with_argvals, predict_fosr, try_predict_fosr,
+    FanovaResult, FosrFpcResult, FosrResult,
 };
 pub use function_on_scalar_2d::{fosr_2d, predict_fosr_2d, Fosr2dResult, Grid2d};
 
@@ -479,13 +480,15 @@ pub use scalar_on_function::{
     model_selection_ncomp_with_argvals, permutation_test_fam, predict_curve_generic,
     predict_fregre_lm, predict_fregre_lm_multi, predict_fregre_np,
     predict_fregre_np_from_distances, predict_fregre_pls, predict_fregre_robust,
-    predict_functional_glm, predict_functional_logistic, variable_selection, BootstrapCiResult,
-    FamConfig, FamResult, FregreBasisCvResult, FregreCvResult, FregreLmResult, FregreNpCvResult,
-    FregreNpResult, FregreRobustResult, FunctionalGlmResult, FunctionalLogisticResult, GkamConfig,
-    GkamResult, GlmFamily, GsamConfig, GsamResult, HistoryIndexConfig, HistoryIndexResult,
-    ModelSelectionResult, MultiCvResult, MultiFregreLmResult, PermTestConfig, PermTestResult,
-    PermTestStatistic, PlsRegressionResult, SelectionCriterion, VarSelectConfig, VarSelectPenalty,
-    VarSelectResult,
+    predict_functional_glm, predict_functional_logistic, try_predict_curve_generic,
+    try_predict_fregre_lm, try_predict_fregre_np, try_predict_fregre_np_from_distances,
+    try_predict_fregre_robust, try_predict_functional_logistic, variable_selection,
+    BootstrapCiResult, FamConfig, FamResult, FregreBasisCvResult, FregreCvResult, FregreLmResult,
+    FregreNpCvResult, FregreNpResult, FregreRobustResult, FunctionalGlmResult,
+    FunctionalLogisticResult, GkamConfig, GkamResult, GlmFamily, GsamConfig, GsamResult,
+    HistoryIndexConfig, HistoryIndexResult, ModelSelectionResult, MultiCvResult,
+    MultiFregreLmResult, PermTestConfig, PermTestResult, PermTestStatistic, PlsRegressionResult,
+    SelectionCriterion, VarSelectConfig, VarSelectPenalty, VarSelectResult,
 };
 
 // Re-export generic explainability types
@@ -603,9 +606,10 @@ pub use elastic_regression::{
     elastic_logistic, elastic_logistic_with_config, elastic_multinomial, elastic_pcr,
     elastic_pcr_with_config, elastic_regression, elastic_regression_with_config,
     predict_elastic_logistic, predict_elastic_multinomial, predict_elastic_regression,
-    predict_scalar_on_shape, scalar_on_shape, ElasticConfig, ElasticLogisticResult,
-    ElasticMultinomialResult, ElasticPcrConfig, ElasticPcrResult, ElasticRegressionResult,
-    IndexMethod, PcaMethod, ScalarOnShapeConfig, ScalarOnShapeResult,
+    predict_scalar_on_shape, scalar_on_shape, try_predict_elastic_logistic,
+    try_predict_elastic_multinomial, try_predict_elastic_regression, ElasticConfig,
+    ElasticLogisticResult, ElasticMultinomialResult, ElasticPcrConfig, ElasticPcrResult,
+    ElasticRegressionResult, IndexMethod, PcaMethod, ScalarOnShapeConfig, ScalarOnShapeResult,
 };
 
 // Re-export SPM types
@@ -660,7 +664,10 @@ pub use smoothing::{
 };
 
 // Re-export regression types
-pub use regression::{fdata_to_pc, fdata_to_pls, project_scores_generic, FpcaResult, PlsResult};
+pub use regression::{
+    fdata_to_pc, fdata_to_pls, project_scores_generic, try_project_scores_generic, FpcaResult,
+    PlsResult,
+};
 // Re-export automatic-differentiation core — forward-mode (v0.39.0 DIF-04) and
 // reverse-mode (v0.44.0 Phase 94).
 pub use autodiff::{diff, directional_derivative, grad, jacobian, vjp, Dual, Scalar, Var};

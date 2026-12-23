@@ -6,6 +6,7 @@ use super::{CovType, GmmClusterResult, GmmFitResult};
 use crate::basis::projection::ProjectionBasisType;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_covariate_rows;
 
 /// Run multiple initializations for a single K and return the best by log-likelihood.
 pub(super) fn run_multiple_inits(
@@ -219,6 +220,9 @@ pub fn gmm_cluster(
 ///
 /// Returns [`FdarError::ComputationFailed`] if basis projection fails for the
 /// new data.
+/// Returns [`FdarError::InvalidDimension`] if `new_covariates` is missing, extra or of the
+/// wrong shape, or `nbasis` differs from the fit. The curves are projected onto the basis, so
+/// `new_data` may be on another grid than the training curves.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn predict_gmm(
     new_data: &FdMatrix,
@@ -230,7 +234,8 @@ pub fn predict_gmm(
     cov_weight: f64,
     cov_type: CovType,
 ) -> Result<(Vec<usize>, FdMatrix), FdarError> {
-    let (features, _d) = build_features(
+    check_covariate_rows(new_covariates, new_data.nrows(), "new_covariates")?;
+    let (features, n_features) = build_features(
         new_data,
         argvals,
         new_covariates,
@@ -245,6 +250,16 @@ pub fn predict_gmm(
 
     let k = result.k;
     let d = result.d;
+    if n_features != d {
+        return Err(FdarError::InvalidDimension {
+            parameter: "new_covariates/nbasis",
+            expected: format!("{d} features (basis coefficients + covariates) as in the fit"),
+            actual: format!(
+                "{n_features} ({} covariates)",
+                new_covariates.map_or(0, FdMatrix::ncols)
+            ),
+        });
+    }
     let n = features.len();
 
     let (resp, _ll) = e_step(

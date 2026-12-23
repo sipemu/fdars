@@ -3,6 +3,7 @@
 use super::helpers::project_scores;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_covariates;
 use crate::scalar_on_function::{
     build_design_matrix, cholesky_factor, cholesky_forward_back, compute_hat_diagonal, compute_xtx,
     FregreLmResult, FunctionalLogisticResult,
@@ -411,7 +412,8 @@ pub struct PredictionIntervalResult {
 ///
 /// Returns [`FdarError::InvalidParameter`] if `confidence_level` is not in (0, 1).
 /// Returns [`FdarError::InvalidDimension`] if `train_data` or `new_data` has zero
-/// rows, column counts do not match `fit.fpca.mean` or each other, or the number
+/// rows, column counts do not match `fit.fpca.mean` or each other, `train_scalar`
+/// or `new_scalar` is missing, extra or of the wrong shape for the model, or the number
 /// of training rows is not greater than the number of model parameters.
 /// Returns [`FdarError::ComputationFailed`] if Cholesky factorization fails.
 #[must_use = "prediction result should not be discarded"]
@@ -460,6 +462,8 @@ pub fn prediction_intervals(
         });
     }
     let ncomp = fit.ncomp;
+    check_covariates(train_scalar, n_train, fit.gamma.len(), "train_scalar")?;
+    check_covariates(new_scalar, n_new, fit.gamma.len(), "new_scalar")?;
 
     let train_scores = project_scores(
         train_data,

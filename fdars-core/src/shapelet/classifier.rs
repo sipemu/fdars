@@ -145,7 +145,7 @@ impl ShapeletClassifierFit {
     #[must_use = "predicted labels should not be discarded"]
     pub fn predict(&self, new_data: &FdMatrix) -> Result<Vec<usize>, FdarError> {
         let features = self.transform.transform(new_data)?;
-        let scores = self.classifier.project(&features);
+        let scores = self.classifier.try_project(&features)?;
         let d = scores.ncols();
         let n_new = scores.nrows();
         let task = self.classifier.task_type();

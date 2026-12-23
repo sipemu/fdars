@@ -3,12 +3,62 @@
 use crate::cv::{create_folds, fold_indices, subset_rows, subset_vec};
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_grid_length;
 
 use super::{
-    argmax, build_classification_result, build_regression_result, compute_cal_scores,
-    conformal_quantile, empirical_coverage, subset_vec_usize, vstack, vstack_opt,
-    ClassificationScore, ConformalClassificationResult, ConformalMethod, ConformalRegressionResult,
+    argmax, build_classification_result, build_regression_result, check_scalar_covariates,
+    compute_cal_scores, conformal_quantile, empirical_coverage, subset_vec_usize, vstack,
+    vstack_opt, ClassificationScore, ConformalClassificationResult, ConformalMethod,
+    ConformalRegressionResult,
 };
+
+/// Require test curves on the training grid and matching scalar covariates.
+fn check_test_input(
+    data: &FdMatrix,
+    test_data: &FdMatrix,
+    scalar_train: Option<&FdMatrix>,
+    scalar_test: Option<&FdMatrix>,
+) -> Result<(), FdarError> {
+    check_grid_length(test_data, data.ncols(), "test_data")?;
+    check_scalar_covariates(scalar_train, data.nrows(), scalar_test, test_data.nrows())
+}
+
+/// Reject the output of a user closure if it has the wrong length or is all NaN.
+///
+/// The infallible `predict_*` functions return NaN for every curve if the input does not match
+/// the fit. `argmax` and the averages over folds would hide that.
+fn check_closure_output(
+    len: usize,
+    expected: usize,
+    all_nan: bool,
+    operation: &'static str,
+) -> Result<(), FdarError> {
+    if len != expected {
+        return Err(FdarError::ComputationFailed {
+            operation,
+            detail: format!("the closure returned {len} predictions for {expected} curves"),
+        });
+    }
+    if all_nan {
+        return Err(FdarError::ComputationFailed {
+            operation,
+            detail: "the closure returned only NaN; check that the curves and covariates it \
+                     predicts for match those it fits on"
+                .to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// [`check_closure_output`] for one prediction per curve.
+fn check_predictions(
+    preds: &[f64],
+    expected: usize,
+    operation: &'static str,
+) -> Result<(), FdarError> {
+    let all_nan = preds.iter().all(|p| p.is_nan());
+    check_closure_output(preds.len(), expected, all_nan, operation)
+}
 
 /// Validate inputs for `cv_conformal_regression`.
 fn validate_cv_regression_inputs(
@@ -99,6 +149,8 @@ fn run_cv_regression_fold(
         detail: format!("fit_predict closure returned None on fold {fold}"),
     })?;
 
+    check_predictions(&all_preds, combined.nrows(), "cv_conformal_regression")?;
+
     // Split predictions: first n_cal_fold are calibration, rest are test
     let cal_preds = &all_preds[..n_cal_fold];
     let test_preds_fold = &all_preds[n_cal_fold..];
@@ -111,9 +163,7 @@ fn run_cv_regression_fold(
     }
 
     for j in 0..n_test {
-        if j < test_preds_fold.len() {
-            test_preds_sum[j] += test_preds_fold[j];
-        }
+        test_preds_sum[j] += test_preds_fold[j];
     }
     Ok(true)
 }
@@ -130,10 +180,12 @@ fn run_cv_regression_fold(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
-/// `test_data` is empty, or `y` length differs from the number of rows in `data`.
+/// `test_data` is empty or not on the grid of `data`, `y` length differs from the number of
+/// rows in `data`, or the scalar covariates are given for only one of the two data sets, have
+/// different columns, or do not have one row per curve.
 /// Returns [`FdarError::InvalidParameter`] if `alpha` is not in (0, 1).
-/// Returns [`FdarError::ComputationFailed`] if the `fit_predict` closure returns `None`
-/// on any fold, or no valid folds are produced.
+/// Returns [`FdarError::ComputationFailed`] if the `fit_predict` closure returns `None`,
+/// only NaN, or a wrong number of predictions on any fold, or no valid folds are produced.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn cv_conformal_regression(
     data: &FdMatrix,
@@ -155,6 +207,7 @@ pub fn cv_conformal_regression(
     let n = data.nrows();
     let n_test = test_data.nrows();
     validate_cv_regression_inputs(n, n_test, y.len(), alpha)?;
+    check_test_input(data, test_data, scalar_train, scalar_test)?;
     let n_folds = n_folds.max(2).min(n);
 
     let folds = create_folds(n, n_folds, seed);
@@ -247,6 +300,14 @@ fn conformal_classif_fold(
         operation: "cv_conformal_classification",
         detail: format!("fit_predict_probs closure returned None on fold {fold}"),
     })?;
+
+    let all_nan = all_probs.iter().flatten().all(|p| p.is_nan());
+    check_closure_output(
+        all_probs.len(),
+        combined.nrows(),
+        all_nan,
+        "cv_conformal_classification",
+    )?;
 
     // Split predictions: first n_cal_fold are calibration, rest are test
     let cal_probs: Vec<Vec<f64>> = all_probs[..n_cal_fold].to_vec();
@@ -358,11 +419,13 @@ fn validate_cv_classif_inputs(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
-/// `test_data` is empty, `y` length differs from the number of rows in `data`,
-/// or `y` is empty (no classes can be determined).
+/// `test_data` is empty or not on the grid of `data`, `y` length differs from the number of
+/// rows in `data`, `y` is empty (no classes can be determined), or the scalar covariates are
+/// given for only one of the two data sets, have different columns, or do not have one row per
+/// curve.
 /// Returns [`FdarError::InvalidParameter`] if `alpha` is not in (0, 1).
 /// Returns [`FdarError::ComputationFailed`] if the `fit_predict_probs` closure returns
-/// `None` on any fold, or no valid folds are produced.
+/// `None`, only NaN, or a wrong number of predictions on any fold, or no valid folds are produced.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn cv_conformal_classification(
     data: &FdMatrix,
@@ -385,6 +448,7 @@ pub fn cv_conformal_classification(
     let n = data.nrows();
     let n_test = test_data.nrows();
     let n_classes = validate_cv_classif_inputs(n, n_test, y, alpha)?;
+    check_test_input(data, test_data, scalar_train, scalar_test)?;
     let n_folds = n_folds.max(2).min(n);
 
     let folds = create_folds(n, n_folds, seed);
@@ -450,10 +514,12 @@ pub fn cv_conformal_classification(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
-/// `test_data` is empty, or `y` length differs from the number of rows in `data`.
+/// `test_data` is empty or not on the grid of `data`, `y` length differs from the number of
+/// rows in `data`, or the scalar covariates are given for only one of the two data sets, have
+/// different columns, or do not have one row per curve.
 /// Returns [`FdarError::InvalidParameter`] if `alpha` is not in (0, 1).
-/// Returns [`FdarError::ComputationFailed`] if the `fit_predict` closure returns `None`
-/// on any leave-one-out iteration.
+/// Returns [`FdarError::ComputationFailed`] if the `fit_predict` closure returns `None`,
+/// only NaN, or a wrong number of predictions on any leave-one-out iteration.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn jackknife_plus_regression(
     data: &FdMatrix,
@@ -500,6 +566,8 @@ pub fn jackknife_plus_regression(
         });
     }
 
+    check_test_input(data, test_data, scalar_train, scalar_test)?;
+
     let mut loo_residuals = vec![0.0; n];
     // For each test point, store predictions from all n LOO models
     let mut test_preds_all = vec![vec![0.0; n]; n_test];
@@ -527,6 +595,7 @@ pub fn jackknife_plus_regression(
             detail: format!("fit_predict closure returned None on LOO iteration {i}"),
         })?;
 
+        check_predictions(&loo_pred, 1, "jackknife_plus_regression")?;
         loo_residuals[i] = (y[i] - loo_pred[0]).abs();
 
         // Predict on test data
@@ -544,7 +613,8 @@ pub fn jackknife_plus_regression(
             ),
         })?;
 
-        for j in 0..n_test.min(test_preds.len()) {
+        check_predictions(&test_preds, n_test, "jackknife_plus_regression")?;
+        for j in 0..n_test {
             test_preds_all[j][i] = test_preds[j];
         }
     }

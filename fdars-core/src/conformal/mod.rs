@@ -28,6 +28,7 @@
 
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_covariate_pair;
 
 pub mod classification;
 pub mod cv;
@@ -382,6 +383,19 @@ pub(super) fn argmax(probs: &[f64]) -> usize {
         .enumerate()
         .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
         .map_or(0, |(i, _)| i)
+}
+
+/// Check the scalar covariates of the training and test curves against each other.
+pub(super) fn check_scalar_covariates(
+    scalar_train: Option<&FdMatrix>,
+    n: usize,
+    scalar_test: Option<&FdMatrix>,
+    n_test: usize,
+) -> Result<(), FdarError> {
+    check_covariate_pair(
+        (scalar_train, n, "scalar_train"),
+        (scalar_test, n_test, "scalar_test"),
+    )
 }
 
 /// Validate common inputs for split conformal.

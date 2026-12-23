@@ -2,7 +2,7 @@ use crate::error::FdarError;
 use crate::explain::{make_grid, FriedmanHResult};
 use crate::matrix::FdMatrix;
 
-use super::FpcPredictor;
+use super::{check_model_covariates, FpcPredictor};
 
 /// Extract row `i` of the optional scalar-covariate matrix as an owned Vec.
 fn extract_scalar_row(
@@ -92,6 +92,8 @@ fn compute_h_squared_from_pdps(
 /// `n_grid < 2`, or either component index is `>= ncomp`.
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or its
 /// column count does not match the model.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given but does not have one
+/// row per curve, or not the columns the model was fitted with.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_friedman_h(
     model: &dyn FpcPredictor,
@@ -138,6 +140,7 @@ pub fn generic_friedman_h(
         });
     }
 
+    check_model_covariates(model, scalar_covariates, n)?;
     let scores = model.project(data);
     let grid_j = make_grid(&scores, component_j, n_grid);
     let grid_k = make_grid(&scores, component_k, n_grid);

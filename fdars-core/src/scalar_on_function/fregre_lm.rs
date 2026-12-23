@@ -10,6 +10,9 @@ use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
 use crate::linalg::check_finite_regression;
 use crate::matrix::FdMatrix;
+use crate::new_data::{
+    check_covariate_rows, check_covariates, check_curve_length, check_grid_length,
+};
 use crate::regression::{fdata_to_pc, project_scores_generic};
 
 // ---------------------------------------------------------------------------
@@ -247,7 +250,7 @@ fn cv_error_for_k(
             continue;
         };
 
-        let predictions = predict_fregre_lm(&fit, &test_data, test_sc.as_ref());
+        let predictions = try_predict_fregre_lm(&fit, &test_data, test_sc.as_ref())?;
         let fold_mse: f64 = predictions
             .iter()
             .zip(&test_y)
@@ -339,7 +342,8 @@ fn oof_fold_predict(
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if `data` has fewer rows than `n_folds`.
+/// Returns [`FdarError::InvalidDimension`] if `data` has fewer rows than `n_folds` or
+/// `scalar_covariates` does not have one row per curve.
 /// Returns [`FdarError::InvalidParameter`] if `k_min < 1` or `k_min > k_max`, or if
 /// `data`, `y` or `scalar_covariates` have NaN or infinite values.
 /// Returns [`FdarError::ComputationFailed`] if no candidate K value produces a
@@ -400,6 +404,7 @@ pub fn fregre_cv_with_argvals(
             message: format!("k_min={k_min} must be >= 1 and <= k_max={k_max}"),
         });
     }
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
     // Without this the folds that train on the bad curve would be skipped silently.
     check_finite_regression(data, y, scalar_covariates)?;
     validate_argvals(argvals, data.ncols())?;
@@ -584,6 +589,12 @@ pub fn model_selection_ncomp_with_argvals(
 /// * `new_data` - New functional predictor matrix (n_new × m)
 /// * `new_scalar` - Optional new scalar covariates (n_new × p)
 ///
+/// # Invalid input
+///
+/// If `new_data` does not have the training grid length, or `new_scalar` does not have the shape
+/// the model was fitted with (missing, extra, or a wrong number of rows or columns), every
+/// prediction is NaN. Use [`try_predict_fregre_lm`] to get an error instead.
+///
 /// # Examples
 ///
 /// ```
@@ -611,9 +622,58 @@ pub fn predict_fregre_lm(
     new_data: &FdMatrix,
     new_scalar: Option<&FdMatrix>,
 ) -> Vec<f64> {
+    try_predict_fregre_lm(fit, new_data, new_scalar)
+        .unwrap_or_else(|_| vec![f64::NAN; new_data.nrows()])
+}
+
+/// Fallible counterpart of [`predict_fregre_lm`].
+///
+/// On valid input it returns exactly the same predictions as [`predict_fregre_lm`] (bit for bit).
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if `new_data` does not have the training grid length,
+/// or if `new_scalar` is missing although the model has scalar covariates, is given although it
+/// has none, or has the wrong number of rows or columns.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::scalar_on_function::{fregre_lm, predict_fregre_lm, try_predict_fregre_lm};
+///
+/// let curves = |n: usize, m: usize| {
+///     let mut x = FdMatrix::zeros(n, m);
+///     for i in 0..n {
+///         for j in 0..m {
+///             let t = j as f64 / (m - 1) as f64;
+///             x[(i, j)] = (i as f64).sin() * t + (2.0 * i as f64).cos() * t * t;
+///         }
+///     }
+///     x
+/// };
+/// let data = curves(20, 31);
+/// let y: Vec<f64> = (0..20).map(|i| (i as f64).sin()).collect();
+/// let fit = fregre_lm(&data, &y, None, 2).unwrap();
+/// let pred = try_predict_fregre_lm(&fit, &data, None).unwrap();
+/// assert_eq!(pred, predict_fregre_lm(&fit, &data, None));
+///
+/// // Curves on another grid are an error; `predict_fregre_lm` returns NaN for them.
+/// let coarse = curves(3, 16);
+/// assert!(try_predict_fregre_lm(&fit, &coarse, None).is_err());
+/// assert!(predict_fregre_lm(&fit, &coarse, None).iter().all(|p| p.is_nan()));
+/// ```
+#[must_use = "prediction result should not be discarded"]
+pub fn try_predict_fregre_lm(
+    fit: &FregreLmResult,
+    new_data: &FdMatrix,
+    new_scalar: Option<&FdMatrix>,
+) -> Result<Vec<f64>, FdarError> {
     let (n_new, m) = new_data.shape();
     let ncomp = fit.ncomp;
     let p_scalar = fit.gamma.len();
+    check_grid_length(new_data, fit.fpca.mean.len(), "new_data")?;
+    check_covariates(new_scalar, n_new, p_scalar, "new_scalar")?;
 
     let mut predictions = vec![0.0; n_new];
     for i in 0..n_new {
@@ -634,7 +694,7 @@ pub fn predict_fregre_lm(
         }
         predictions[i] = yhat;
     }
-    predictions
+    Ok(predictions)
 }
 
 /// Generic-over-`Scalar`, differentiable single-curve FPCR prediction (DOP-02).
@@ -657,11 +717,11 @@ pub fn predict_fregre_lm(
 /// functional curve. For a prediction that also adds scalar-covariate terms, use
 /// the batch [`predict_fregre_lm`].
 ///
-/// # Panics
+/// # Invalid input
 ///
-/// Panics if `curve.len()` is shorter than the FPCA grid length
-/// (`fit.fpca.mean.len()`), via the inner [`project_scores_generic`] projection —
-/// the curve must be sampled on the same grid the model was fit on.
+/// The curve must be sampled on the grid the model was fit on. If `curve.len()` differs from
+/// `fit.fpca.mean.len()`, the prediction and its gradient are NaN; use
+/// [`try_predict_curve_generic`] to get an error instead.
 ///
 /// # Examples
 ///
@@ -704,4 +764,21 @@ pub fn predict_curve_generic<T: Scalar>(curve: &[T], fit: &FregreLmResult) -> T 
         yhat += T::from_f64(fit.coefficients[1 + k]) * scores[k];
     }
     yhat
+}
+
+/// Fallible counterpart of [`predict_curve_generic`].
+///
+/// On valid input it returns exactly the same prediction as [`predict_curve_generic`] (bit for
+/// bit). Like there, scalar covariates are not included.
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if `curve` does not have the training grid length.
+#[must_use = "prediction result should not be discarded"]
+pub fn try_predict_curve_generic<T: Scalar>(
+    curve: &[T],
+    fit: &FregreLmResult,
+) -> Result<T, FdarError> {
+    check_curve_length(curve.len(), fit.fpca.mean.len(), "curve")?;
+    Ok(predict_curve_generic(curve, fit))
 }

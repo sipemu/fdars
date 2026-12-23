@@ -16,6 +16,7 @@
 use crate::error::FdarError;
 use crate::linalg::{check_finite_input, check_finite_regression};
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_covariate_rows, check_covariates, check_grid_length};
 use crate::regression::{fdata_to_pc, FpcaResult};
 
 use super::{compute_fitted, compute_r_squared, ols_solve, MultiFregreLmResult};
@@ -394,7 +395,10 @@ pub fn fregre_lm_multi(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if the number of new predictors
-/// does not match the number used in fitting, or if row counts differ.
+/// does not match the number used in fitting, if row counts differ, if a predictor
+/// does not have its training grid length, or if `new_scalar` is missing although the
+/// model has scalar covariates, is given although it has none, or has the wrong
+/// number of rows or columns.
 ///
 /// # Examples
 ///
@@ -451,19 +455,11 @@ pub fn predict_fregre_lm_multi(
                 actual: format!("{} rows", pred.nrows()),
             });
         }
-    }
-
-    if let Some(sc) = new_scalar {
-        if sc.nrows() != n_new {
-            return Err(FdarError::InvalidDimension {
-                parameter: "new_scalar",
-                expected: format!("{n_new} rows"),
-                actual: format!("{} rows", sc.nrows()),
-            });
-        }
+        check_grid_length(pred, fit.fpcas[idx].mean.len(), "new_predictors")?;
     }
 
     let p_scalar = fit.gamma.len();
+    check_covariates(new_scalar, n_new, p_scalar, "new_scalar")?;
 
     let mut predictions = vec![0.0; n_new];
     for i in 0..n_new {
@@ -494,6 +490,11 @@ pub fn predict_fregre_lm_multi(
 /// * `n_folds` - Number of CV folds
 /// * `seed` - Random seed for fold assignment
 ///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve,
+/// and the errors of invalid predictors, responses or fold settings.
+///
 /// # References
 ///
 /// Febrero-Bande, M. & Oviedo de la Fuente, M. (2012). Statistical Computing
@@ -523,6 +524,7 @@ pub fn fregre_lm_multi_cv(
         });
     }
 
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
     // Failed folds are skipped, so non-finite input must be caught here.
     for (data, argvals) in predictors {
         check_finite_regression(data, y, scalar_covariates)?;

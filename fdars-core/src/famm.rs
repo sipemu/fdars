@@ -18,6 +18,7 @@ use crate::linalg::{
     cholesky_forward_back as linalg_cholesky_forward_back,
 };
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_covariates, nan_matrix};
 use crate::regression::fdata_to_pc;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -786,14 +787,40 @@ fn compute_fitted_residuals(
 ///
 /// # Arguments
 /// * `result` — Fitted FMM result
-/// * `new_covariates` — Covariates for new subjects (n_new × p)
+/// * `new_covariates` — Covariates for new subjects (n_new × p). `None` is valid only for a
+///   model without covariates and gives one curve, the mean function.
 ///
 /// Returns predicted curves (n_new × m) using only fixed effects (no random effects for new subjects).
+///
+/// # Invalid input
+///
+/// If `new_covariates` is missing although the model has covariates, or does not have p columns,
+/// every predicted value is NaN. Use [`try_fmm_predict`] to get an error instead.
 #[must_use = "prediction result should not be discarded"]
 pub fn fmm_predict(result: &FmmResult, new_covariates: Option<&FdMatrix>) -> FdMatrix {
+    try_fmm_predict(result, new_covariates).unwrap_or_else(|_| {
+        let n_new = new_covariates.map_or(1, FdMatrix::nrows);
+        nan_matrix(n_new, result.mean_function.len())
+    })
+}
+
+/// Fallible counterpart of [`fmm_predict`].
+///
+/// On valid input it returns exactly the same curves as [`fmm_predict`] (bit for bit).
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if `new_covariates` is missing although the model has
+/// covariates, is given although it has none, or has the wrong number of columns.
+#[must_use = "prediction result should not be discarded"]
+pub fn try_fmm_predict(
+    result: &FmmResult,
+    new_covariates: Option<&FdMatrix>,
+) -> Result<FdMatrix, FdarError> {
     let m = result.mean_function.len();
-    let n_new = new_covariates.map_or(1, super::matrix::FdMatrix::nrows);
+    let n_new = new_covariates.map_or(1, FdMatrix::nrows);
     let p = result.beta_functions.nrows();
+    check_covariates(new_covariates, n_new, p, "new_covariates")?;
 
     let mut predicted = FdMatrix::zeros(n_new, m);
     for i in 0..n_new {
@@ -807,7 +834,7 @@ pub fn fmm_predict(result: &FmmResult, new_covariates: Option<&FdMatrix>) -> FdM
             predicted[(i, t)] = val;
         }
     }
-    predicted
+    Ok(predicted)
 }
 
 // ---------------------------------------------------------------------------

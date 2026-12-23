@@ -6,12 +6,12 @@ use crate::explain::subsample_rows;
 use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
 use crate::scalar_on_function::{
-    fregre_lm_with_argvals, fregre_np_mixed, predict_fregre_lm, predict_fregre_np,
+    fregre_lm_with_argvals, fregre_np_mixed, try_predict_fregre_lm, try_predict_fregre_np,
 };
 
 use super::{
-    build_regression_result, conformal_split, validate_split_inputs, ConformalMethod,
-    ConformalRegressionResult,
+    build_regression_result, check_scalar_covariates, conformal_split, validate_split_inputs,
+    ConformalMethod, ConformalRegressionResult,
 };
 
 /// Split-conformal prediction intervals for functional linear regression.
@@ -37,7 +37,9 @@ use super::{
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
 /// `test_data` is empty, `y` length differs from the number of rows in `data`,
-/// or `data` and `test_data` have different numbers of columns.
+/// `data` and `test_data` have different numbers of columns, or the scalar covariates
+/// are given for only one of the two data sets, have different columns, or do not have one row
+/// per curve.
 /// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1),
 /// or the proper training set is too small for the requested `ncomp`.
 /// Returns [`FdarError::ComputationFailed`] if the internal `fregre_lm` model fitting fails.
@@ -131,6 +133,7 @@ pub fn conformal_fregre_lm_with_argvals(
     }
 
     validate_argvals(argvals, data.ncols())?;
+    check_scalar_covariates(scalar_train, n, scalar_test, test_data.nrows())?;
 
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
     if proper_idx.len() < ncomp + 2 {
@@ -154,7 +157,7 @@ pub fn conformal_fregre_lm_with_argvals(
     // Calibration residuals
     let cal_data = subsample_rows(data, &cal_idx);
     let cal_sc = scalar_train.map(|sc| subsample_rows(sc, &cal_idx));
-    let cal_preds = predict_fregre_lm(&refit, &cal_data, cal_sc.as_ref());
+    let cal_preds = try_predict_fregre_lm(&refit, &cal_data, cal_sc.as_ref())?;
     let cal_residuals: Vec<f64> = cal_idx
         .iter()
         .enumerate()
@@ -162,7 +165,7 @@ pub fn conformal_fregre_lm_with_argvals(
         .collect();
 
     // Test predictions
-    let test_preds = predict_fregre_lm(&refit, test_data, scalar_test);
+    let test_preds = try_predict_fregre_lm(&refit, test_data, scalar_test)?;
 
     Ok(build_regression_result(
         cal_residuals,
@@ -180,7 +183,9 @@ pub fn conformal_fregre_lm_with_argvals(
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
 /// `test_data` is empty, `y` length differs from the number of rows in `data`,
-/// or `data` and `test_data` have different numbers of columns.
+/// `data` and `test_data` have different numbers of columns, or the scalar covariates
+/// are given for only one of the two data sets, have different columns, or do not have one row
+/// per curve.
 /// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1).
 /// Returns [`FdarError::ComputationFailed`] if the internal `fregre_np_mixed` fitting fails.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -214,6 +219,8 @@ pub fn conformal_fregre_np(
         });
     }
 
+    check_scalar_covariates(scalar_train, n, scalar_test, test_data.nrows())?;
+
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
 
     let proper_data = subsample_rows(data, &proper_idx);
@@ -233,7 +240,7 @@ pub fn conformal_fregre_np(
     // Calibration predictions
     let cal_data = subsample_rows(data, &cal_idx);
     let cal_sc = scalar_train.map(|sc| subsample_rows(sc, &cal_idx));
-    let cal_preds = predict_fregre_np(
+    let cal_preds = try_predict_fregre_np(
         &proper_data,
         &proper_y,
         proper_sc.as_ref(),
@@ -242,7 +249,7 @@ pub fn conformal_fregre_np(
         argvals,
         h_func,
         h_scalar,
-    );
+    )?;
     let cal_residuals: Vec<f64> = cal_idx
         .iter()
         .enumerate()
@@ -250,7 +257,7 @@ pub fn conformal_fregre_np(
         .collect();
 
     // Test predictions
-    let test_preds = predict_fregre_np(
+    let test_preds = try_predict_fregre_np(
         &proper_data,
         &proper_y,
         proper_sc.as_ref(),
@@ -259,7 +266,7 @@ pub fn conformal_fregre_np(
         argvals,
         h_func,
         h_scalar,
-    );
+    )?;
 
     Ok(build_regression_result(
         cal_residuals,

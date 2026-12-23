@@ -20,12 +20,13 @@ mod tests;
 // Re-export all public items
 pub use logistic::{
     elastic_logistic, elastic_logistic_with_config, elastic_multinomial, predict_elastic_logistic,
-    predict_elastic_multinomial, ElasticLogisticResult, ElasticMultinomialResult,
+    predict_elastic_multinomial, try_predict_elastic_logistic, try_predict_elastic_multinomial,
+    ElasticLogisticResult, ElasticMultinomialResult,
 };
 pub use pcr::{elastic_pcr, elastic_pcr_with_config, ElasticPcrResult};
 pub use regression::{
     elastic_regression, elastic_regression_with_config, predict_elastic_regression,
-    ElasticRegressionResult,
+    try_predict_elastic_regression, ElasticRegressionResult,
 };
 pub use scalar_on_shape::{predict_scalar_on_shape, scalar_on_shape, ScalarOnShapeResult};
 

@@ -4,6 +4,7 @@ use crate::error::FdarError;
 use crate::explain::subsample_rows;
 use crate::explain_generic::{FpcPredictor, TaskType};
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_covariate_rows, check_covariates, check_grid_length};
 
 use super::{
     argmax, build_classification_result, build_regression_result, compute_cal_scores,
@@ -39,6 +40,9 @@ use super::{
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
 /// `test_data` is empty, `y` length differs from the number of rows in `data`,
 /// or any index in `calibration_indices` is out of bounds.
+/// The same error is returned if `data` or `test_data` is not on the training grid of the model,
+/// or if `scalar_train` or `scalar_test` does not have one row per curve and the covariates the
+/// model was fitted with (missing covariates included).
 /// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1),
 /// or if `calibration_indices` contains fewer than 2 elements.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -63,6 +67,7 @@ pub fn conformal_generic_regression(
             actual: format!("{}", y.len()),
         });
     }
+    check_model_input(model, data, test_data, scalar_train, scalar_test)?;
 
     let cal_idx = resolve_calibration_indices(calibration_indices, n, cal_fraction, seed)?;
 
@@ -136,6 +141,9 @@ pub fn conformal_generic_regression(
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
 /// `test_data` is empty, `y` length differs from the number of rows in `data`,
 /// or any index in `calibration_indices` is out of bounds.
+/// The same error is returned if `data` or `test_data` is not on the training grid of the model,
+/// or if `scalar_train` or `scalar_test` does not have one row per curve and the covariates the
+/// model was fitted with (missing covariates included).
 /// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1),
 /// the model's task type is `Regression`, the model's task type is
 /// `MulticlassClassification` (not supported — `predict_from_scores` returns a
@@ -164,6 +172,7 @@ pub fn conformal_generic_classification(
             actual: format!("{}", y.len()),
         });
     }
+    check_model_input(model, data, test_data, scalar_train, scalar_test)?;
 
     match model.task_type() {
         TaskType::BinaryClassification => {}
@@ -235,6 +244,27 @@ pub fn conformal_generic_classification(
 // ---------------------------------------------------------------------------
 // Internal helper
 // ---------------------------------------------------------------------------
+
+/// Require curves on the grid of `model` and the covariates it was fitted with.
+fn check_model_input(
+    model: &dyn FpcPredictor,
+    data: &FdMatrix,
+    test_data: &FdMatrix,
+    scalar_train: Option<&FdMatrix>,
+    scalar_test: Option<&FdMatrix>,
+) -> Result<(), FdarError> {
+    let m = model.fpca_mean().len();
+    check_grid_length(data, m, "data")?;
+    check_grid_length(test_data, m, "test_data")?;
+    let (n, n_test) = (data.nrows(), test_data.nrows());
+    if let Some(p) = model.n_scalar_covariates() {
+        check_covariates(scalar_train, n, p, "scalar_train")?;
+        check_covariates(scalar_test, n_test, p, "scalar_test")
+    } else {
+        check_covariate_rows(scalar_train, n, "scalar_train")?;
+        check_covariate_rows(scalar_test, n_test, "scalar_test")
+    }
+}
 
 /// Resolve calibration indices from explicit indices or a random split.
 ///

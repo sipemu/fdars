@@ -8,6 +8,7 @@ use super::helpers::{
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
+use crate::new_data::check_covariate_pair;
 use crate::scalar_on_function::{
     fregre_lm_with_argvals, functional_logistic_with_argvals, sigmoid, FregreLmResult,
     FunctionalLogisticResult,
@@ -253,6 +254,8 @@ pub struct ConformalPredictionResult {
 /// Returns [`FdarError::InvalidParameter`] if input dimensions or parameters
 /// are invalid (e.g., mismatched columns between train and test, `cal_fraction`
 /// outside (0, 1), `alpha` outside (0, 1), or too few training observations).
+/// Returns [`FdarError::InvalidDimension`] if the covariates are given for only one
+/// of the two data sets, have different columns, or do not have one row per curve.
 /// May also propagate errors from [`crate::scalar_on_function::fregre_lm`]
 /// when refitting on the proper-training subset.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -284,6 +287,10 @@ pub fn conformal_prediction_residuals(
         parameter: "conformal_prediction_residuals",
         message: "invalid input dimensions or parameters".into(),
     })?;
+    check_covariate_pair(
+        (scalar_covariates_train, n, "scalar_covariates_train"),
+        (scalar_covariates_test, n_test, "scalar_covariates_test"),
+    )?;
 
     // Random split
     let mut rng = StdRng::seed_from_u64(seed);

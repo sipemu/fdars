@@ -255,6 +255,8 @@ pub fn generic_stability_with_argvals(
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or its
 /// column count does not match the model.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given but does not have one
+/// row per curve, or not the columns the model was fitted with.
 /// Returns [`FdarError::ComputationFailed`] if the internal VIF computation
 /// fails.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -279,6 +281,7 @@ pub fn generic_vif(
         });
     }
     let ncomp = model.ncomp();
+    super::check_model_covariates(model, scalar_covariates, n)?;
     let scores = model.project(data);
     compute_vif_from_scores(&scores, ncomp, scalar_covariates, n)
 }

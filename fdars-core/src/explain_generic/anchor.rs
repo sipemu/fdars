@@ -2,7 +2,7 @@ use crate::error::FdarError;
 use crate::explain::{anchor_beam_search, AnchorResult};
 use crate::matrix::FdMatrix;
 
-use super::{FpcPredictor, TaskType};
+use super::{check_model_covariates, FpcPredictor, TaskType};
 
 /// Generic anchor explanation for any FPC-based model.
 ///
@@ -12,6 +12,8 @@ use super::{FpcPredictor, TaskType};
 /// column count does not match the model.
 /// Returns [`FdarError::InvalidParameter`] if `observation >= n` or
 /// `n_bins < 2`.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given but does not have one
+/// row per curve, or not the columns the model was fitted with.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_anchor(
     model: &dyn FpcPredictor,
@@ -49,6 +51,7 @@ pub fn generic_anchor(
         });
     }
     let ncomp = model.ncomp();
+    check_model_covariates(model, scalar_covariates, n)?;
     let scores = model.project(data);
     let p_scalar = scalar_covariates.map_or(0, crate::matrix::FdMatrix::ncols);
 

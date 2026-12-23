@@ -36,9 +36,46 @@ Changed below).
   the grid they assume.
 - `FregreLmResult`, `FunctionalLogisticResult` and `ClassifFit` have a field `argvals`, the grid
   of the fit; `FpcPredictor` has a method `argvals()` that returns `None` by default (GH #116).
+- **`try_*` versions of the predictions that do not return `Result`** (GH #117). They return
+  `FdarError::InvalidDimension` if new curves are not on the grid length of the fit, or if scalar
+  covariates are missing, extra, or have the wrong number of rows or columns, and otherwise the
+  same values as the existing functions, bit for bit: `try_predict_fregre_lm`,
+  `try_predict_curve_generic`, `try_predict_fregre_robust`, `try_predict_functional_logistic`,
+  `try_predict_fregre_np`, `try_predict_fregre_np_from_distances`,
+  `try_predict_elastic_regression`, `try_predict_elastic_logistic`,
+  `try_predict_elastic_multinomial`, `try_predict_fosr`, `try_fmm_predict`,
+  `try_project_scores_generic`. The result types with a `predict` method for these have
+  `try_predict`, and `FpcaResult` has `try_project_generic`.
+- `FpcPredictor` has methods `try_project`, `try_predict_from_scores` and `n_scalar_covariates`
+  (default `None`: not known) (GH #117).
 
 ### Fixed
 
+- **Predictions for curves or covariates that do not match the fit no longer look valid**
+  (GH #117). With a model fitted on 101 points, `predict_fregre_lm` gave wrong numbers for curves on
+  51 points and panicked for 151. Covariates that were missing or had too few columns were left out,
+  extra columns were ignored, and too few rows could read values of other curves.
+  - Functions that do not return `Result` now return NaN for every prediction, with NaN
+    gradients: `predict_fregre_lm`, `predict_curve_generic`, `predict_fregre_robust`,
+    `predict_functional_logistic`, `predict_fregre_np`, `predict_fregre_np_from_distances`,
+    `predict_elastic_regression`, `predict_elastic_logistic`, `predict_fosr`, `fmm_predict`,
+    `project_scores_generic`, `FpcaResult::project_generic`, `FpcPredictor::project`, and
+    `FpcPredictor::predict_from_scores` of the models in this crate.
+    `predict_elastic_multinomial` returns the label `usize::MAX`. The `try_*` versions give an
+    error instead.
+  - Functions that return `Result` now give an error: `predict_fregre_pls`,
+    `predict_fregre_lm_multi`, `predict_gmm`, `prediction_intervals`,
+    `conformal_prediction_residuals`, `conformal_fregre_lm`, `conformal_fregre_np`,
+    `conformal_logistic`, `conformal_classif`, `conformal_generic_regression`,
+    `conformal_generic_classification`, `cv_conformal_regression`, `cv_conformal_classification`,
+    `jackknife_plus_regression`, `fregre_cv`, `fregre_lm_multi_cv`, `fclassif_cv`,
+    `elastic_spm_monitor`, `spm_monitor_partial` (`n_observed` beyond the grid) and the
+    `generic_*` explainability functions that use covariates. Explainability functions still
+    accept missing covariates and leave their terms out.
+  - `cv_conformal_regression`, `cv_conformal_classification` and `jackknife_plus_regression` also
+    return an error if the closure predicts only NaN or the wrong number of values.
+
+  Results for valid input do not change, bit for bit.
 - **Wrong SVDs and eigendecompositions of (nearly) rank-deficient matrices** (GH #120). For such
   matrices nalgebra can return factors that do not reproduce the matrix, without an error. In the
   default build `fdata_to_pc` was affected, and with it the FPC-based models; for noise-free

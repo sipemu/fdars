@@ -1,6 +1,7 @@
 use super::{compute_r_squared, FregreNpResult};
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_covariate_pair, check_curve_length, check_grid_length};
 
 // ---------------------------------------------------------------------------
 // Nonparametric kernel regression
@@ -407,6 +408,12 @@ pub fn fregre_np_from_distances(
 /// * `n_new` — Number of new observations
 /// * `h_func` — Functional bandwidth
 /// * `h_scalar` — Scalar bandwidth
+///
+/// # Invalid input
+///
+/// If there are no training responses, or a distance matrix does not have `n_new * n_train`
+/// entries, every prediction is NaN. Use [`try_predict_fregre_np_from_distances`] to get an error
+/// instead.
 pub fn predict_fregre_np_from_distances(
     train_test_func_dists: &[f64],
     y: &[f64],
@@ -415,9 +422,77 @@ pub fn predict_fregre_np_from_distances(
     h_func: f64,
     h_scalar: f64,
 ) -> Vec<f64> {
-    let n_train = y.len();
+    try_predict_fregre_np_from_distances(
+        train_test_func_dists,
+        y,
+        train_test_scalar_dists,
+        n_new,
+        h_func,
+        h_scalar,
+    )
+    .unwrap_or_else(|_| vec![f64::NAN; n_new])
+}
 
-    (0..n_new)
+/// Require a flat `n_new * n_train` distance matrix.
+fn check_distances(
+    len: usize,
+    n_new: usize,
+    n_train: usize,
+    parameter: &'static str,
+) -> Result<(), FdarError> {
+    if n_new.checked_mul(n_train) != Some(len) {
+        return Err(FdarError::InvalidDimension {
+            parameter,
+            expected: format!("{n_new} x {n_train} entries (n_new x n_train)"),
+            actual: format!("{len}"),
+        });
+    }
+    Ok(())
+}
+
+/// Require training data for a kernel-weighted mean.
+fn check_n_train(n_train: usize, parameter: &'static str) -> Result<(), FdarError> {
+    if n_train == 0 {
+        return Err(FdarError::InvalidDimension {
+            parameter,
+            expected: "at least 1 training observation".to_string(),
+            actual: "0".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Fallible counterpart of [`predict_fregre_np_from_distances`].
+///
+/// On valid input it returns exactly the same predictions as
+/// [`predict_fregre_np_from_distances`] (bit for bit).
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if `y` is empty or a distance matrix does not have
+/// `n_new * y.len()` entries.
+#[must_use = "prediction result should not be discarded"]
+pub fn try_predict_fregre_np_from_distances(
+    train_test_func_dists: &[f64],
+    y: &[f64],
+    train_test_scalar_dists: Option<&[f64]>,
+    n_new: usize,
+    h_func: f64,
+    h_scalar: f64,
+) -> Result<Vec<f64>, FdarError> {
+    let n_train = y.len();
+    check_n_train(n_train, "y")?;
+    check_distances(
+        train_test_func_dists.len(),
+        n_new,
+        n_train,
+        "train_test_func_dists",
+    )?;
+    if let Some(sd) = train_test_scalar_dists {
+        check_distances(sd.len(), n_new, n_train, "train_test_scalar_dists")?;
+    }
+
+    Ok((0..n_new)
         .map(|i| {
             let mut num = 0.0;
             let mut den = 0.0;
@@ -437,10 +512,20 @@ pub fn predict_fregre_np_from_distances(
                 0.0
             }
         })
-        .collect()
+        .collect())
 }
 
 /// Predict new responses using a fitted nonparametric model.
+///
+/// `train_data`, `new_data` and `argvals` must be on the same grid. Scalar covariates enter the
+/// kernel only if both `train_scalar` and `new_scalar` are given.
+///
+/// # Invalid input
+///
+/// Every prediction is NaN if there are no training curves, if the grid lengths differ, if `y`
+/// does not have one value per training curve, or if the covariates are given for only one of the
+/// two data sets, have different columns, or do not have one row per curve. Use
+/// [`try_predict_fregre_np`] to get an error instead.
 pub fn predict_fregre_np(
     train_data: &FdMatrix,
     y: &[f64],
@@ -451,11 +536,59 @@ pub fn predict_fregre_np(
     h_func: f64,
     h_scalar: f64,
 ) -> Vec<f64> {
-    let n_train = train_data.nrows();
+    try_predict_fregre_np(
+        train_data,
+        y,
+        train_scalar,
+        new_data,
+        new_scalar,
+        argvals,
+        h_func,
+        h_scalar,
+    )
+    .unwrap_or_else(|_| vec![f64::NAN; new_data.nrows()])
+}
+
+/// Fallible counterpart of [`predict_fregre_np`].
+///
+/// On valid input it returns exactly the same predictions as [`predict_fregre_np`] (bit for bit).
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if there are no training curves, if `new_data` or
+/// `argvals` does not have the training grid length, if `y` does not have one value per training
+/// curve, or if the scalar covariates are given for only one of the two data sets, have different
+/// columns, or do not have one row per curve.
+#[must_use = "prediction result should not be discarded"]
+pub fn try_predict_fregre_np(
+    train_data: &FdMatrix,
+    y: &[f64],
+    train_scalar: Option<&FdMatrix>,
+    new_data: &FdMatrix,
+    new_scalar: Option<&FdMatrix>,
+    argvals: &[f64],
+    h_func: f64,
+    h_scalar: f64,
+) -> Result<Vec<f64>, FdarError> {
+    let (n_train, m) = train_data.shape();
     let n_new = new_data.nrows();
+    check_n_train(n_train, "train_data")?;
+    if y.len() != n_train {
+        return Err(FdarError::InvalidDimension {
+            parameter: "y",
+            expected: format!("{n_train} (one per training curve)"),
+            actual: format!("{}", y.len()),
+        });
+    }
+    check_grid_length(new_data, m, "new_data")?;
+    check_curve_length(argvals.len(), m, "argvals")?;
+    check_covariate_pair(
+        (train_scalar, n_train, "train_scalar"),
+        (new_scalar, n_new, "new_scalar"),
+    )?;
     let weights = crate::helpers::simpsons_weights(argvals);
 
-    (0..n_new)
+    Ok((0..n_new)
         .map(|i| {
             let new_row = new_data.row(i);
             let mut num = 0.0;
@@ -482,7 +615,7 @@ pub fn predict_fregre_np(
                 0.0
             }
         })
-        .collect()
+        .collect())
 }
 
 #[cfg(test)]

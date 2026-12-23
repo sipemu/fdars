@@ -1,8 +1,10 @@
 //! Score projection, subsetting, and statistics helpers.
 
 use crate::matrix::FdMatrix;
+use crate::new_data::nan_matrix;
 
-/// Project data → FPC scores (with integration weights).
+/// Project data → FPC scores (with integration weights). All scores are NaN if `data` does not
+/// have the length of `mean`.
 pub(crate) fn project_scores(
     data: &FdMatrix,
     mean: &[f64],
@@ -11,6 +13,9 @@ pub(crate) fn project_scores(
     weights: &[f64],
 ) -> FdMatrix {
     let (n, m) = data.shape();
+    if m != mean.len() {
+        return nan_matrix(n, ncomp);
+    }
     let mut scores = FdMatrix::zeros(n, ncomp);
     for i in 0..n {
         for k in 0..ncomp {

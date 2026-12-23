@@ -47,6 +47,7 @@ use super::{
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_covariates, check_grid_length};
 use crate::regression::{fdata_to_pc, FpcaResult};
 
 // ---------------------------------------------------------------------------
@@ -635,42 +636,8 @@ pub fn predict_functional_glm(
     let (n_new, m) = new_data.shape();
     let ncomp = fit.ncomp;
     let p_scalar = fit.gamma.len();
-    let m_train = fit.fpca.mean.len();
-
-    if m != m_train {
-        return Err(FdarError::InvalidDimension {
-            parameter: "new_data",
-            expected: format!("{m_train} columns (training grid length)"),
-            actual: format!("{m}"),
-        });
-    }
-    match new_scalar {
-        Some(sc) => {
-            let (sc_rows, sc_cols) = sc.shape();
-            if sc_rows != n_new {
-                return Err(FdarError::InvalidDimension {
-                    parameter: "new_scalar",
-                    expected: format!("{n_new} rows (matching new_data)"),
-                    actual: format!("{sc_rows}"),
-                });
-            }
-            if sc_cols != p_scalar {
-                return Err(FdarError::InvalidDimension {
-                    parameter: "new_scalar",
-                    expected: format!("{p_scalar} columns (model scalar covariates)"),
-                    actual: format!("{sc_cols}"),
-                });
-            }
-        }
-        None if p_scalar > 0 => {
-            return Err(FdarError::InvalidDimension {
-                parameter: "new_scalar",
-                expected: format!("{p_scalar} columns (model was fit with scalar covariates)"),
-                actual: "None".to_string(),
-            });
-        }
-        None => {}
-    }
+    check_grid_length(new_data, fit.fpca.mean.len(), "new_data")?;
+    check_covariates(new_scalar, n_new, p_scalar, "new_scalar")?;
 
     Ok((0..n_new)
         .map(|i| {

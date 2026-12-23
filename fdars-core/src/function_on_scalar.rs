@@ -16,6 +16,7 @@ use crate::grid::{relative_cell_widths, unit_grid, validate_argvals};
 use crate::iter_maybe_parallel;
 use crate::linalg::{cholesky_factor, cholesky_forward_back, compute_xtx};
 use crate::matrix::FdMatrix;
+use crate::new_data::nan_matrix;
 use crate::regression::fdata_to_pc;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -1095,11 +1096,40 @@ fn compute_fosr_fpc_fitted(
 /// # Arguments
 /// * `result` - Fitted [`FosrResult`]
 /// * `new_predictors` - New scalar predictors (n_new × p)
+///
+/// # Invalid input
+///
+/// If `new_predictors` does not have p columns, every predicted value is NaN. Use
+/// [`try_predict_fosr`] to get an error instead.
 #[must_use = "prediction result should not be discarded"]
 pub fn predict_fosr(result: &FosrResult, new_predictors: &FdMatrix) -> FdMatrix {
+    try_predict_fosr(result, new_predictors)
+        .unwrap_or_else(|_| nan_matrix(new_predictors.nrows(), result.intercept.len()))
+}
+
+/// Fallible counterpart of [`predict_fosr`].
+///
+/// On valid input it returns exactly the same predictions as [`predict_fosr`] (bit for bit).
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if the number of predictor columns does not match the
+/// fitted model.
+#[must_use = "prediction result should not be discarded"]
+pub fn try_predict_fosr(
+    result: &FosrResult,
+    new_predictors: &FdMatrix,
+) -> Result<FdMatrix, FdarError> {
     let n_new = new_predictors.nrows();
     let m = result.intercept.len();
     let p = result.beta.nrows();
+    if new_predictors.ncols() != p {
+        return Err(FdarError::InvalidDimension {
+            parameter: "new_predictors",
+            expected: format!("{p} columns (matching fitted model)"),
+            actual: format!("{} columns", new_predictors.ncols()),
+        });
+    }
 
     let mut predicted = FdMatrix::zeros(n_new, m);
     for i in 0..n_new {
@@ -1111,7 +1141,7 @@ pub fn predict_fosr(result: &FosrResult, new_predictors: &FdMatrix) -> FdMatrix 
             predicted[(i, t)] = yhat;
         }
     }
-    predicted
+    Ok(predicted)
 }
 
 // ---------------------------------------------------------------------------
@@ -1334,6 +1364,16 @@ impl FosrResult {
     /// Predict functional responses for new predictors. Delegates to [`predict_fosr`].
     pub fn predict(&self, new_predictors: &FdMatrix) -> FdMatrix {
         predict_fosr(self, new_predictors)
+    }
+
+    /// Fallible counterpart of [`predict`](Self::predict). Delegates to [`try_predict_fosr`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdarError::InvalidDimension`] if the number of predictor columns does not match
+    /// the fitted model.
+    pub fn try_predict(&self, new_predictors: &FdMatrix) -> Result<FdMatrix, FdarError> {
+        try_predict_fosr(self, new_predictors)
     }
 }
 

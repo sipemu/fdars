@@ -4,6 +4,7 @@ use crate::error::FdarError;
 use crate::grid::validate_argvals;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_covariate_rows;
 use crate::regression::fdata_to_pc;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -31,7 +32,8 @@ use crate::linalg::cholesky_d;
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
 /// Returns [`FdarError::InvalidParameter`] if `data` has NaN or infinite values, or if `argvals`
 /// is not finite and strictly increasing.
-/// Returns [`FdarError::InvalidDimension`] if `argvals.len() != m`.
+/// Returns [`FdarError::InvalidDimension`] if `argvals.len() != m`, or if `scalar_covariates` does
+/// not have one row per curve.
 ///
 /// # Examples
 ///
@@ -78,6 +80,7 @@ pub fn fclassif_cv(
     // A failed fold counts as error rate 1, so non-finite curves must be caught here.
     crate::linalg::check_finite_input(data.as_slice(), "data")?;
     validate_argvals(argvals, data.ncols())?;
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
 
     // Assign folds
     let folds = assign_folds(n, nfold, seed);

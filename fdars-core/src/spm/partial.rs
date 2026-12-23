@@ -157,7 +157,8 @@ pub struct PartialMonitorResult {
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if dimensions are inconsistent.
+/// Returns [`FdarError::InvalidDimension`] if dimensions are inconsistent, for example if
+/// `n_observed` exceeds the training grid length.
 /// Returns [`FdarError::InvalidParameter`] if `n_observed` is 0, if `argvals`
 /// is not sorted, or if the computed domain fraction is out of range.
 #[must_use = "monitoring result should not be discarded"]
@@ -187,6 +188,13 @@ pub fn spm_monitor_partial(
         return Err(FdarError::InvalidParameter {
             parameter: "n_observed",
             message: "n_observed must be at least 1".to_string(),
+        });
+    }
+    if n_observed > m {
+        return Err(FdarError::InvalidDimension {
+            parameter: "n_observed",
+            expected: format!("at most {m} (training grid length)"),
+            actual: format!("{n_observed}"),
         });
     }
     // Ensure argvals is sorted (strictly increasing endpoints)

@@ -5,7 +5,7 @@ use crate::explain::{
 use crate::matrix::FdMatrix;
 use rand::prelude::*;
 
-use super::FpcPredictor;
+use super::{check_model_covariates, FpcPredictor};
 
 /// Generic Sobol sensitivity indices for any FPC-based model (Saltelli MC).
 ///
@@ -17,6 +17,8 @@ use super::FpcPredictor;
 /// model has zero components.
 /// Returns [`FdarError::ComputationFailed`] if the variance of model output
 /// is near zero.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given but does not have one
+/// row per curve, or not the columns the model was fitted with.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_sobol_indices(
     model: &dyn FpcPredictor,
@@ -54,6 +56,7 @@ pub fn generic_sobol_indices(
         });
     }
     let p_scalar = scalar_covariates.map_or(0, crate::matrix::FdMatrix::ncols);
+    check_model_covariates(model, scalar_covariates, n)?;
     let scores = model.project(data);
     let mean_z = compute_mean_scalar(scalar_covariates, p_scalar, n);
 

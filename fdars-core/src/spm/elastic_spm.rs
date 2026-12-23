@@ -57,6 +57,7 @@
 use crate::alignment::{align_to_target, karcher_mean};
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_curve_length;
 
 use super::phase::{spm_monitor, spm_phase1, SpmChart, SpmConfig, SpmMonitorResult};
 
@@ -302,7 +303,8 @@ pub fn elastic_spm_phase1(
 ///
 /// # Errors
 ///
-/// Returns errors from alignment or monitoring.
+/// Returns [`FdarError::InvalidDimension`] if `new_data` or `argvals` does not have the training
+/// grid length, and errors from alignment or monitoring.
 #[must_use = "monitoring result should not be discarded"]
 pub fn elastic_spm_monitor(
     chart: &ElasticSpmChart,
@@ -317,6 +319,7 @@ pub fn elastic_spm_monitor(
             actual: format!("{} columns", new_data.ncols()),
         });
     }
+    check_curve_length(argvals.len(), m, "argvals")?;
 
     // Align new data to Karcher mean
     let alignment = align_to_target(

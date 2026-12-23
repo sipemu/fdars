@@ -11,12 +11,13 @@ use crate::explain::{project_scores, subsample_rows};
 use crate::explain_generic::FpcPredictor;
 use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
+use crate::new_data::check_covariate_rows;
 use crate::scalar_on_function::functional_logistic_with_argvals;
 
 use super::{
-    argmax, build_classification_result, compute_cal_scores, conformal_split, subset_vec_i8,
-    subset_vec_usize, validate_split_inputs, ClassificationScore, ConformalClassificationResult,
-    ConformalMethod,
+    argmax, build_classification_result, check_scalar_covariates, compute_cal_scores,
+    conformal_split, subset_vec_i8, subset_vec_usize, validate_split_inputs, ClassificationScore,
+    ConformalClassificationResult, ConformalMethod,
 };
 
 /// Split-conformal prediction sets for functional classifiers (LDA / QDA / kNN).
@@ -37,7 +38,8 @@ use super::{
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
 /// `test_data` is empty, `y` length differs from the number of rows in `data`,
-/// or `data` and `test_data` have different numbers of columns.
+/// `data` and `test_data` have different numbers of columns, or `covariates_train` does not have
+/// one row per curve.
 /// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1),
 /// or `classifier` is not one of `"lda"`, `"qda"`, or `"knn"`.
 /// Returns [`FdarError::ComputationFailed`] if the classifier fitting fails.
@@ -119,6 +121,7 @@ pub fn conformal_classif_with_argvals(
     }
 
     validate_argvals(argvals, data.ncols())?;
+    check_covariate_rows(covariates_train, n, "covariates_train")?;
 
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
 
@@ -162,13 +165,13 @@ pub fn conformal_classif_with_argvals(
 
     // Get calibration probabilities
     let cal_data = subsample_rows(data, &cal_idx);
-    let cal_scores_mat = fit.project(&cal_data);
+    let cal_scores_mat = fit.try_project(&cal_data)?;
     let cal_probs = classif_predict_probs(&fit, &cal_scores_mat);
     let cal_true = subset_vec_usize(y, &cal_idx);
     let cal_scores = compute_cal_scores(&cal_probs, &cal_true, score_type);
 
     // Get test probabilities
-    let test_scores_mat = fit.project(test_data);
+    let test_scores_mat = fit.try_project(test_data)?;
     let test_probs = classif_predict_probs(&fit, &test_scores_mat);
     let test_pred_classes: Vec<usize> = test_probs.iter().map(|p| argmax(p)).collect();
 
@@ -194,7 +197,9 @@ pub fn conformal_classif_with_argvals(
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
 /// `test_data` is empty, `y` length differs from the number of rows in `data`,
-/// or `data` and `test_data` have different numbers of columns.
+/// `data` and `test_data` have different numbers of columns, or the scalar covariates
+/// are given for only one of the two data sets, have different columns, or do not have one row
+/// per curve.
 /// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1),
 /// or the proper training set is too small for the requested `ncomp`.
 /// Returns [`FdarError::ComputationFailed`] if the `functional_logistic` fitting fails.
@@ -276,6 +281,7 @@ pub fn conformal_logistic_with_argvals(
     }
 
     validate_argvals(argvals, data.ncols())?;
+    check_scalar_covariates(scalar_train, n, scalar_test, test_data.nrows())?;
 
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
     if proper_idx.len() < ncomp + 2 {

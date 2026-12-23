@@ -6,7 +6,7 @@ use crate::explain::{
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 
-use super::FpcPredictor;
+use super::{check_model_covariates, FpcPredictor};
 
 /// Compute Kernel SHAP row for a single observation.
 #[allow(clippy::too_many_arguments)]
@@ -99,6 +99,8 @@ fn accumulate_shap_samples(
 /// column count does not match the model.
 /// Returns [`FdarError::InvalidParameter`] if `n_samples` is zero or the
 /// model has zero components.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given but does not have one
+/// row per curve, or not the columns the model was fitted with.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_shap_values(
     model: &dyn FpcPredictor,
@@ -139,6 +141,7 @@ pub fn generic_shap_values(
         });
     }
     let p_scalar = scalar_covariates.map_or(0, crate::matrix::FdMatrix::ncols);
+    check_model_covariates(model, scalar_covariates, n)?;
     let scores = model.project(data);
     let mean_scores = compute_column_means(&scores, ncomp);
     let mean_z = compute_mean_scalar(scalar_covariates, p_scalar, n);

@@ -6,8 +6,10 @@
 //!
 //! The generic functions delegate to internal helpers from [`crate::explain`].
 
+use crate::error::FdarError;
 use crate::explain::project_scores;
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_covariate_rows, check_covariates, check_grid_length};
 use crate::scalar_on_function::{sigmoid, FregreLmResult, FunctionalLogisticResult};
 
 pub mod ale;
@@ -84,14 +86,63 @@ pub trait FpcPredictor: Send + Sync {
         None
     }
 
+    /// Number of scalar covariates the model was fitted with, or `None` if the model does not
+    /// know it or does not use covariates in [`predict_from_scores`](Self::predict_from_scores).
+    ///
+    /// With `Some(p)`, functions that take covariates require `p` columns.
+    fn n_scalar_covariates(&self) -> Option<usize> {
+        None
+    }
+
     /// Predict from FPC scores + optional scalar covariates → single f64.
     ///
     /// - **Regression**: predicted value
     /// - **Binary classification**: P(Y=1)
     /// - **Multiclass**: predicted class label as f64
+    ///
+    /// `None` for `scalar_covariates` leaves the covariate terms out, which the explainability
+    /// functions use on purpose. For the models of this crate, scores that do not have
+    /// [`ncomp`](Self::ncomp) values, or covariates of the wrong length, give NaN. Use
+    /// [`try_predict_from_scores`](Self::try_predict_from_scores) to get an error in all three
+    /// cases.
     fn predict_from_scores(&self, scores: &[f64], scalar_covariates: Option<&[f64]>) -> f64;
 
+    /// Fallible counterpart of [`predict_from_scores`](Self::predict_from_scores).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdarError::InvalidDimension`] if `scores` does not have
+    /// [`ncomp`](Self::ncomp) values, or if
+    /// [`n_scalar_covariates`](Self::n_scalar_covariates) is `Some(p)` and `scalar_covariates`
+    /// does not have `p` values (`None` is accepted only for `p == 0`).
+    fn try_predict_from_scores(
+        &self,
+        scores: &[f64],
+        scalar_covariates: Option<&[f64]>,
+    ) -> Result<f64, FdarError> {
+        if scores.len() != self.ncomp() {
+            return Err(FdarError::InvalidDimension {
+                parameter: "scores",
+                expected: format!("{} (number of components)", self.ncomp()),
+                actual: format!("{}", scores.len()),
+            });
+        }
+        if let Some(p) = self.n_scalar_covariates() {
+            if scalar_covariates.map_or(0, <[f64]>::len) != p {
+                return Err(FdarError::InvalidDimension {
+                    parameter: "scalar_covariates",
+                    expected: format!("{p} (model scalar covariates)"),
+                    actual: scalar_covariates.map_or("None".to_string(), |z| z.len().to_string()),
+                });
+            }
+        }
+        Ok(self.predict_from_scores(scores, scalar_covariates))
+    }
+
     /// Project functional data to FPC scores.
+    ///
+    /// If `data` does not have the training grid length, all scores are NaN. Use
+    /// [`try_project`](Self::try_project) to get an error instead.
     fn project(&self, data: &FdMatrix) -> FdMatrix {
         project_scores(
             data,
@@ -101,6 +152,37 @@ pub trait FpcPredictor: Send + Sync {
             self.fpca_weights(),
         )
     }
+
+    /// Fallible counterpart of [`project`](Self::project).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdarError::InvalidDimension`] if `data` does not have the training grid length.
+    fn try_project(&self, data: &FdMatrix) -> Result<FdMatrix, FdarError> {
+        check_grid_length(data, self.fpca_mean().len(), "data")?;
+        Ok(self.project(data))
+    }
+}
+
+/// Check covariates that explain predictions of `model` for `n` curves. `None` is valid: the
+/// covariate terms are then left out.
+pub(crate) fn check_model_covariates(
+    model: &dyn FpcPredictor,
+    scalar_covariates: Option<&FdMatrix>,
+    n: usize,
+) -> Result<(), FdarError> {
+    match model.n_scalar_covariates() {
+        Some(p) if scalar_covariates.is_some() => {
+            check_covariates(scalar_covariates, n, p, "scalar_covariates")
+        }
+        _ => check_covariate_rows(scalar_covariates, n, "scalar_covariates"),
+    }
+}
+
+/// Whether scores and covariates have the lengths of a model with `ncomp` components and `p`
+/// covariates (no covariates: their terms are left out).
+fn lengths_match(scores: &[f64], ncomp: usize, z: Option<&[f64]>, p: usize) -> bool {
+    scores.len() == ncomp && z.map_or(true, |z| z.len() == p)
 }
 
 // ---------------------------------------------------------------------------
@@ -136,8 +218,15 @@ impl FpcPredictor for FregreLmResult {
         Some(&self.argvals)
     }
 
+    fn n_scalar_covariates(&self) -> Option<usize> {
+        Some(self.gamma.len())
+    }
+
     fn predict_from_scores(&self, scores: &[f64], scalar_covariates: Option<&[f64]>) -> f64 {
         let ncomp = self.ncomp;
+        if !lengths_match(scores, ncomp, scalar_covariates, self.gamma.len()) {
+            return f64::NAN;
+        }
         let mut yhat = self.coefficients[0]; // intercept
         for k in 0..ncomp {
             yhat += self.coefficients[1 + k] * scores[k];
@@ -184,8 +273,15 @@ impl FpcPredictor for FunctionalLogisticResult {
         Some(&self.argvals)
     }
 
+    fn n_scalar_covariates(&self) -> Option<usize> {
+        Some(self.gamma.len())
+    }
+
     fn predict_from_scores(&self, scores: &[f64], scalar_covariates: Option<&[f64]>) -> f64 {
         let ncomp = self.ncomp;
+        if !lengths_match(scores, ncomp, scalar_covariates, self.gamma.len()) {
+            return f64::NAN;
+        }
         let mut eta = self.intercept;
         for k in 0..ncomp {
             eta += self.coefficients[1 + k] * scores[k];

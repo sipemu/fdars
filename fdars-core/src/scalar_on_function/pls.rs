@@ -2,6 +2,7 @@
 
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_covariates;
 use crate::regression::fdata_to_pls;
 
 use super::{
@@ -147,6 +148,12 @@ pub fn fregre_pls(
 /// * `fit` - Fitted PLS regression result
 /// * `new_data` - New functional observations (n_new x m)
 /// * `new_scalar` - Optional new scalar covariates (n_new x p)
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if `new_data` does not have the training grid length,
+/// or if `new_scalar` is missing although the model has scalar covariates, is given although it
+/// has none, or has the wrong number of rows or columns.
 pub fn predict_fregre_pls(
     fit: &PlsRegressionResult,
     new_data: &FdMatrix,
@@ -156,6 +163,8 @@ pub fn predict_fregre_pls(
     let scores = fit.pls.project(new_data)?;
     let ncomp = fit.ncomp;
 
+    check_covariates(new_scalar, n_new, fit.gamma.len(), "new_scalar")?;
+
     let mut predictions = vec![fit.intercept; n_new];
     for i in 0..n_new {
         for k in 0..ncomp {
@@ -164,13 +173,6 @@ pub fn predict_fregre_pls(
     }
 
     if let Some(sc) = new_scalar {
-        if sc.nrows() != n_new {
-            return Err(FdarError::InvalidDimension {
-                parameter: "new_scalar",
-                expected: format!("{n_new} rows"),
-                actual: format!("{} rows", sc.nrows()),
-            });
-        }
         let p_scalar = sc.ncols();
         for i in 0..n_new {
             for j in 0..p_scalar {

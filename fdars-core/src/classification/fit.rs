@@ -430,6 +430,9 @@ impl FpcPredictor for ClassifFit {
 
     fn predict_from_scores(&self, scores: &[f64], _scalar_covariates: Option<&[f64]>) -> f64 {
         let d = scores.len();
+        if d != self.method.n_features() {
+            return f64::NAN;
+        }
         match &self.method {
             ClassifMethod::Lda {
                 class_means,
@@ -458,6 +461,20 @@ impl FpcPredictor for ClassifFit {
                 k,
                 n_classes,
             } => knn_predict_one(scores, training_scores, training_labels, *k, *n_classes),
+        }
+    }
+}
+
+impl ClassifMethod {
+    /// Number of scores per observation that the classifier was trained on.
+    fn n_features(&self) -> usize {
+        match self {
+            Self::Lda { class_means, .. } | Self::Qda { class_means, .. } => {
+                class_means.first().map_or(0, Vec::len)
+            }
+            Self::Knn {
+                training_scores, ..
+            } => training_scores.ncols(),
         }
     }
 }

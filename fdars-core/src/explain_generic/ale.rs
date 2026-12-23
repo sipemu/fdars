@@ -2,7 +2,7 @@ use crate::error::FdarError;
 use crate::explain::{compute_ale, AleResult};
 use crate::matrix::FdMatrix;
 
-use super::FpcPredictor;
+use super::{check_model_covariates, FpcPredictor};
 
 /// Generic ALE plot for an FPC component in any FPC-based model.
 ///
@@ -14,6 +14,8 @@ use super::FpcPredictor;
 /// `component >= ncomp`.
 /// Returns [`FdarError::ComputationFailed`] if the internal ALE computation
 /// fails.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given but does not have one
+/// row per curve, or not the columns the model was fitted with.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_ale(
     model: &dyn FpcPredictor,
@@ -51,6 +53,7 @@ pub fn generic_ale(
     }
     let ncomp = model.ncomp();
     let p_scalar = scalar_covariates.map_or(0, crate::matrix::FdMatrix::ncols);
+    check_model_covariates(model, scalar_covariates, n)?;
     let scores = model.project(data);
 
     let predict = |obs_scores: &[f64], obs_scalar: Option<&[f64]>| -> f64 {

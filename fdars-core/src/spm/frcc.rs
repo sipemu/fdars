@@ -44,7 +44,7 @@
 //!   section 3.1 (FRCC construction), section 4 (monitoring procedure).
 
 use crate::error::FdarError;
-use crate::function_on_scalar::{fosr, predict_fosr, FosrResult};
+use crate::function_on_scalar::{fosr, try_predict_fosr, FosrResult};
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 
@@ -233,7 +233,7 @@ pub fn frcc_phase1(
     // functional R² (integrating with quadrature weights) would be more
     // appropriate but is not currently implemented. In practice, the
     // difference is small when the grid has < 3x variation in spacing.
-    let tune_predicted = predict_fosr(&fosr_result, &tune_x);
+    let tune_predicted = try_predict_fosr(&fosr_result, &tune_x)?;
     let fosr_r_squared = frcc_compute_r_squared(&tune_y, &tune_predicted);
 
     if fosr_r_squared < config.min_r_squared {
@@ -252,7 +252,7 @@ pub fn frcc_phase1(
     }
 
     // Predict on calibration set and compute residuals
-    let cal_predicted = predict_fosr(&fosr_result, &cal_x);
+    let cal_predicted = try_predict_fosr(&fosr_result, &cal_x)?;
     let cal_residuals = compute_residuals(&cal_y, &cal_predicted);
 
     // FPCA on calibration residuals
@@ -436,7 +436,7 @@ pub fn frcc_monitor(
     let ncomp = chart.eigenvalues.len();
 
     // Predict and compute residuals
-    let predicted = predict_fosr(&chart.fosr, new_predictors);
+    let predicted = try_predict_fosr(&chart.fosr, new_predictors)?;
     let residuals = compute_residuals(new_y, &predicted);
 
     // Project residuals through FPCA

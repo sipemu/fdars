@@ -35,6 +35,7 @@ use crate::linalg::svd_checked;
 #[cfg(feature = "linalg")]
 use crate::linalg::{check_finite, check_finite_input};
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_curve_length, nan_scalar};
 #[cfg(feature = "linalg")]
 use anofox_regression::solvers::RidgeRegressor;
 #[cfg(feature = "linalg")]
@@ -140,9 +141,32 @@ impl FpcaResult {
     /// at [`Dual`](crate::autodiff::Dual) yields exact forward-mode gradients of
     /// each score w.r.t. the input curve's sample values (see
     /// [`project_scores_generic`] for the closed-form gradient).
+    ///
+    /// If `curve` does not have the training grid length, the scores and their
+    /// gradients are NaN; use [`try_project_generic`](FpcaResult::try_project_generic)
+    /// to get an error instead.
     #[must_use]
     pub fn project_generic<S: Scalar>(&self, curve: &[S]) -> Vec<S> {
         project_scores_generic(
+            curve,
+            &self.mean,
+            &self.rotation,
+            &self.weights,
+            self.rotation.ncols(),
+        )
+    }
+
+    /// Fallible counterpart of [`project_generic`](FpcaResult::project_generic).
+    ///
+    /// On valid input it returns exactly the same scores (bit for bit).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdarError::InvalidDimension`] if `curve` does not have the
+    /// training grid length.
+    #[must_use = "projection result should not be discarded"]
+    pub fn try_project_generic<S: Scalar>(&self, curve: &[S]) -> Result<Vec<S>, FdarError> {
+        try_project_scores_generic(
             curve,
             &self.mean,
             &self.rotation,
@@ -233,6 +257,12 @@ impl FpcaResult {
 /// The `rotation[(j,k)] * weights[j]` product is folded into a single `f64`
 /// before lifting via [`S::from_f64`](Scalar::from_f64), so the analytic
 /// gradient is exactly that `f64` constant.
+///
+/// # Invalid input
+///
+/// If `curve`, `mean`, `weights` and the rows of `rotation` do not all have the same length, or
+/// `ncomp` exceeds the columns of `rotation`, all `ncomp` scores and their gradients are NaN. Use
+/// [`try_project_scores_generic`] to get an error instead.
 #[must_use]
 pub fn project_scores_generic<S: Scalar>(
     curve: &[S],
@@ -241,7 +271,53 @@ pub fn project_scores_generic<S: Scalar>(
     weights: &[f64],
     ncomp: usize,
 ) -> Vec<S> {
-    let m = curve.len();
+    try_project_scores_generic(curve, mean, rotation, weights, ncomp)
+        .unwrap_or_else(|_| vec![nan_scalar(curve); ncomp])
+}
+
+/// Fallible counterpart of [`project_scores_generic`].
+///
+/// On valid input it returns exactly the same scores as [`project_scores_generic`] (bit for bit).
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if `curve`, `rotation` (rows) or `weights` does not
+/// have the length of `mean`, and [`FdarError::InvalidParameter`] if `ncomp` exceeds the number
+/// of columns of `rotation`.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::regression::try_project_scores_generic;
+///
+/// let rotation = FdMatrix::from_column_major(vec![1.0, 2.0], 2, 1).unwrap();
+/// let (mean, weights) = ([0.5, 0.5], [0.5, 0.5]);
+/// let s = try_project_scores_generic(&[1.5, 2.5], &mean, &rotation, &weights, 1).unwrap();
+/// assert_eq!(s, vec![2.5]); // 1.0 * 1.0 * 0.5 + 2.0 * 2.0 * 0.5
+/// assert!(try_project_scores_generic(&[1.5], &mean, &rotation, &weights, 1).is_err());
+/// ```
+#[must_use = "projection result should not be discarded"]
+pub fn try_project_scores_generic<S: Scalar>(
+    curve: &[S],
+    mean: &[f64],
+    rotation: &FdMatrix,
+    weights: &[f64],
+    ncomp: usize,
+) -> Result<Vec<S>, FdarError> {
+    let m = mean.len();
+    check_curve_length(curve.len(), m, "curve")?;
+    check_curve_length(rotation.nrows(), m, "rotation")?;
+    check_curve_length(weights.len(), m, "weights")?;
+    if ncomp > rotation.ncols() {
+        return Err(FdarError::InvalidParameter {
+            parameter: "ncomp",
+            message: format!(
+                "ncomp={ncomp} exceeds available components ({})",
+                rotation.ncols()
+            ),
+        });
+    }
     let mut scores = vec![S::zero(); ncomp];
     for (k, score) in scores.iter_mut().enumerate() {
         let mut sum = S::zero();
@@ -252,7 +328,7 @@ pub fn project_scores_generic<S: Scalar>(
         }
         *score = sum;
     }
-    scores
+    Ok(scores)
 }
 
 /// Shared SVD/eigendecomposition sign-DECISION core (CONS-01).

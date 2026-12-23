@@ -22,6 +22,12 @@
 //! The FPC-based functions without an `argvals` argument assume a uniform grid on `[0, 1]`.
 //! For any other grid use their `*_with_argvals` counterparts, e.g. [`fregre_lm_with_argvals`];
 //! otherwise β(t) has the wrong scale and, on a non-uniform grid, the wrong components.
+//!
+//! # Prediction input
+//!
+//! New curves must be on the training grid and scalar covariates must have the columns of the fit.
+//! Otherwise the `predict_*` functions without a `Result` return NaN; their `try_*` counterparts,
+//! e.g. [`try_predict_fregre_lm`], return an error.
 
 use crate::error::FdarError;
 use crate::linalg::cholesky_solve as linalg_cholesky_solve;
@@ -56,21 +62,24 @@ pub use cv::{fregre_basis_cv, fregre_np_cv};
 pub use fregre_lm::{
     fregre_cv, fregre_cv_with_argvals, fregre_lm, fregre_lm_with_argvals, model_selection_ncomp,
     model_selection_ncomp_with_argvals, predict_curve_generic, predict_fregre_lm,
+    try_predict_curve_generic, try_predict_fregre_lm,
 };
 pub use glm::{functional_glm, functional_glm_with_argvals, predict_functional_glm};
 // GlmFamily and FunctionalGlmResult are defined in this module (mod.rs) and
 // exported from here directly — no glm:: re-export needed for those types.
 pub use logistic::{
     functional_logistic, functional_logistic_with_argvals, predict_functional_logistic,
+    try_predict_functional_logistic,
 };
 pub use multi::{fregre_lm_multi, fregre_lm_multi_cv, predict_fregre_lm_multi, MultiCvResult};
 pub use nonparametric::{
     fregre_np_from_distances, fregre_np_mixed, predict_fregre_np, predict_fregre_np_from_distances,
+    try_predict_fregre_np, try_predict_fregre_np_from_distances,
 };
 pub use pls::{fregre_pls, predict_fregre_pls};
 pub use robust::{
     fregre_huber, fregre_huber_with_argvals, fregre_l1, fregre_l1_with_argvals,
-    predict_fregre_robust,
+    predict_fregre_robust, try_predict_fregre_robust,
 };
 
 // ---------------------------------------------------------------------------
@@ -691,23 +700,68 @@ pub(crate) fn sigmoid(x: f64) -> f64 {
 // ---------------------------------------------------------------------------
 
 impl FregreLmResult {
-    /// Predict new responses. Delegates to [`predict_fregre_lm`].
+    /// Predict new responses. Delegates to [`predict_fregre_lm`], so input that does
+    /// not match the fit gives NaN.
     pub fn predict(&self, new_data: &FdMatrix, new_scalar: Option<&FdMatrix>) -> Vec<f64> {
         predict_fregre_lm(self, new_data, new_scalar)
+    }
+
+    /// Fallible counterpart of [`predict`](Self::predict). Delegates to [`try_predict_fregre_lm`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdarError::InvalidDimension`] if `new_data` or `new_scalar` does not match the
+    /// fit.
+    pub fn try_predict(
+        &self,
+        new_data: &FdMatrix,
+        new_scalar: Option<&FdMatrix>,
+    ) -> Result<Vec<f64>, FdarError> {
+        try_predict_fregre_lm(self, new_data, new_scalar)
     }
 }
 
 impl FregreRobustResult {
-    /// Predict new responses. Delegates to [`predict_fregre_robust`].
+    /// Predict new responses. Delegates to [`predict_fregre_robust`], so input that does
+    /// not match the fit gives NaN.
     pub fn predict(&self, new_data: &FdMatrix, new_scalar: Option<&FdMatrix>) -> Vec<f64> {
         predict_fregre_robust(self, new_data, new_scalar)
+    }
+
+    /// Fallible counterpart of [`predict`](Self::predict). Delegates to [`try_predict_fregre_robust`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdarError::InvalidDimension`] if `new_data` or `new_scalar` does not match the
+    /// fit.
+    pub fn try_predict(
+        &self,
+        new_data: &FdMatrix,
+        new_scalar: Option<&FdMatrix>,
+    ) -> Result<Vec<f64>, FdarError> {
+        try_predict_fregre_robust(self, new_data, new_scalar)
     }
 }
 
 impl FunctionalLogisticResult {
-    /// Predict P(Y=1) for new data. Delegates to [`predict_functional_logistic`].
+    /// Predict P(Y=1) for new data. Delegates to [`predict_functional_logistic`], so input that does
+    /// not match the fit gives NaN.
     pub fn predict(&self, new_data: &FdMatrix, new_scalar: Option<&FdMatrix>) -> Vec<f64> {
         predict_functional_logistic(self, new_data, new_scalar)
+    }
+
+    /// Fallible counterpart of [`predict`](Self::predict). Delegates to [`try_predict_functional_logistic`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdarError::InvalidDimension`] if `new_data` or `new_scalar` does not match the
+    /// fit.
+    pub fn try_predict(
+        &self,
+        new_data: &FdMatrix,
+        new_scalar: Option<&FdMatrix>,
+    ) -> Result<Vec<f64>, FdarError> {
+        try_predict_functional_logistic(self, new_data, new_scalar)
     }
 }
 

@@ -3,6 +3,7 @@
 use crate::alignment::{dp_alignment_core, srsf_transform};
 use crate::helpers::simpsons_weights;
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_curve_length, check_grid_length, NO_LABEL};
 
 use super::{
     apply_warps_to_srsfs, beta_converged, init_identity_warps, srsf_fitted_values, ElasticConfig,
@@ -171,22 +172,62 @@ pub fn elastic_logistic_with_config(
 /// # Arguments
 /// * `fit` — A fitted [`ElasticLogisticResult`]
 /// * `new_data` — New functional data (n_new × m)
-/// * `argvals` — Evaluation points (length m)
+/// * `argvals` — Evaluation points (length m), same grid used for fitting
+///
+/// # Invalid input
+///
+/// If `new_data` or `argvals` does not have the training grid length, every prediction is NaN.
+/// Use [`try_predict_elastic_logistic`] to get an error instead.
 pub fn predict_elastic_logistic(
     fit: &ElasticLogisticResult,
     new_data: &FdMatrix,
     argvals: &[f64],
 ) -> Vec<f64> {
+    try_predict_elastic_logistic(fit, new_data, argvals)
+        .unwrap_or_else(|_| vec![f64::NAN; new_data.nrows()])
+}
+
+/// Fallible counterpart of [`predict_elastic_logistic`].
+///
+/// On valid input it returns exactly the same predictions as [`predict_elastic_logistic`] (bit for bit).
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data` or
+/// `argvals` does not have the training grid length.
+#[must_use = "prediction result should not be discarded"]
+pub fn try_predict_elastic_logistic(
+    fit: &ElasticLogisticResult,
+    new_data: &FdMatrix,
+    argvals: &[f64],
+) -> Result<Vec<f64>, crate::FdarError> {
+    check_grid_length(new_data, fit.beta.len(), "new_data")?;
+    check_curve_length(argvals.len(), fit.beta.len(), "argvals")?;
     let weights = simpsons_weights(argvals);
     let q_new = srsf_transform(new_data, argvals);
     let eta = srsf_fitted_values(&q_new, &fit.beta, &weights, fit.alpha);
-    eta.iter().map(|&e| 1.0 / (1.0 + (-e).exp())).collect()
+    Ok(eta.iter().map(|&e| 1.0 / (1.0 + (-e).exp())).collect())
 }
 
 impl ElasticLogisticResult {
     /// Predict probabilities for new data. Delegates to [`predict_elastic_logistic`].
     pub fn predict(&self, new_data: &FdMatrix, argvals: &[f64]) -> Vec<f64> {
         predict_elastic_logistic(self, new_data, argvals)
+    }
+
+    /// Fallible counterpart of [`predict`](Self::predict). Delegates to
+    /// [`try_predict_elastic_logistic`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data`
+    /// or `argvals` does not have the training grid length.
+    pub fn try_predict(
+        &self,
+        new_data: &FdMatrix,
+        argvals: &[f64],
+    ) -> Result<Vec<f64>, crate::FdarError> {
+        try_predict_elastic_logistic(self, new_data, argvals)
     }
 }
 
@@ -364,34 +405,69 @@ pub fn elastic_multinomial(
 /// * `fit` — A fitted [`ElasticMultinomialResult`]
 /// * `new_data` — New functional data (n\_new × m)
 /// * `argvals` — Evaluation points (length m), same grid used for fitting
+///
+/// # Invalid input
+///
+/// If `new_data` or `argvals` does not have the training grid length, every label is `usize::MAX`.
+/// Use [`try_predict_elastic_multinomial`] to get an error instead.
 pub fn predict_elastic_multinomial(
     fit: &ElasticMultinomialResult,
     new_data: &FdMatrix,
     argvals: &[f64],
 ) -> Vec<usize> {
+    try_predict_elastic_multinomial(fit, new_data, argvals)
+        .unwrap_or_else(|_| vec![NO_LABEL; new_data.nrows()])
+}
+
+/// Fallible counterpart of [`predict_elastic_multinomial`].
+///
+/// On valid input it returns exactly the same labels as [`predict_elastic_multinomial`] (bit for bit).
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data` or
+/// `argvals` does not have the training grid length.
+#[must_use = "prediction result should not be discarded"]
+pub fn try_predict_elastic_multinomial(
+    fit: &ElasticMultinomialResult,
+    new_data: &FdMatrix,
+    argvals: &[f64],
+) -> Result<Vec<usize>, crate::FdarError> {
     let n_new = new_data.nrows();
-    if n_new == 0 {
-        return Vec::new();
-    }
     let k = fit.n_classes;
 
     // Collect OvR probabilities column by column
     let mut prob_matrix = FdMatrix::zeros(n_new, k);
     for (col_k, model_k) in fit.class_models.iter().enumerate() {
-        let probs_k = predict_elastic_logistic(model_k, new_data, argvals);
+        let probs_k = try_predict_elastic_logistic(model_k, new_data, argvals)?;
         for row_i in 0..n_new {
             prob_matrix[(row_i, col_k)] = probs_k[row_i];
         }
     }
 
     row_normalise(&mut prob_matrix, n_new, k);
-    row_argmax_classes(&prob_matrix, &fit.classes, n_new, k)
+    Ok(row_argmax_classes(&prob_matrix, &fit.classes, n_new, k))
 }
 
 impl ElasticMultinomialResult {
     /// Predict class labels for new data. Delegates to [`predict_elastic_multinomial`].
     pub fn predict(&self, new_data: &FdMatrix, argvals: &[f64]) -> Vec<usize> {
         predict_elastic_multinomial(self, new_data, argvals)
+    }
+
+    /// Fallible counterpart of [`predict`](Self::predict). Delegates to
+    /// [`try_predict_elastic_multinomial`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data`
+    /// or `argvals` does not have the training grid length.
+    pub fn try_predict(
+        &self,
+        new_data: &FdMatrix,
+        argvals: &[f64],
+    ) -> Result<Vec<usize>, crate::FdarError> {
+        try_predict_elastic_multinomial(self, new_data, argvals)
     }
 }
 

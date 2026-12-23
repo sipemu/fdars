@@ -18,6 +18,8 @@ use super::FpcPredictor;
 /// column count does not match the model.
 /// Returns [`FdarError::InvalidParameter`] if the model has zero components
 /// or `n_samples` is zero (propagated from [`generic_shap_values`]).
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given but does not have one
+/// row per curve, or not the columns the model was fitted with.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_saliency(
     model: &dyn FpcPredictor,
@@ -100,6 +102,8 @@ pub fn generic_saliency(
 /// column count does not match the model.
 /// Returns [`FdarError::InvalidParameter`] if the model has zero components
 /// or `n_samples` is zero (propagated from [`generic_shap_values`]).
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given but does not have one
+/// row per curve, or not the columns the model was fitted with.
 /// Returns [`FdarError::ComputationFailed`] if the domain selection
 /// computation fails.
 #[must_use = "expensive computation whose result should not be discarded"]

@@ -5,6 +5,7 @@ use super::{
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_covariates, check_grid_length};
 use crate::regression::{fdata_to_pc, FpcaResult};
 
 // ---------------------------------------------------------------------------
@@ -296,16 +297,43 @@ pub fn functional_logistic_with_argvals(
 /// * `fit` — A fitted [`FunctionalLogisticResult`]
 /// * `new_data` — New functional predictor matrix (n_new × m)
 /// * `new_scalar` — Optional new scalar covariates (n_new × p)
+///
+/// # Invalid input
+///
+/// If `new_data` does not have the training grid length, or `new_scalar` does not have the shape
+/// the model was fitted with (missing, extra, or a wrong number of rows or columns), every
+/// prediction is NaN. Use [`try_predict_functional_logistic`] to get an error instead.
 pub fn predict_functional_logistic(
     fit: &FunctionalLogisticResult,
     new_data: &FdMatrix,
     new_scalar: Option<&FdMatrix>,
 ) -> Vec<f64> {
+    try_predict_functional_logistic(fit, new_data, new_scalar)
+        .unwrap_or_else(|_| vec![f64::NAN; new_data.nrows()])
+}
+
+/// Fallible counterpart of [`predict_functional_logistic`].
+///
+/// On valid input it returns exactly the same predictions as [`predict_functional_logistic`] (bit for bit).
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if `new_data` does not have the training grid length,
+/// or if `new_scalar` is missing although the model has scalar covariates, is given although it
+/// has none, or has the wrong number of rows or columns.
+#[must_use = "prediction result should not be discarded"]
+pub fn try_predict_functional_logistic(
+    fit: &FunctionalLogisticResult,
+    new_data: &FdMatrix,
+    new_scalar: Option<&FdMatrix>,
+) -> Result<Vec<f64>, FdarError> {
     let (n_new, m) = new_data.shape();
     let ncomp = fit.ncomp;
     let p_scalar = fit.gamma.len();
+    check_grid_length(new_data, fit.fpca.mean.len(), "new_data")?;
+    check_covariates(new_scalar, n_new, p_scalar, "new_scalar")?;
 
-    (0..n_new)
+    Ok((0..n_new)
         .map(|i| {
             let mut eta = fit.coefficients[0]; // intercept
             for k in 0..ncomp {
@@ -324,5 +352,5 @@ pub fn predict_functional_logistic(
             }
             sigmoid(eta)
         })
-        .collect()
+        .collect())
 }

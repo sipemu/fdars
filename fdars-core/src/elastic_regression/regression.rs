@@ -5,6 +5,7 @@ use crate::basis::bspline_basis;
 use crate::helpers::simpsons_weights;
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_curve_length, check_grid_length};
 use crate::smooth_basis::bspline_penalty_matrix;
 use nalgebra::{DMatrix, DVector};
 
@@ -192,21 +193,61 @@ pub fn elastic_regression_with_config(
 /// # Arguments
 /// * `fit` — A fitted [`ElasticRegressionResult`]
 /// * `new_data` — New functional data (n_new × m)
-/// * `argvals` — Evaluation points (length m)
+/// * `argvals` — Evaluation points (length m), same grid used for fitting
+///
+/// # Invalid input
+///
+/// If `new_data` or `argvals` does not have the training grid length, every prediction is NaN.
+/// Use [`try_predict_elastic_regression`] to get an error instead.
 pub fn predict_elastic_regression(
     fit: &ElasticRegressionResult,
     new_data: &FdMatrix,
     argvals: &[f64],
 ) -> Vec<f64> {
+    try_predict_elastic_regression(fit, new_data, argvals)
+        .unwrap_or_else(|_| vec![f64::NAN; new_data.nrows()])
+}
+
+/// Fallible counterpart of [`predict_elastic_regression`].
+///
+/// On valid input it returns exactly the same predictions as [`predict_elastic_regression`] (bit for bit).
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data` or
+/// `argvals` does not have the training grid length.
+#[must_use = "prediction result should not be discarded"]
+pub fn try_predict_elastic_regression(
+    fit: &ElasticRegressionResult,
+    new_data: &FdMatrix,
+    argvals: &[f64],
+) -> Result<Vec<f64>, crate::FdarError> {
+    check_grid_length(new_data, fit.beta.len(), "new_data")?;
+    check_curve_length(argvals.len(), fit.beta.len(), "argvals")?;
     let weights = simpsons_weights(argvals);
     let q_new = srsf_transform(new_data, argvals);
-    srsf_fitted_values(&q_new, &fit.beta, &weights, fit.alpha)
+    Ok(srsf_fitted_values(&q_new, &fit.beta, &weights, fit.alpha))
 }
 
 impl ElasticRegressionResult {
     /// Predict responses for new data. Delegates to [`predict_elastic_regression`].
     pub fn predict(&self, new_data: &FdMatrix, argvals: &[f64]) -> Vec<f64> {
         predict_elastic_regression(self, new_data, argvals)
+    }
+
+    /// Fallible counterpart of [`predict`](Self::predict). Delegates to
+    /// [`try_predict_elastic_regression`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data`
+    /// or `argvals` does not have the training grid length.
+    pub fn try_predict(
+        &self,
+        new_data: &FdMatrix,
+        argvals: &[f64],
+    ) -> Result<Vec<f64>, crate::FdarError> {
+        try_predict_elastic_regression(self, new_data, argvals)
     }
 }
 
