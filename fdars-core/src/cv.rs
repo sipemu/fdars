@@ -4,7 +4,10 @@
 //! - Shared fold assignment utilities used across all CV functions
 //! - [`cv_fdata`]: Generic k-fold + repeated CV framework (R's `cv.fdata`)
 
+use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::utility::{check_length, check_not_zero};
 use rand::prelude::*;
 use std::any::Any;
 use std::collections::HashMap;
@@ -28,10 +31,20 @@ pub fn create_folds(n: usize, n_folds: usize, seed: u64) -> Vec<usize> {
     folds
 }
 
+/// Fold of an observation that could not be assigned to one. No fold has this number, so such an
+/// observation is never in a test set.
+const NO_FOLD: usize = usize::MAX;
+
 /// Assign observations to stratified folds (classification).
 ///
 /// Ensures each fold has approximately the same class distribution.
+///
+/// If `y` does not have `n` labels, every fold is `usize::MAX`, so that no observation is in a test set.
+/// [`try_create_stratified_folds`] returns an error instead.
 pub fn create_stratified_folds(n: usize, y: &[usize], n_folds: usize, seed: u64) -> Vec<usize> {
+    if y.len() != n {
+        return vec![NO_FOLD; n];
+    }
     let n_folds = n_folds.max(1);
     let mut rng = StdRng::seed_from_u64(seed);
     let n_classes = y.iter().copied().max().unwrap_or(0) + 1;
@@ -55,6 +68,22 @@ pub fn create_stratified_folds(n: usize, y: &[usize], n_folds: usize, seed: u64)
     }
 
     folds
+}
+
+/// Fallible counterpart of [`create_stratified_folds`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `y` does not have `n` labels or `n_folds` is zero.
+pub fn try_create_stratified_folds(
+    n: usize,
+    y: &[usize],
+    n_folds: usize,
+    seed: u64,
+) -> Result<Vec<usize>, FdarError> {
+    check_length(y.len(), n, "y")?;
+    check_not_zero(n_folds, "n_folds")?;
+    Ok(create_stratified_folds(n, y, n_folds, seed))
 }
 
 /// Split indices into train and test sets for a given fold.
@@ -112,31 +141,80 @@ pub type MetricFn = (&'static str, fn(&[f64], &[f64]) -> f64);
 
 // ─── Built-in Regression Metrics ────────────────────────────────────────────
 
+/// Require at least one finite observation and a finite prediction for each.
+fn check_predictions(y_true: &[f64], y_pred: &[f64]) -> Result<(), FdarError> {
+    check_not_zero(y_true.len(), "y_true")?;
+    check_length(y_pred.len(), y_true.len(), "y_pred")?;
+    check_finite_input(y_true, "y_true")?;
+    check_finite_input(y_pred, "y_pred")
+}
+
 /// Root Mean Squared Error.
+///
+/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// [`try_metric_rmse`] returns an error instead.
 pub fn metric_rmse(y_true: &[f64], y_pred: &[f64]) -> f64 {
-    let n = y_true.len().min(y_pred.len());
-    if n == 0 {
+    if check_predictions(y_true, y_pred).is_err() {
         return f64::NAN;
     }
+    let n = y_true.len();
     let mse: f64 = (0..n).map(|i| (y_true[i] - y_pred[i]).powi(2)).sum::<f64>() / n as f64;
     mse.sqrt()
 }
 
+/// Fallible counterpart of [`metric_rmse`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::cv::{metric_rmse, try_metric_rmse};
+///
+/// assert_eq!(try_metric_rmse(&[1.0, 2.0], &[1.0, 2.0]).unwrap(), 0.0);
+/// assert!(metric_rmse(&[1.0, 2.0], &[1.0]).is_nan());
+/// assert!(try_metric_rmse(&[1.0, 2.0], &[1.0]).is_err());
+/// ```
+pub fn try_metric_rmse(y_true: &[f64], y_pred: &[f64]) -> Result<f64, FdarError> {
+    check_predictions(y_true, y_pred)?;
+    Ok(metric_rmse(y_true, y_pred))
+}
+
 /// Mean Absolute Error.
+///
+/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// [`try_metric_mae`] returns an error instead.
 pub fn metric_mae(y_true: &[f64], y_pred: &[f64]) -> f64 {
-    let n = y_true.len().min(y_pred.len());
-    if n == 0 {
+    if check_predictions(y_true, y_pred).is_err() {
         return f64::NAN;
     }
+    let n = y_true.len();
     (0..n).map(|i| (y_true[i] - y_pred[i]).abs()).sum::<f64>() / n as f64
 }
 
+/// Fallible counterpart of [`metric_mae`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite.
+pub fn try_metric_mae(y_true: &[f64], y_pred: &[f64]) -> Result<f64, FdarError> {
+    check_predictions(y_true, y_pred)?;
+    Ok(metric_mae(y_true, y_pred))
+}
+
 /// Coefficient of determination (R-squared).
+///
+/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// [`try_metric_r_squared`] returns an error instead.
 pub fn metric_r_squared(y_true: &[f64], y_pred: &[f64]) -> f64 {
-    let n = y_true.len().min(y_pred.len());
-    if n == 0 {
+    if check_predictions(y_true, y_pred).is_err() {
         return f64::NAN;
     }
+    let n = y_true.len();
     let mean = y_true.iter().sum::<f64>() / n as f64;
     let ss_res: f64 = (0..n).map(|i| (y_true[i] - y_pred[i]).powi(2)).sum();
     let ss_tot: f64 = (0..n).map(|i| (y_true[i] - mean).powi(2)).sum();
@@ -145,6 +223,17 @@ pub fn metric_r_squared(y_true: &[f64], y_pred: &[f64]) -> f64 {
     } else {
         0.0
     }
+}
+
+/// Fallible counterpart of [`metric_r_squared`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite.
+pub fn try_metric_r_squared(y_true: &[f64], y_pred: &[f64]) -> Result<f64, FdarError> {
+    check_predictions(y_true, y_pred)?;
+    Ok(metric_r_squared(y_true, y_pred))
 }
 
 /// Default regression metric set: RMSE, MAE, R-squared.
@@ -159,20 +248,40 @@ pub fn regression_metrics() -> Vec<MetricFn> {
 // ─── Built-in Classification Metrics ────────────────────────────────────────
 
 /// Classification accuracy.
+///
+/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// [`try_metric_accuracy`] returns an error instead.
 pub fn metric_accuracy(y_true: &[f64], y_pred: &[f64]) -> f64 {
-    let n = y_true.len().min(y_pred.len());
-    if n == 0 {
+    if check_predictions(y_true, y_pred).is_err() {
         return f64::NAN;
     }
+    let n = y_true.len();
     let correct = (0..n)
         .filter(|&i| (y_true[i] as usize) == (y_pred[i].round() as usize))
         .count();
     correct as f64 / n as f64
 }
 
+/// Fallible counterpart of [`metric_accuracy`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite.
+pub fn try_metric_accuracy(y_true: &[f64], y_pred: &[f64]) -> Result<f64, FdarError> {
+    check_predictions(y_true, y_pred)?;
+    Ok(metric_accuracy(y_true, y_pred))
+}
+
 /// Macro (binary) precision: TP / (TP + FP).
+///
+/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// [`try_metric_precision`] returns an error instead.
 pub fn metric_precision(y_true: &[f64], y_pred: &[f64]) -> f64 {
-    let n = y_true.len().min(y_pred.len());
+    if check_predictions(y_true, y_pred).is_err() {
+        return f64::NAN;
+    }
+    let n = y_true.len();
     let mut tp = 0usize;
     let mut fp = 0usize;
     for i in 0..n {
@@ -193,9 +302,26 @@ pub fn metric_precision(y_true: &[f64], y_pred: &[f64]) -> f64 {
     }
 }
 
+/// Fallible counterpart of [`metric_precision`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite.
+pub fn try_metric_precision(y_true: &[f64], y_pred: &[f64]) -> Result<f64, FdarError> {
+    check_predictions(y_true, y_pred)?;
+    Ok(metric_precision(y_true, y_pred))
+}
+
 /// Macro (binary) recall: TP / (TP + FN).
+///
+/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// [`try_metric_recall`] returns an error instead.
 pub fn metric_recall(y_true: &[f64], y_pred: &[f64]) -> f64 {
-    let n = y_true.len().min(y_pred.len());
+    if check_predictions(y_true, y_pred).is_err() {
+        return f64::NAN;
+    }
+    let n = y_true.len();
     let mut tp = 0usize;
     let mut fn_ = 0usize;
     for i in 0..n {
@@ -216,15 +342,42 @@ pub fn metric_recall(y_true: &[f64], y_pred: &[f64]) -> f64 {
     }
 }
 
+/// Fallible counterpart of [`metric_recall`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite.
+pub fn try_metric_recall(y_true: &[f64], y_pred: &[f64]) -> Result<f64, FdarError> {
+    check_predictions(y_true, y_pred)?;
+    Ok(metric_recall(y_true, y_pred))
+}
+
 /// F1 score (harmonic mean of precision and recall).
+///
+/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// [`try_metric_f1`] returns an error instead.
 pub fn metric_f1(y_true: &[f64], y_pred: &[f64]) -> f64 {
     let p = metric_precision(y_true, y_pred);
     let r = metric_recall(y_true, y_pred);
     if p + r > 0.0 {
         2.0 * p * r / (p + r)
+    } else if p.is_nan() {
+        f64::NAN
     } else {
         0.0
     }
+}
+
+/// Fallible counterpart of [`metric_f1`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite.
+pub fn try_metric_f1(y_true: &[f64], y_pred: &[f64]) -> Result<f64, FdarError> {
+    check_predictions(y_true, y_pred)?;
+    Ok(metric_f1(y_true, y_pred))
 }
 
 /// Default classification metric set: accuracy, precision, recall, F1.
@@ -351,6 +504,12 @@ fn aggregate_oof_predictions(all_oof: Vec<Vec<f64>>, n: usize) -> (Vec<f64>, Opt
 ///
 /// Uses built-in metrics (RMSE/MAE/R² for regression, accuracy/confusion for
 /// classification). For custom metrics, use [`cv_fdata_with_metrics`].
+///
+/// A curve without a prediction gets NaN: every curve if there are fewer than two, or `y` has the
+/// wrong length or a value that is not finite; those of a fold if `predict_fn` does not return one
+/// prediction per curve or no curves are left for training. The metrics that depend on them are
+/// NaN, and the confusion matrix is empty. [`try_cv_fdata`] returns an error instead. NaN in
+/// `data` is passed on to `fit_fn` and `predict_fn`.
 pub fn cv_fdata<F, P>(
     data: &FdMatrix,
     y: &[f64],
@@ -380,6 +539,46 @@ where
     )
 }
 
+/// Fallible counterpart of [`cv_fdata`]: same result on valid input.
+///
+/// # Errors
+///
+/// As for [`try_cv_fdata_with_metrics`].
+pub fn try_cv_fdata<F, P>(
+    data: &FdMatrix,
+    y: &[f64],
+    fit_fn: F,
+    predict_fn: P,
+    n_folds: usize,
+    nrep: usize,
+    cv_type: CvType,
+    stratified: bool,
+    seed: u64,
+) -> Result<CvFdataResult, FdarError>
+where
+    F: Fn(&FdMatrix, &[f64]) -> Box<dyn Any>,
+    P: Fn(&dyn Any, &FdMatrix) -> Vec<f64>,
+{
+    try_cv_fdata_with_metrics(
+        data,
+        y,
+        fit_fn,
+        predict_fn,
+        n_folds,
+        nrep,
+        cv_type,
+        stratified,
+        seed,
+        &[],
+    )
+}
+
+/// Metrics of one fold, and the reason if some of its curves have no prediction.
+struct FoldOutcome {
+    metrics: Option<(CvMetrics, HashMap<String, f64>)>,
+    error: Option<FdarError>,
+}
+
 /// Run one fold: fit + predict + fill oof_preds + return fold metrics.
 fn run_one_fold<F, P>(
     data: &FdMatrix,
@@ -391,14 +590,23 @@ fn run_one_fold<F, P>(
     cv_type: CvType,
     metric_fns: &[MetricFn],
     oof_preds: &mut [f64],
-) -> Option<(CvMetrics, HashMap<String, f64>)>
+) -> Option<FoldOutcome>
 where
     F: Fn(&FdMatrix, &[f64]) -> Box<dyn Any>,
     P: Fn(&dyn Any, &FdMatrix) -> Vec<f64>,
 {
     let (train_idx, test_idx) = fold_indices(folds, fold);
-    if train_idx.is_empty() || test_idx.is_empty() {
+    if test_idx.is_empty() {
         return None;
+    }
+    if train_idx.is_empty() {
+        return Some(FoldOutcome {
+            metrics: None,
+            error: Some(FdarError::ComputationFailed {
+                operation: "cross-validation",
+                detail: format!("fold {fold} leaves no curves for training"),
+            }),
+        });
     }
     let train_data = subset_rows(data, &train_idx);
     let train_y = subset_vec(y, &train_idx);
@@ -408,25 +616,44 @@ where
     let model = fit_fn(&train_data, &train_y);
     let preds = predict_fn(&*model, &test_data);
 
-    for (local_i, &orig_i) in test_idx.iter().enumerate() {
-        if local_i < preds.len() {
-            oof_preds[orig_i] = preds[local_i];
-        }
+    if let Err(e) = check_length(preds.len(), test_idx.len(), "predict_fn") {
+        let nan = vec![f64::NAN; test_idx.len()];
+        let fold_metric = compute_metrics(&test_y, &nan, cv_type);
+        return Some(FoldOutcome {
+            metrics: Some((fold_metric, nan_metrics(metric_fns))),
+            error: Some(e),
+        });
+    }
+    for (&orig_i, &pred) in test_idx.iter().zip(&preds) {
+        oof_preds[orig_i] = pred;
     }
 
     let fold_metric = compute_metrics(&test_y, &preds, cv_type);
-    let fold_custom = if !metric_fns.is_empty() {
-        evaluate_metrics(&test_y, &preds, metric_fns)
-    } else {
-        HashMap::new()
-    };
-    Some((fold_metric, fold_custom))
+    let fold_custom = evaluate_metrics(&test_y, &preds, metric_fns);
+    Some(FoldOutcome {
+        metrics: Some((fold_metric, fold_custom)),
+        error: None,
+    })
+}
+
+/// NaN for every metric.
+fn nan_metrics(metric_fns: &[MetricFn]) -> HashMap<String, f64> {
+    metric_fns
+        .iter()
+        .map(|(name, _)| ((*name).to_string(), f64::NAN))
+        .collect()
 }
 
 /// Generic k-fold + repeated CV with user-defined metrics.
 ///
 /// Same as [`cv_fdata`] but accepts a slice of [`MetricFn`] that are evaluated
 /// on each fold's (y_true, y_pred) and on the overall OOF predictions.
+///
+/// A curve without a prediction gets NaN: every curve if there are fewer than two, or `y` has the
+/// wrong length or a value that is not finite; those of a fold if `predict_fn` does not return one
+/// prediction per curve or no curves are left for training. The metrics that depend on them are
+/// NaN, and the confusion matrix is empty. [`try_cv_fdata_with_metrics`] returns an error instead. NaN in
+/// `data` is passed on to `fit_fn` and `predict_fn`.
 ///
 /// # Examples
 ///
@@ -475,6 +702,95 @@ where
     F: Fn(&FdMatrix, &[f64]) -> Box<dyn Any>,
     P: Fn(&dyn Any, &FdMatrix) -> Vec<f64>,
 {
+    if check_cv_input(data, y).is_err() {
+        return unusable_cv(data.nrows(), nrep.max(1), cv_type, metric_fns);
+    }
+    compute_cv(
+        data, y, fit_fn, predict_fn, n_folds, nrep, cv_type, stratified, seed, metric_fns,
+    )
+    .0
+}
+
+/// Fallible counterpart of [`cv_fdata_with_metrics`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than two curves, `y` does not have one value
+/// per curve or `predict_fn` does not return one prediction per curve,
+/// [`FdarError::InvalidParameter`] if `y` is not finite, and [`FdarError::ComputationFailed`] if a
+/// fold leaves no curves for training.
+pub fn try_cv_fdata_with_metrics<F, P>(
+    data: &FdMatrix,
+    y: &[f64],
+    fit_fn: F,
+    predict_fn: P,
+    n_folds: usize,
+    nrep: usize,
+    cv_type: CvType,
+    stratified: bool,
+    seed: u64,
+    metric_fns: &[MetricFn],
+) -> Result<CvFdataResult, FdarError>
+where
+    F: Fn(&FdMatrix, &[f64]) -> Box<dyn Any>,
+    P: Fn(&dyn Any, &FdMatrix) -> Vec<f64>,
+{
+    check_cv_input(data, y)?;
+    let (result, error) = compute_cv(
+        data, y, fit_fn, predict_fn, n_folds, nrep, cv_type, stratified, seed, metric_fns,
+    );
+    error.map_or(Ok(result), Err)
+}
+
+/// Require at least two curves and a finite response for each. The curves are not checked, because
+/// the model may accept missing values.
+fn check_cv_input(data: &FdMatrix, y: &[f64]) -> Result<(), FdarError> {
+    if data.nrows() < 2 {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data",
+            expected: "at least 2 curves".to_string(),
+            actual: data.nrows().to_string(),
+        });
+    }
+    check_length(y.len(), data.nrows(), "y")?;
+    check_finite_input(y, "y")
+}
+
+/// Result for input that cannot be cross-validated: NaN predictions and metrics, no folds.
+fn unusable_cv(n: usize, nrep: usize, cv_type: CvType, metric_fns: &[MetricFn]) -> CvFdataResult {
+    let metrics = compute_metrics(&[], &[], cv_type);
+    let repeated = nrep > 1;
+    CvFdataResult {
+        oof_predictions: vec![f64::NAN; n],
+        fold_metrics: Vec::new(),
+        folds: vec![NO_FOLD; n],
+        cv_type,
+        nrep,
+        oof_sd: repeated.then(|| vec![f64::NAN; n]),
+        rep_metrics: repeated.then(|| vec![metrics.clone(); nrep]),
+        metrics,
+        custom_metrics: nan_metrics(metric_fns),
+        fold_custom_metrics: Vec::new(),
+    }
+}
+
+/// Cross-validation, and the reason if some curves have no prediction.
+fn compute_cv<F, P>(
+    data: &FdMatrix,
+    y: &[f64],
+    fit_fn: F,
+    predict_fn: P,
+    n_folds: usize,
+    nrep: usize,
+    cv_type: CvType,
+    stratified: bool,
+    seed: u64,
+    metric_fns: &[MetricFn],
+) -> (CvFdataResult, Option<FdarError>)
+where
+    F: Fn(&FdMatrix, &[f64]) -> Box<dyn Any>,
+    P: Fn(&dyn Any, &FdMatrix) -> Vec<f64>,
+{
     let n = data.nrows();
     let nrep = nrep.max(1);
     let n_folds = n_folds.max(2).min(n);
@@ -484,17 +800,18 @@ where
     let mut last_folds = vec![0usize; n];
     let mut last_fold_metrics = Vec::new();
     let mut last_fold_custom = Vec::new();
+    let mut error = None;
 
     for r in 0..nrep {
         let rep_seed = seed.wrapping_add(r as u64);
         let folds = create_cv_folds(n, y, n_folds, cv_type, stratified, rep_seed);
 
-        let mut oof_preds = vec![0.0; n];
+        let mut oof_preds = vec![f64::NAN; n];
         let mut fold_metrics = Vec::with_capacity(n_folds);
         let mut fold_custom = Vec::with_capacity(n_folds);
 
         for fold in 0..n_folds {
-            if let Some((fm, fc)) = run_one_fold(
+            let outcome = run_one_fold(
                 data,
                 y,
                 &fit_fn,
@@ -504,12 +821,15 @@ where
                 cv_type,
                 metric_fns,
                 &mut oof_preds,
-            ) {
+            );
+            let Some(outcome) = outcome else { continue };
+            if let Some((fm, fc)) = outcome.metrics {
                 fold_metrics.push(fm);
                 if !metric_fns.is_empty() {
                     fold_custom.push(fc);
                 }
             }
+            error = error.or(outcome.error);
         }
 
         let rep_metric = compute_metrics(y, &oof_preds, cv_type);
@@ -522,13 +842,13 @@ where
 
     let (final_oof, oof_sd) = aggregate_oof_predictions(all_oof, n);
     let overall_metrics = compute_metrics(y, &final_oof, cv_type);
-    let custom_metrics = if metric_fns.is_empty() {
-        HashMap::new()
+    let custom_metrics = if error.is_some() {
+        nan_metrics(metric_fns)
     } else {
         evaluate_metrics(y, &final_oof, metric_fns)
     };
 
-    CvFdataResult {
+    let result = CvFdataResult {
         oof_predictions: final_oof,
         metrics: overall_metrics,
         fold_metrics: last_fold_metrics,
@@ -543,13 +863,14 @@ where
         },
         custom_metrics,
         fold_custom_metrics: last_fold_custom,
-    }
+    };
+    (result, error)
 }
 
 /// Compute metrics from true and predicted values.
 fn compute_metrics(y_true: &[f64], y_pred: &[f64], cv_type: CvType) -> CvMetrics {
-    let n = y_true.len().min(y_pred.len());
-    if n == 0 {
+    let n = y_true.len();
+    if check_predictions(y_true, y_pred).is_err() {
         return match cv_type {
             CvType::Regression => CvMetrics::Regression {
                 rmse: f64::NAN,
@@ -557,7 +878,7 @@ fn compute_metrics(y_true: &[f64], y_pred: &[f64], cv_type: CvType) -> CvMetrics
                 r_squared: f64::NAN,
             },
             CvType::Classification => CvMetrics::Classification {
-                accuracy: 0.0,
+                accuracy: f64::NAN,
                 confusion: Vec::new(),
             },
         };

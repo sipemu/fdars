@@ -56,7 +56,9 @@ pub(crate) fn validate_even_grid(argvals: &[f64], m: usize) -> Result<(), FdarEr
         Some(j) => Err(FdarError::InvalidParameter {
             parameter: "argvals",
             message: format!(
-                "must be evenly spaced for this method, got {} at index {j} where a constant                  step gives {}; for periods on an uneven grid use lomb_scargle, or interpolate                  the data to an even grid",
+                "must be evenly spaced for this method, got {} at index {j} where a constant \
+                 step gives {}; for periods on an uneven grid use lomb_scargle, or interpolate \
+                 the data to an even grid",
                 argvals[j],
                 argvals[0] + j as f64 * step
             ),

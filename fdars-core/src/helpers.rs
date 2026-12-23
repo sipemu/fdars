@@ -1,12 +1,42 @@
 //! Helper functions for numerical integration and common operations.
 
 use crate::autodiff::Scalar;
+use crate::error::FdarError;
+use crate::grid::validate_argvals;
+use crate::linalg::check_finite_input;
+use crate::new_data::{check_finite_curve, nan_matrix, nan_scalar};
+use crate::utility::{check_curves, check_finite_value, check_length, check_not_zero};
 
 /// Small epsilon for numerical comparisons (e.g., avoiding division by zero).
 pub const NUMERICAL_EPS: f64 = 1e-10;
 
 /// Default convergence tolerance for iterative algorithms.
 pub const DEFAULT_CONVERGENCE_TOL: f64 = 1e-6;
+
+fn check_increasing(x: &[f64], parameter: &'static str) -> Result<(), FdarError> {
+    check_order(x, parameter, "must be strictly increasing", |a, b| a < b)
+}
+
+fn check_not_decreasing(x: &[f64], parameter: &'static str) -> Result<(), FdarError> {
+    check_order(x, parameter, "must not decrease", |a, b| a <= b)
+}
+
+/// Require finite points in the given order.
+fn check_order(
+    x: &[f64],
+    parameter: &'static str,
+    message: &str,
+    in_order: fn(f64, f64) -> bool,
+) -> Result<(), FdarError> {
+    check_finite_input(x, parameter)?;
+    if x.windows(2).all(|w| in_order(w[0], w[1])) {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter,
+        message: message.to_string(),
+    })
+}
 
 /// Sort a slice using total ordering that treats NaN as equal.
 pub(crate) fn sort_nan_safe(slice: &mut [f64]) {
@@ -92,6 +122,9 @@ pub fn extract_curves(data: &crate::matrix::FdMatrix) -> Vec<Vec<f64>> {
 /// weights stay `f64` and are lifted once via `T::from_f64` where they mix
 /// with a `T` value.
 ///
+/// If the lengths differ or a value is NaN the result is NaN; for empty curves it is 0.
+/// [`try_l2_distance`] returns an error instead.
+///
 /// # Arguments
 /// * `curve1` - First curve values
 /// * `curve2` - Second curve values
@@ -100,12 +133,35 @@ pub fn extract_curves(data: &crate::matrix::FdMatrix) -> Vec<Vec<f64>> {
 /// # Returns
 /// L2 distance between the curves
 pub fn l2_distance<T: Scalar>(curve1: &[T], curve2: &[T], weights: &[f64]) -> T {
+    if curve2.len() != curve1.len() || weights.len() != curve1.len() {
+        return nan_scalar(curve1);
+    }
     let mut dist_sq = T::zero();
     for i in 0..curve1.len() {
         let diff = curve1[i] - curve2[i];
         dist_sq += diff * diff * T::from_f64(weights[i]);
     }
     dist_sq.sqrt()
+}
+
+/// Fallible counterpart of [`l2_distance`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `curve1` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite.
+pub fn try_l2_distance<T: Scalar>(
+    curve1: &[T],
+    curve2: &[T],
+    weights: &[f64],
+) -> Result<T, FdarError> {
+    check_not_zero(curve1.len(), "curve1")?;
+    check_length(curve2.len(), curve1.len(), "curve2")?;
+    check_length(weights.len(), curve1.len(), "weights")?;
+    check_finite_curve(curve1, "curve1")?;
+    check_finite_curve(curve2, "curve2")?;
+    check_finite_input(weights, "weights")?;
+    Ok(l2_distance(curve1, curve2, weights))
 }
 
 /// Compute Simpson's 1/3 rule integration weights for a grid.
@@ -234,7 +290,14 @@ pub fn simpsons_weights_2d(argvals_s: &[f64], argvals_t: &[f64]) -> Vec<f64> {
 /// Linear interpolation at point `t` using binary search.
 ///
 /// Clamps to boundary values outside the domain of `x`.
+///
+/// If `x` is empty, the lengths differ or `t` is NaN the result is NaN. That `x` is finite and
+/// increasing is not checked, because this runs in inner loops; [`try_linear_interp`] checks it and
+/// returns an error.
 pub fn linear_interp(x: &[f64], y: &[f64], t: f64) -> f64 {
+    if x.is_empty() || y.len() != x.len() || t.is_nan() {
+        return f64::NAN;
+    }
     if t <= x[0] {
         return y[0];
     }
@@ -255,12 +318,42 @@ pub fn linear_interp(x: &[f64], y: &[f64], t: f64) -> f64 {
     y0 + (y1 - y0) * (t - t0) / (t1 - t0)
 }
 
+/// Fallible counterpart of [`linear_interp`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `x` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite or `x` is not strictly increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::helpers::try_linear_interp;
+///
+/// assert_eq!(try_linear_interp(&[0.0, 1.0], &[0.0, 2.0], 0.5).unwrap(), 1.0);
+/// assert!(try_linear_interp(&[1.0, 0.0], &[0.0, 2.0], 0.5).is_err());
+/// ```
+pub fn try_linear_interp(x: &[f64], y: &[f64], t: f64) -> Result<f64, FdarError> {
+    check_not_zero(x.len(), "x")?;
+    check_increasing(x, "x")?;
+    check_length(y.len(), x.len(), "y")?;
+    check_finite_input(y, "y")?;
+    check_finite_value(t, "t")?;
+    Ok(linear_interp(x, y, t))
+}
+
 /// Cumulative integration using Simpson's rule where possible.
 ///
 /// For pairs of intervals uses Simpson's 1/3 rule for higher accuracy.
 /// Falls back to trapezoidal for the last interval if n is even.
+///
+/// If the lengths differ, all values are NaN. That `x` increases is not checked, because this runs in inner loops;
+/// [`try_cumulative_trapz`] checks it and returns an error.
 pub fn cumulative_trapz(y: &[f64], x: &[f64]) -> Vec<f64> {
     let n = y.len();
+    if x.len() != n {
+        return vec![f64::NAN; n];
+    }
     let mut out = vec![0.0; n];
     if n < 2 {
         return out;
@@ -295,6 +388,20 @@ pub fn cumulative_trapz(y: &[f64], x: &[f64]) -> Vec<f64> {
     out
 }
 
+/// Fallible counterpart of [`cumulative_trapz`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `y` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite or `x` is not strictly increasing.
+pub fn try_cumulative_trapz(y: &[f64], x: &[f64]) -> Result<Vec<f64>, FdarError> {
+    check_not_zero(y.len(), "y")?;
+    check_length(x.len(), y.len(), "x")?;
+    check_increasing(x, "x")?;
+    check_finite_input(y, "y")?;
+    Ok(cumulative_trapz(y, x))
+}
+
 /// Trapezoidal integration of `y` over `x`.
 ///
 /// Generic over the scalar type `T`. Existing call sites that pass `&[f64]`
@@ -304,13 +411,33 @@ pub fn cumulative_trapz(y: &[f64], x: &[f64]) -> Vec<f64> {
 /// Ordering invariant: `0.5 * (x[k] - x[k-1])` is folded entirely in `f64`
 /// first, then lifted once via `T::from_f64`. This preserves bit-identical
 /// accumulation order at `T=f64`. `x` stays `&[f64]` (quadrature constants).
+///
+/// If the lengths differ, the result is NaN. That `x` increases is not checked, because this runs in inner loops;
+/// [`try_trapz`] checks it and returns an error.
 pub fn trapz<T: Scalar>(y: &[T], x: &[f64]) -> T {
+    if x.len() != y.len() {
+        return nan_scalar(y);
+    }
     let mut sum = T::zero();
     for k in 1..y.len() {
         let half_dx = T::from_f64(0.5 * (x[k] - x[k - 1]));
         sum += half_dx * (y[k] + y[k - 1]);
     }
     sum
+}
+
+/// Fallible counterpart of [`trapz`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `y` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite or `x` decreases.
+pub fn try_trapz<T: Scalar>(y: &[T], x: &[f64]) -> Result<T, FdarError> {
+    check_not_zero(y.len(), "y")?;
+    check_length(x.len(), y.len(), "x")?;
+    check_not_decreasing(x, "x")?;
+    check_finite_curve(y, "y")?;
+    Ok(trapz(y, x))
 }
 
 /// Gaussian kernel: K(d, h) = exp(-d² / (2h²)).
@@ -325,12 +452,30 @@ pub fn gaussian_kernel(d: f64, h: f64) -> f64 {
     (-d * d / (2.0 * h * h)).exp()
 }
 
+/// Require a finite `n × n` distance matrix.
+fn check_distances(dists: &[f64], n: usize) -> Result<(), FdarError> {
+    if n.checked_mul(n) != Some(dists.len()) {
+        return Err(FdarError::InvalidDimension {
+            parameter: "dists",
+            expected: format!("{n} x {n} values"),
+            actual: dists.len().to_string(),
+        });
+    }
+    check_finite_input(dists, "dists")
+}
+
 /// Extract bandwidth candidates from a flat n×n distance matrix.
 ///
 /// Collects the upper-triangle nonzero distances, sorts them, and returns
 /// `n_quantiles` evenly-spaced quantile values. Used for LOO-CV bandwidth
 /// grid search in kernel regression and classification.
+///
+/// The result is empty if no distance is positive, and also if `dists` does not have `n * n` finite
+/// values. [`try_bandwidth_candidates_from_dists`] returns an error in the second case.
 pub fn bandwidth_candidates_from_dists(dists: &[f64], n: usize, n_quantiles: usize) -> Vec<f64> {
+    if check_distances(dists, n).is_err() {
+        return Vec::new();
+    }
     let mut nonzero: Vec<f64> = (0..n)
         .flat_map(|i| ((i + 1)..n).map(move |j| dists[i * n + j]))
         .filter(|&d| d > 0.0)
@@ -349,6 +494,22 @@ pub fn bandwidth_candidates_from_dists(dists: &[f64], n: usize, n_quantiles: usi
         })
         .filter(|&h| h > 1e-15)
         .collect()
+}
+
+/// Fallible counterpart of [`bandwidth_candidates_from_dists`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `dists` does not have `n * n` values or `n_quantiles` is zero,
+/// and [`FdarError::InvalidParameter`] if a distance is not finite.
+pub fn try_bandwidth_candidates_from_dists(
+    dists: &[f64],
+    n: usize,
+    n_quantiles: usize,
+) -> Result<Vec<f64>, FdarError> {
+    check_distances(dists, n)?;
+    check_not_zero(n_quantiles, "n_quantiles")?;
+    Ok(bandwidth_candidates_from_dists(dists, n, n_quantiles))
 }
 
 /// Compute a quantile from a sorted slice.
@@ -371,12 +532,23 @@ pub fn quantile_sorted(sorted: &[f64], p: f64) -> f64 {
     sorted[lo] * (1.0 - frac) + sorted[hi] * frac
 }
 
+/// Require at least one finite observation and a finite residual for each.
+fn check_residuals(y_true: &[f64], residuals: &[f64]) -> Result<(), FdarError> {
+    check_not_zero(y_true.len(), "y_true")?;
+    check_length(residuals.len(), y_true.len(), "residuals")?;
+    check_finite_input(y_true, "y_true")?;
+    check_finite_input(residuals, "residuals")
+}
+
 /// Compute R² (coefficient of determination).
+///
+/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// [`try_r_squared`] returns an error instead.
 pub fn r_squared(y_true: &[f64], residuals: &[f64]) -> f64 {
-    let n = y_true.len();
-    if n == 0 {
+    if check_residuals(y_true, residuals).is_err() {
         return f64::NAN;
     }
+    let n = y_true.len();
     let mean = y_true.iter().sum::<f64>() / n as f64;
     let ss_tot: f64 = y_true.iter().map(|&y| (y - mean).powi(2)).sum();
     let ss_res: f64 = residuals.iter().map(|r| r * r).sum();
@@ -387,7 +559,22 @@ pub fn r_squared(y_true: &[f64], residuals: &[f64]) -> f64 {
     }
 }
 
+/// Fallible counterpart of [`r_squared`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite.
+pub fn try_r_squared(y_true: &[f64], residuals: &[f64]) -> Result<f64, FdarError> {
+    check_residuals(y_true, residuals)?;
+    Ok(r_squared(y_true, residuals))
+}
+
 /// Compute adjusted R².
+///
+/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// [`try_r_squared_adj`] returns an error instead.
+/// With `p + 1` or fewer observations there is no adjustment and the result is the plain R².
 pub fn r_squared_adj(y_true: &[f64], residuals: &[f64], p: usize) -> f64 {
     let n = y_true.len();
     let r2 = r_squared(y_true, residuals);
@@ -395,6 +582,27 @@ pub fn r_squared_adj(y_true: &[f64], residuals: &[f64], p: usize) -> f64 {
         return r2;
     }
     1.0 - (1.0 - r2) * (n - 1) as f64 / (n - p - 1) as f64
+}
+
+/// Fallible counterpart of [`r_squared_adj`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite or there are at most
+/// `p + 1` observations.
+pub fn try_r_squared_adj(y_true: &[f64], residuals: &[f64], p: usize) -> Result<f64, FdarError> {
+    check_residuals(y_true, residuals)?;
+    if y_true.len() <= p + 1 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "p",
+            message: format!(
+                "must be below the number of observations minus 1, {}, got {p}",
+                y_true.len() - 1
+            ),
+        });
+    }
+    Ok(r_squared_adj(y_true, residuals, p))
 }
 
 /// Compute AIC from residual sum of squares.
@@ -428,6 +636,12 @@ pub enum InterpolationMethod {
 /// Resamples each curve from `data` evaluated at `argvals` to the new
 /// evaluation points `new_argvals`.
 ///
+/// A point outside the domain gets the boundary value; use [`fdata_interpolate_with_policy`] for other
+/// choices. The result is NaN if `argvals` has the wrong length, is not finite or does not increase, or
+/// if there are fewer than two points per curve; its size is `1 × m_new` without curves and `n × 1`
+/// without new points. A NaN or infinite new point gives a NaN column, and a NaN in `data` gives NaN
+/// next to it. [`try_fdata_interpolate`] returns an error in all these cases.
+///
 /// # Arguments
 /// * `data` - Functional data matrix (n x m)
 /// * `argvals` - Original evaluation points (length m, must be sorted)
@@ -446,7 +660,10 @@ pub fn fdata_interpolate(
     let (n, m) = data.shape();
     let m_new = new_argvals.len();
     if n == 0 || m < 2 || m_new == 0 {
-        return crate::matrix::FdMatrix::zeros(n.max(1), m_new.max(1));
+        return nan_matrix(n.max(1), m_new.max(1));
+    }
+    if validate_argvals(argvals, m).is_err() {
+        return nan_matrix(n, m_new);
     }
 
     let mut result = crate::matrix::FdMatrix::zeros(n, m_new);
@@ -455,6 +672,7 @@ pub fn fdata_interpolate(
         let y: Vec<f64> = (0..m).map(|j| data[(i, j)]).collect();
         for (j, &t) in new_argvals.iter().enumerate() {
             result[(i, j)] = match method {
+                _ if !t.is_finite() => f64::NAN,
                 InterpolationMethod::Linear => linear_interp(argvals, &y, t),
                 InterpolationMethod::CubicHermite => cubic_hermite_interp(argvals, &y, t),
             };
@@ -462,6 +680,39 @@ pub fn fdata_interpolate(
     }
 
     result
+}
+
+/// Fallible counterpart of [`fdata_interpolate`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `data` has no curves or fewer than two points, `argvals` has the
+/// wrong length or `new_argvals` is empty, and [`FdarError::InvalidParameter`] if a value is not
+/// finite or `argvals` is not strictly increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::helpers::{try_fdata_interpolate, InterpolationMethod};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let data = FdMatrix::from_column_major(vec![0.0, 2.0, 4.0], 1, 3).unwrap();
+/// let linear = InterpolationMethod::Linear;
+/// let out = try_fdata_interpolate(&data, &[0.0, 1.0, 2.0], &[0.5, 1.5], linear).unwrap();
+/// assert_eq!(out.as_slice(), &[1.0, 3.0]);
+/// assert!(try_fdata_interpolate(&data, &[0.0, 1.0], &[0.5], linear).is_err());
+/// ```
+pub fn try_fdata_interpolate(
+    data: &crate::matrix::FdMatrix,
+    argvals: &[f64],
+    new_argvals: &[f64],
+    method: InterpolationMethod,
+) -> Result<crate::matrix::FdMatrix, FdarError> {
+    check_curves(data, 2, "data")?;
+    validate_argvals(argvals, data.ncols())?;
+    check_not_zero(new_argvals.len(), "new_argvals")?;
+    check_finite_input(new_argvals, "new_argvals")?;
+    Ok(fdata_interpolate(data, argvals, new_argvals, method))
 }
 
 /// Fit an order-k spline interpolant per curve and evaluate at arbitrary query points.
@@ -979,7 +1230,9 @@ fn cubic_hermite_interp(x: &[f64], y: &[f64], t: f64) -> f64 {
     tangents[0] = slopes[0];
     tangents[n - 1] = slopes[n - 2];
     for i in 1..n - 1 {
-        if slopes[i - 1].signum() != slopes[i].signum() {
+        if slopes[i - 1].is_nan() || slopes[i].is_nan() {
+            tangents[i] = f64::NAN;
+        } else if slopes[i - 1].signum() != slopes[i].signum() {
             tangents[i] = 0.0;
         } else {
             tangents[i] = (slopes[i - 1] + slopes[i]) / 2.0;
@@ -1057,9 +1310,14 @@ pub fn gradient_uniform(y: &[f64], h: f64) -> Vec<f64> {
 /// where `h_l = t[i]-t[i-1]` and `h_r = t[i+1]-t[i]`.
 ///
 /// Boundary points use forward/backward 3-point formulas.
+///
+/// If the lengths differ all values are NaN; a single point has the gradient 0. That `t` increases is
+/// not checked, because this runs in inner loops; [`try_gradient_nonuniform`] checks it and returns an error.
 pub fn gradient_nonuniform(y: &[f64], t: &[f64]) -> Vec<f64> {
     let n = y.len();
-    assert_eq!(n, t.len(), "y and t must have the same length");
+    if t.len() != n {
+        return vec![f64::NAN; n];
+    }
     let mut g = vec![0.0; n];
     if n < 2 {
         return g;
@@ -1101,6 +1359,26 @@ pub fn gradient_nonuniform(y: &[f64], t: &[f64]) -> Vec<f64> {
     g
 }
 
+/// Fallible counterpart of [`gradient_nonuniform`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than two values or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite or `t` is not strictly increasing.
+pub fn try_gradient_nonuniform(y: &[f64], t: &[f64]) -> Result<Vec<f64>, FdarError> {
+    check_length(t.len(), y.len(), "t")?;
+    if y.len() < 2 {
+        return Err(FdarError::InvalidDimension {
+            parameter: "y",
+            expected: "at least 2 values".to_string(),
+            actual: y.len().to_string(),
+        });
+    }
+    check_increasing(t, "t")?;
+    check_finite_input(y, "y")?;
+    Ok(gradient_nonuniform(y, t))
+}
+
 /// Interior 3-point Lagrange central finite-difference loop for non-uniform grids.
 ///
 /// Fills `g[1..n-1]` using:
@@ -1127,10 +1405,16 @@ fn gradient_nonuniform_interior(y: &[f64], t: &[f64], n: usize, g: &mut [f64]) {
 /// If the grid `t` is uniformly spaced (max|Δt_i − Δt_0| < ε), dispatches to
 /// [`gradient_uniform`] for optimal accuracy. Otherwise falls back to
 /// [`gradient_nonuniform`].
+///
+/// If the lengths differ all values are NaN; a single point has the gradient 0. That `t` increases is
+/// not checked, because this runs in inner loops; [`try_gradient`] checks it and returns an error.
 pub fn gradient(y: &[f64], t: &[f64]) -> Vec<f64> {
     let n = t.len();
+    if y.len() != n {
+        return vec![f64::NAN; y.len()];
+    }
     if n < 2 {
-        return vec![0.0; y.len()];
+        return vec![0.0; n];
     }
 
     let h0 = t[1] - t[0];
@@ -1143,6 +1427,26 @@ pub fn gradient(y: &[f64], t: &[f64]) -> Vec<f64> {
     } else {
         gradient_nonuniform(y, t)
     }
+}
+
+/// Fallible counterpart of [`gradient`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than two values or the lengths differ, and
+/// [`FdarError::InvalidParameter`] if a value is not finite or `t` is not strictly increasing.
+pub fn try_gradient(y: &[f64], t: &[f64]) -> Result<Vec<f64>, FdarError> {
+    check_length(t.len(), y.len(), "t")?;
+    if y.len() < 2 {
+        return Err(FdarError::InvalidDimension {
+            parameter: "y",
+            expected: "at least 2 values".to_string(),
+            actual: y.len().to_string(),
+        });
+    }
+    check_increasing(t, "t")?;
+    check_finite_input(y, "y")?;
+    Ok(gradient(y, t))
 }
 
 /// Extrapolation policy controlling behavior when a query point falls

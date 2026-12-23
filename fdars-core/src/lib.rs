@@ -368,8 +368,11 @@ pub use helpers::{
     fdata_interpolate_with_policy, gaussian_kernel, gradient, gradient_nonuniform,
     gradient_uniform, impute_missing_values, l2_distance, linear_interp, quantile_sorted,
     r_squared, r_squared_adj, simpsons_weights, simpsons_weights_2d, spline_interpolate,
-    spline_interpolate_with_policy, trapz, ExtrapolationPolicy, ImputationMethod,
-    InterpolationMethod, DEFAULT_CONVERGENCE_TOL, NUMERICAL_EPS,
+    spline_interpolate_with_policy, trapz, try_bandwidth_candidates_from_dists,
+    try_cumulative_trapz, try_fdata_interpolate, try_gradient, try_gradient_nonuniform,
+    try_l2_distance, try_linear_interp, try_r_squared, try_r_squared_adj, try_trapz,
+    ExtrapolationPolicy, ImputationMethod, InterpolationMethod, DEFAULT_CONVERGENCE_TOL,
+    NUMERICAL_EPS,
 };
 
 // Re-export warping utilities
@@ -646,8 +649,10 @@ pub use elastic_changepoint::{
 pub use cv::{
     classification_metrics, create_folds, create_stratified_folds, cv_fdata, cv_fdata_with_metrics,
     fold_indices, metric_accuracy, metric_f1, metric_mae, metric_precision, metric_r_squared,
-    metric_recall, metric_rmse, regression_metrics, subset_rows, subset_vec, CvFdataResult,
-    CvMetrics, CvSelectionResult, CvType, MetricFn,
+    metric_recall, metric_rmse, regression_metrics, subset_rows, subset_vec,
+    try_create_stratified_folds, try_cv_fdata, try_cv_fdata_with_metrics, try_metric_accuracy,
+    try_metric_f1, try_metric_mae, try_metric_precision, try_metric_r_squared, try_metric_recall,
+    try_metric_rmse, CvFdataResult, CvMetrics, CvSelectionResult, CvType, MetricFn,
 };
 
 // Re-export distance utilities
