@@ -4,10 +4,12 @@
 //! based on depth measures and likelihood ratio tests.
 
 use crate::depth::band::{modified_band_1d, modified_epigraph_index_1d};
+use crate::depth::checks::check_no_nan;
 use crate::depth::{functional_boxplot, total_variation_depth_1d, DepthMethod};
 use crate::error::FdarError;
 use crate::helpers::{quantile_sorted, sort_nan_safe};
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::streaming_depth::{SortedReferenceState, StreamingDepth, StreamingFraimanMuniz};
 use rand::prelude::*;
@@ -76,6 +78,57 @@ fn normalized_distance(
     (dist / m as f64).sqrt()
 }
 
+/// Checks of the bootstrap threshold that the infallible functions report as NaN.
+fn check_threshold_input(
+    data: &FdMatrix,
+    smo: f64,
+    trim: f64,
+    percentile: f64,
+) -> Result<(), FdarError> {
+    check_finite_input(data.as_slice(), "data")?;
+    if !(smo.is_finite() && smo >= 0.0) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "smo",
+            message: format!("must be finite and >= 0, got {smo}"),
+        });
+    }
+    check_not_nan(trim, "trim")?;
+    check_proportion(percentile, "percentile")
+}
+
+fn check_not_nan(value: f64, parameter: &'static str) -> Result<(), FdarError> {
+    if !value.is_nan() {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter,
+        message: "must not be NaN".to_string(),
+    })
+}
+
+fn check_proportion(value: f64, parameter: &'static str) -> Result<(), FdarError> {
+    if (0.0..=1.0).contains(&value) {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter,
+        message: format!("must be in [0, 1], got {value}"),
+    })
+}
+
+/// Require the 3 curves and 1 evaluation point the trimmed moments need.
+fn check_lrt_shape(data: &FdMatrix) -> Result<(), FdarError> {
+    let (n, m) = data.shape();
+    if n >= 3 && m > 0 {
+        return Ok(());
+    }
+    Err(FdarError::InvalidDimension {
+        parameter: "data",
+        expected: "at least 3 rows and 1 column".to_string(),
+        actual: format!("{n} rows, {m} columns"),
+    })
+}
+
 /// Compute bootstrap threshold for LRT outlier detection.
 ///
 /// # Arguments
@@ -87,7 +140,10 @@ fn normalized_distance(
 /// * `percentile` - Percentile for threshold (e.g., 0.99 for 99th percentile)
 ///
 /// # Returns
-/// Threshold at specified percentile for outlier detection
+/// Threshold at specified percentile for outlier detection. It is 0 for fewer than 3 curves or
+/// `nb = 0`, and NaN if a value of `data` is NaN or infinite, `smo` is negative or not finite,
+/// `trim` is NaN or `percentile` is outside `[0, 1]`. [`try_outliers_threshold_lrt`] returns an
+/// error in all these cases.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn outliers_threshold_lrt(
     data: &FdMatrix,
@@ -98,6 +154,39 @@ pub fn outliers_threshold_lrt(
     percentile: f64,
 ) -> f64 {
     outliers_threshold_lrt_with_dist(data, nb, smo, trim, seed, percentile).0
+}
+
+/// Fallible counterpart of [`outliers_threshold_lrt`]: same threshold on valid input, an error
+/// for all other input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are fewer than 3 curves or no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a value of `data` is NaN or infinite, `nb` is 0, `smo` is
+///   negative or not finite, or `trim` or `percentile` is outside `[0, 1]`.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::outliers::{outliers_threshold_lrt, try_outliers_threshold_lrt};
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// let threshold = try_outliers_threshold_lrt(&data, 20, 0.05, 0.1, 1, 0.99).unwrap();
+/// assert_eq!(threshold, outliers_threshold_lrt(&data, 20, 0.05, 0.1, 1, 0.99));
+/// assert!(try_outliers_threshold_lrt(&data, 20, 0.05, 0.1, 1, 99.0).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_outliers_threshold_lrt(
+    data: &FdMatrix,
+    nb: usize,
+    smo: f64,
+    trim: f64,
+    seed: u64,
+    percentile: f64,
+) -> Result<f64, FdarError> {
+    try_outliers_threshold_lrt_with_dist(data, nb, smo, trim, seed, percentile).map(|r| r.0)
 }
 
 /// Compute bootstrap threshold and full null distribution for LRT outlier detection.
@@ -117,6 +206,9 @@ pub fn outliers_threshold_lrt(
 /// # Returns
 /// `(threshold, sorted_distribution)` — threshold at specified percentile and the
 /// full sorted bootstrap null distribution of max-distances (length `nb`).
+///
+/// Fewer than 3 curves give `(0, [])`. Where [`outliers_threshold_lrt`] is NaN, the distribution
+/// is NaN too. [`try_outliers_threshold_lrt_with_dist`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn outliers_threshold_lrt_with_dist(
     data: &FdMatrix,
@@ -126,12 +218,69 @@ pub fn outliers_threshold_lrt_with_dist(
     seed: u64,
     percentile: f64,
 ) -> (f64, Vec<f64>) {
-    let n = data.nrows();
-    let m = data.ncols();
-
-    if n < 3 || m == 0 {
+    if check_lrt_shape(data).is_err() {
         return (0.0, vec![]);
     }
+    if check_threshold_input(data, smo, trim, percentile).is_err() {
+        return (f64::NAN, vec![f64::NAN; nb]);
+    }
+    bootstrap_threshold(data, nb, smo, trim, seed, percentile)
+}
+
+/// Fallible counterpart of [`outliers_threshold_lrt_with_dist`]: same result on valid input, an
+/// error for all other input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are fewer than 3 curves or no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a value of `data` is NaN or infinite, `nb` is 0, `smo` is
+///   negative or not finite, or `trim` or `percentile` is outside `[0, 1]`.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::outliers::try_outliers_threshold_lrt_with_dist;
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// let (threshold, dist) =
+///     try_outliers_threshold_lrt_with_dist(&data, 20, 0.05, 0.1, 1, 1.0).unwrap();
+/// assert_eq!(dist.len(), 20);
+/// assert_eq!(threshold, dist[19]);
+/// assert!(try_outliers_threshold_lrt_with_dist(&data, 0, 0.05, 0.1, 1, 1.0).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_outliers_threshold_lrt_with_dist(
+    data: &FdMatrix,
+    nb: usize,
+    smo: f64,
+    trim: f64,
+    seed: u64,
+    percentile: f64,
+) -> Result<(f64, Vec<f64>), FdarError> {
+    check_lrt_shape(data)?;
+    check_threshold_input(data, smo, trim, percentile)?;
+    check_proportion(trim, "trim")?;
+    if nb == 0 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "nb",
+            message: "must be >= 1".to_string(),
+        });
+    }
+    Ok(bootstrap_threshold(data, nb, smo, trim, seed, percentile))
+}
+
+fn bootstrap_threshold(
+    data: &FdMatrix,
+    nb: usize,
+    smo: f64,
+    trim: f64,
+    seed: u64,
+    percentile: f64,
+) -> (f64, Vec<f64>) {
+    let n = data.nrows();
+    let m = data.ncols();
 
     let n_keep = ((1.0 - trim) * n as f64).ceil().max(1.0) as usize;
     let n_keep = n_keep.min(n);
@@ -196,16 +345,6 @@ pub fn outliers_threshold_lrt_with_dist(
     (threshold, sorted_dists)
 }
 
-/// Detect outliers using LRT method.
-///
-/// # Arguments
-/// * `data` - Functional data matrix (n observations x m evaluation points)
-/// * `threshold` - Outlier threshold
-/// * `trim` - Trimming proportion
-///
-/// # Returns
-/// Vector of booleans indicating outliers
-#[must_use = "expensive computation whose result should not be discarded"]
 /// Detect outliers in functional data using the Likelihood Ratio Test.
 ///
 /// Compares each observation's normalized distance against a threshold.
@@ -215,6 +354,13 @@ pub fn outliers_threshold_lrt_with_dist(
 /// * `data` - Functional data matrix (n x m)
 /// * `threshold` - Decision threshold (from [`outliers_threshold_lrt`])
 /// * `trim` - Trimming proportion for robust estimation
+///
+/// # Invalid input
+///
+/// A flag cannot be NaN. If a value of `data` is NaN or infinite, or `threshold` or `trim` is
+/// NaN, **every** flag is `true`, so that no curve passes as checked and clean. Fewer than 3
+/// curves are not tested and give `false`. [`try_detect_outliers_lrt`] returns an error in both
+/// cases.
 ///
 /// # Examples
 ///
@@ -229,13 +375,61 @@ pub fn outliers_threshold_lrt_with_dist(
 /// let outliers = detect_outliers_lrt(&data, 3.0, 0.1);
 /// assert_eq!(outliers.len(), 5);
 /// ```
+#[must_use = "expensive computation whose result should not be discarded"]
 pub fn detect_outliers_lrt(data: &FdMatrix, threshold: f64, trim: f64) -> Vec<bool> {
     let n = data.nrows();
-    let m = data.ncols();
-
-    if n < 3 || m == 0 {
+    if check_lrt_shape(data).is_err() {
         return vec![false; n];
     }
+    if check_detection_input(data, threshold, trim).is_err() {
+        return vec![true; n];
+    }
+    lrt_flags(data, threshold, trim)
+}
+
+fn check_detection_input(data: &FdMatrix, threshold: f64, trim: f64) -> Result<(), FdarError> {
+    check_finite_input(data.as_slice(), "data")?;
+    check_not_nan(threshold, "threshold")?;
+    check_not_nan(trim, "trim")
+}
+
+/// Fallible counterpart of [`detect_outliers_lrt`]: same flags on valid input, an error for all
+/// other input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if there are fewer than 3 curves or no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a value of `data` is NaN or infinite, `threshold` is NaN,
+///   or `trim` is outside `[0, 1]`.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::outliers::try_detect_outliers_lrt;
+///
+/// // Four constant curves at -1, 0, 0 and 1, and one at 100.
+/// let row = [-1.0, 0.0, 0.0, 1.0, 100.0];
+/// let mut data = FdMatrix::from_column_major([row, row].concat(), 5, 2).unwrap();
+/// let flags = try_detect_outliers_lrt(&data, 5.0, 0.2).unwrap();
+/// assert_eq!(flags, [false, false, false, false, true]);
+/// data[(0, 0)] = f64::NAN;
+/// assert!(try_detect_outliers_lrt(&data, 5.0, 0.2).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_detect_outliers_lrt(
+    data: &FdMatrix,
+    threshold: f64,
+    trim: f64,
+) -> Result<Vec<bool>, FdarError> {
+    check_lrt_shape(data)?;
+    check_detection_input(data, threshold, trim)?;
+    check_proportion(trim, "trim")?;
+    Ok(lrt_flags(data, threshold, trim))
+}
+
+fn lrt_flags(data: &FdMatrix, threshold: f64, trim: f64) -> Vec<bool> {
+    let n = data.nrows();
 
     let n_keep = ((1.0 - trim) * n as f64).ceil().max(1.0) as usize;
     let n_keep = n_keep.min(n);
@@ -289,6 +483,8 @@ pub fn outliergram(data: &FdMatrix, factor: f64) -> Result<OutligramResult, Fdar
             actual: format!("{n} rows"),
         });
     }
+
+    check_no_nan(data, "data")?;
 
     let mei = modified_epigraph_index_1d(data, data);
     let mbd = modified_band_1d(data, data);
@@ -372,6 +568,8 @@ pub fn magnitude_shape_outlyingness(data: &FdMatrix) -> Result<MagnitudeShapeRes
             actual: format!("{n} rows, {m} columns"),
         });
     }
+
+    check_finite_input(data.as_slice(), "data")?;
 
     // Magnitude: 1 - modified band depth
     let mbd = modified_band_1d(data, data);
@@ -700,6 +898,8 @@ pub fn muod(data: &FdMatrix, config: MuodConfig) -> Result<MuodResult, FdarError
         });
     }
 
+    check_finite_input(data.as_slice(), "data")?;
+
     let (shape_index, magnitude_index, amplitude_index) = muod_indices(data);
     let flag_upper = |idx: &[f64]| -> Vec<usize> {
         let (_, upper) = iqr_fence(idx, config.factor);
@@ -872,6 +1072,7 @@ pub fn sequential_transform_outliers(
             actual: format!("{n} rows"),
         });
     }
+    check_finite_input(data.as_slice(), "data")?;
 
     let mut current = data.clone();
     let mut per_transform_outliers = Vec::with_capacity(sequence.len());
@@ -970,6 +1171,8 @@ pub fn depthgram(data: &FdMatrix, config: DepthgramConfig) -> Result<DepthgramRe
             actual: format!("{n} rows, {m} columns"),
         });
     }
+
+    check_no_nan(data, "data")?;
 
     let mbd = modified_band_1d(data, data);
     let mei = modified_epigraph_index_1d(data, data);

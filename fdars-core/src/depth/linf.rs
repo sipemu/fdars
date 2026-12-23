@@ -4,6 +4,7 @@
 //! curves that are close (in max-pointwise-deviation) to all others are deep, far
 //! ones are shallow.
 
+use super::checks::check_finite_pair;
 use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
@@ -30,6 +31,7 @@ use rayon::iter::ParallelIterator;
 /// Returns [`FdarError::InvalidDimension`] if either matrix is empty or if the two
 /// grids differ. A single reference curve (`nori = 1`) is valid — the self-distance
 /// is 0, giving depth 1.0.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub(crate) fn linfinity_depth_1d(
     data_obj: &FdMatrix,
@@ -50,6 +52,7 @@ pub(crate) fn linfinity_depth_1d(
             actual: format!("{}", data_ori.ncols()),
         });
     }
+    check_finite_pair(data_obj, data_ori)?;
 
     let depths: Vec<f64> = iter_maybe_parallel!(0..nobj)
         .map(|i| {

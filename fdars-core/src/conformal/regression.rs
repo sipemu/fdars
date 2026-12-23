@@ -178,6 +178,7 @@ pub fn conformal_fregre_lm_with_argvals(
 /// Split-conformal prediction intervals for nonparametric kernel regression.
 ///
 /// Refits [`fregre_np_mixed`] on the proper-training subset.
+/// A bandwidth of 0 is selected by that fit.
 ///
 /// # Errors
 ///
@@ -227,8 +228,8 @@ pub fn conformal_fregre_np(
     let proper_y = subset_vec(y, &proper_idx);
     let proper_sc = scalar_train.map(|sc| subsample_rows(sc, &proper_idx));
 
-    // Validate that fregre_np_mixed can fit
-    let _fit = fregre_np_mixed(
+    // Selects the bandwidths that are given as 0
+    let fit = fregre_np_mixed(
         &proper_data,
         &proper_y,
         argvals,
@@ -247,8 +248,8 @@ pub fn conformal_fregre_np(
         &cal_data,
         cal_sc.as_ref(),
         argvals,
-        h_func,
-        h_scalar,
+        fit.h_func,
+        fit.h_scalar,
     )?;
     let cal_residuals: Vec<f64> = cal_idx
         .iter()
@@ -264,8 +265,8 @@ pub fn conformal_fregre_np(
         test_data,
         scalar_test,
         argvals,
-        h_func,
-        h_scalar,
+        fit.h_func,
+        fit.h_scalar,
     )?;
 
     Ok(build_regression_result(

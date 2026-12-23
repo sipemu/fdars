@@ -1,6 +1,9 @@
 //! Functional spatial depth measures (FSD and KFSD).
 
+use super::checks::{check_bandwidth, DepthInput, Values};
 use crate::dim::Dim;
+use crate::error::FdarError;
+use crate::grid::validate_weight_grid;
 use crate::helpers::simpsons_weights;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
@@ -18,6 +21,12 @@ use rayon::iter::ParallelIterator;
 /// * `data_ori` - Reference data (nori x n_points)
 /// * `argvals` - Optional evaluation grid for `Dim::One`; `None` uses a uniform grid
 /// * `dim` - Dimensionality selector ([`Dim::One`] or [`Dim::Two`])
+///
+/// # Invalid input
+///
+/// Curves on a different grid than the reference, `argvals` that are not an increasing grid of
+/// this length, or a NaN in the reference make every depth NaN.
+/// A NaN in an object makes its own depth NaN. [`try_functional_spatial`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn functional_spatial(
     data_obj: &FdMatrix,
@@ -25,10 +34,67 @@ pub fn functional_spatial(
     argvals: Option<&[f64]>,
     dim: Dim,
 ) -> Vec<f64> {
+    let argvals = grid_for(argvals, dim);
+    spatial_input(data_obj, data_ori, argvals)
+        .depths(|| functional_spatial_impl(data_obj, data_ori, argvals))
+}
+
+/// The grid is only used for [`Dim::One`].
+fn grid_for(argvals: Option<&[f64]>, dim: Dim) -> Option<&[f64]> {
     match dim {
-        Dim::One => functional_spatial_impl(data_obj, data_ori, argvals),
-        Dim::Two => functional_spatial_impl(data_obj, data_ori, None),
+        Dim::One => argvals,
+        Dim::Two => None,
     }
+}
+
+fn spatial_input<'a>(
+    obj: &'a FdMatrix,
+    ori: &'a FdMatrix,
+    argvals: Option<&[f64]>,
+) -> DepthInput<'a> {
+    DepthInput {
+        obj,
+        ori,
+        min_ref: 1,
+        values: Values::Finite,
+        params: argvals.map_or(Ok(()), |t| validate_weight_grid(t, obj.ncols())),
+    }
+}
+
+/// Fallible counterpart of [`functional_spatial`]: same depths on valid input, an error where [`functional_spatial`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
+///   or there are too few reference curves.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not
+///   increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{functional_spatial, try_functional_spatial};
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// let shorter = FdMatrix::zeros(2, 9);
+/// assert_eq!(try_functional_spatial(&data, &data, None, Dim::One).unwrap(), functional_spatial(&data, &data, None, Dim::One));
+/// assert!(try_functional_spatial(&shorter, &data, None, Dim::One).is_err());
+/// assert!(functional_spatial(&shorter, &data, None, Dim::One).iter().all(|d| d.is_nan()));
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_functional_spatial(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    argvals: Option<&[f64]>,
+    dim: Dim,
+) -> Result<Vec<f64>, FdarError> {
+    let argvals = grid_for(argvals, dim);
+    spatial_input(data_obj, data_ori, argvals)
+        .try_depths(|| functional_spatial_impl(data_obj, data_ori, argvals))
 }
 
 /// Compute Functional Spatial Depth for 1D functional data.
@@ -221,8 +287,72 @@ fn kfsd_weighted(data_obj: &FdMatrix, data_ori: &FdMatrix, h: f64, weights: &[f6
 /// * `argvals` - Evaluation grid for `Dim::One` (`Some`); ignored for `Dim::Two` (pass `None`)
 /// * `h` - Kernel bandwidth
 /// * `dim` - Dimensionality selector ([`Dim::One`] or [`Dim::Two`])
+///
+/// # Invalid input
+///
+/// Curves on a different grid than the reference, `argvals` that are not an increasing grid of
+/// this length, a bandwidth that is not finite and > 0, or a NaN in the reference make every depth NaN.
+/// A NaN in an object makes its own depth NaN. [`try_kernel_functional_spatial`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn kernel_functional_spatial(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    argvals: Option<&[f64]>,
+    h: f64,
+    dim: Dim,
+) -> Vec<f64> {
+    kfsd_input(data_obj, data_ori, grid_for(argvals, dim), h)
+        .depths(|| kfsd_depths(data_obj, data_ori, argvals, h, dim))
+}
+
+fn kfsd_input<'a>(
+    obj: &'a FdMatrix,
+    ori: &'a FdMatrix,
+    argvals: Option<&[f64]>,
+    h: f64,
+) -> DepthInput<'a> {
+    let mut input = spatial_input(obj, ori, argvals);
+    input.params = input.params.and_then(|()| check_bandwidth(h));
+    input
+}
+
+/// Fallible counterpart of [`kernel_functional_spatial`]: same depths on valid input, an error where [`kernel_functional_spatial`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
+///   or there are too few reference curves.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not
+///   increasing, or `h` is not finite and > 0.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{kernel_functional_spatial, try_kernel_functional_spatial};
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// let shorter = FdMatrix::zeros(2, 9);
+/// assert_eq!(try_kernel_functional_spatial(&data, &data, None, 0.5, Dim::One).unwrap(), kernel_functional_spatial(&data, &data, None, 0.5, Dim::One));
+/// assert!(try_kernel_functional_spatial(&shorter, &data, None, 0.5, Dim::One).is_err());
+/// assert!(kernel_functional_spatial(&shorter, &data, None, 0.5, Dim::One).iter().all(|d| d.is_nan()));
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_kernel_functional_spatial(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    argvals: Option<&[f64]>,
+    h: f64,
+    dim: Dim,
+) -> Result<Vec<f64>, FdarError> {
+    kfsd_input(data_obj, data_ori, grid_for(argvals, dim), h)
+        .try_depths(|| kfsd_depths(data_obj, data_ori, argvals, h, dim))
+}
+
+fn kfsd_depths(
     data_obj: &FdMatrix,
     data_ori: &FdMatrix,
     argvals: Option<&[f64]>,

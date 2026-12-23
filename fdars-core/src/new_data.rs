@@ -1,4 +1,4 @@
-//! Shape checks for new data passed to a stored fit (GH #117).
+//! Shape checks for new data passed to a stored fit (GH #117), and NaN results for bad input.
 //!
 //! The `try_*` prediction and projection functions report a mismatch as an error. Their
 //! infallible counterparts call them and return NaN (class labels: [`NO_LABEL`]) of the usual
@@ -82,6 +82,19 @@ pub(crate) fn check_covariates(
     }
 }
 
+/// Require shape `n x p` of covariates that may be left out (`None` is always valid).
+pub(crate) fn check_optional_covariates(
+    covariates: Option<&FdMatrix>,
+    n: usize,
+    p: usize,
+    parameter: &'static str,
+) -> Result<(), FdarError> {
+    if covariates.is_none() {
+        return Ok(());
+    }
+    check_covariates(covariates, n, p, parameter)
+}
+
 /// Check the covariates of a function that takes both training and new curves: one row per curve
 /// in each, and the same columns.
 pub(crate) fn check_covariate_pair(
@@ -112,4 +125,19 @@ pub(crate) fn nan_scalar<S: Scalar>(curve: &[S]) -> S {
         out += nan * c;
     }
     out
+}
+
+/// Require finite values in a curve of any [`Scalar`] type.
+pub(crate) fn check_finite_curve<S: Scalar>(
+    curve: &[S],
+    parameter: &'static str,
+) -> Result<(), FdarError> {
+    let (low, high) = (S::from_f64(f64::NEG_INFINITY), S::infinity());
+    match curve.iter().position(|&c| !(low < c && c < high)) {
+        None => Ok(()),
+        Some(i) => Err(FdarError::InvalidParameter {
+            parameter,
+            message: format!("must be finite, got {:?} at index {i}", curve[i]),
+        }),
+    }
 }

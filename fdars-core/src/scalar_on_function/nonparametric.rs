@@ -409,10 +409,14 @@ pub fn fregre_np_from_distances(
 /// * `h_func` — Functional bandwidth
 /// * `h_scalar` — Scalar bandwidth
 ///
+/// A new curve so far from the training curves that all kernel weights underflow still gets the
+/// weighted mean (in the limit, the response of the nearest training curve). A new curve with NaN
+/// is predicted as NaN.
+///
 /// # Invalid input
 ///
-/// If there are no training responses, or a distance matrix does not have `n_new * n_train`
-/// entries, every prediction is NaN. Use [`try_predict_fregre_np_from_distances`] to get an error
+/// If there are no training responses, a distance matrix does not have `n_new * n_train`
+/// entries, or a bandwidth is not positive (`h_scalar` only if scalar distances are given), every prediction is NaN. Use [`try_predict_fregre_np_from_distances`] to get an error
 /// instead.
 pub fn predict_fregre_np_from_distances(
     train_test_func_dists: &[f64],
@@ -462,6 +466,27 @@ fn check_n_train(n_train: usize, parameter: &'static str) -> Result<(), FdarErro
     Ok(())
 }
 
+/// Require a bandwidth above zero (infinity gives equal weights).
+fn check_positive_bandwidth(h: f64, parameter: &'static str) -> Result<(), FdarError> {
+    if h > 0.0 {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter,
+        message: format!("bandwidth must be positive, got {h}"),
+    })
+}
+
+/// [`nw_stable_mean`] for a curve far from all training curves; NaN if its distances are NaN or
+/// too large to compare.
+fn nw_far_mean(log_w_y: Vec<(f64, f64)>) -> f64 {
+    let comparable = log_w_y.iter().any(|(lw, _)| lw.is_finite());
+    if !comparable || log_w_y.iter().any(|(lw, _)| lw.is_nan()) {
+        return f64::NAN;
+    }
+    nw_stable_mean(&log_w_y)
+}
+
 /// Fallible counterpart of [`predict_fregre_np_from_distances`].
 ///
 /// On valid input it returns exactly the same predictions as
@@ -471,6 +496,8 @@ fn check_n_train(n_train: usize, parameter: &'static str) -> Result<(), FdarErro
 ///
 /// Returns [`FdarError::InvalidDimension`] if `y` is empty or a distance matrix does not have
 /// `n_new * y.len()` entries.
+/// Returns [`FdarError::InvalidParameter`] if `h_func` is not positive, or `h_scalar` is not
+/// positive although scalar distances are given.
 #[must_use = "prediction result should not be discarded"]
 pub fn try_predict_fregre_np_from_distances(
     train_test_func_dists: &[f64],
@@ -490,7 +517,15 @@ pub fn try_predict_fregre_np_from_distances(
     )?;
     if let Some(sd) = train_test_scalar_dists {
         check_distances(sd.len(), n_new, n_train, "train_test_scalar_dists")?;
+        check_positive_bandwidth(h_scalar, "h_scalar")?;
     }
+    check_positive_bandwidth(h_func, "h_func")?;
+
+    let log_weight = |i: usize, j: usize| {
+        let k = i * n_train + j;
+        gaussian_log_kernel(train_test_func_dists[k], h_func)
+            + train_test_scalar_dists.map_or(0.0, |sd| gaussian_log_kernel(sd[k], h_scalar))
+    };
 
     Ok((0..n_new)
         .map(|i| {
@@ -509,7 +544,7 @@ pub fn try_predict_fregre_np_from_distances(
             if den > 1e-15 {
                 num / den
             } else {
-                0.0
+                nw_far_mean((0..n_train).map(|j| (log_weight(i, j), y[j])).collect())
             }
         })
         .collect())
@@ -520,9 +555,14 @@ pub fn try_predict_fregre_np_from_distances(
 /// `train_data`, `new_data` and `argvals` must be on the same grid. Scalar covariates enter the
 /// kernel only if both `train_scalar` and `new_scalar` are given.
 ///
+/// A new curve so far from the training curves that all kernel weights underflow still gets the
+/// weighted mean (in the limit, the response of the nearest training curve). A new curve with NaN
+/// is predicted as NaN.
+///
 /// # Invalid input
 ///
-/// Every prediction is NaN if there are no training curves, if the grid lengths differ, if `y`
+/// Every prediction is NaN if `h_func` is not positive, if `h_scalar` is not positive although
+/// covariates are given, if there are no training curves, if the grid lengths differ, if `y`
 /// does not have one value per training curve, or if the covariates are given for only one of the
 /// two data sets, have different columns, or do not have one row per curve. Use
 /// [`try_predict_fregre_np`] to get an error instead.
@@ -559,6 +599,8 @@ pub fn predict_fregre_np(
 /// `argvals` does not have the training grid length, if `y` does not have one value per training
 /// curve, or if the scalar covariates are given for only one of the two data sets, have different
 /// columns, or do not have one row per curve.
+/// Returns [`FdarError::InvalidParameter`] if `h_func` is not positive, or `h_scalar` is not
+/// positive although covariates are given.
 #[must_use = "prediction result should not be discarded"]
 pub fn try_predict_fregre_np(
     train_data: &FdMatrix,
@@ -586,7 +628,25 @@ pub fn try_predict_fregre_np(
         (train_scalar, n_train, "train_scalar"),
         (new_scalar, n_new, "new_scalar"),
     )?;
+    check_positive_bandwidth(h_func, "h_func")?;
+    if new_scalar.is_some() && train_scalar.is_some() {
+        check_positive_bandwidth(h_scalar, "h_scalar")?;
+    }
     let weights = crate::helpers::simpsons_weights(argvals);
+    let func_dist = |new_row: &[f64], j: usize| {
+        crate::helpers::l2_distance(new_row, &train_data.row(j), &weights)
+    };
+    let scalar_dist = |i: usize, j: usize| {
+        let (ns, ts) = new_scalar.zip(train_scalar)?;
+        let d2: f64 = (0..ns.ncols())
+            .map(|k| (ns[(i, k)] - ts[(j, k)]).powi(2))
+            .sum();
+        Some(d2.sqrt())
+    };
+    let log_weight = |i: usize, j: usize| {
+        gaussian_log_kernel(func_dist(&new_data.row(i), j), h_func)
+            + scalar_dist(i, j).map_or(0.0, |d| gaussian_log_kernel(d, h_scalar))
+    };
 
     Ok((0..n_new)
         .map(|i| {
@@ -594,17 +654,8 @@ pub fn try_predict_fregre_np(
             let mut num = 0.0;
             let mut den = 0.0;
             for j in 0..n_train {
-                let d_func = crate::helpers::l2_distance(&new_row, &train_data.row(j), &weights);
-                let kf = gaussian_kernel(d_func, h_func);
-                let ks = match (new_scalar, train_scalar) {
-                    (Some(ns), Some(ts)) => {
-                        let d2: f64 = (0..ns.ncols())
-                            .map(|k| (ns[(i, k)] - ts[(j, k)]).powi(2))
-                            .sum();
-                        gaussian_kernel(d2.sqrt(), h_scalar)
-                    }
-                    _ => 1.0,
-                };
+                let kf = gaussian_kernel(func_dist(&new_row, j), h_func);
+                let ks = scalar_dist(i, j).map_or(1.0, |d| gaussian_kernel(d, h_scalar));
                 let w = kf * ks;
                 num += w * y[j];
                 den += w;
@@ -612,7 +663,7 @@ pub fn try_predict_fregre_np(
             if den > 1e-15 {
                 num / den
             } else {
-                0.0
+                nw_far_mean((0..n_train).map(|j| (log_weight(i, j), y[j])).collect())
             }
         })
         .collect())

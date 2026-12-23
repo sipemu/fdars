@@ -6,6 +6,7 @@ use super::helpers::{
 };
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_optional_covariates;
 use crate::scalar_on_function::{sigmoid, FregreLmResult, FunctionalLogisticResult};
 use rand::prelude::*;
 
@@ -462,6 +463,8 @@ pub struct ConditionalPermutationImportanceResult {
 /// count.
 /// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero.
 /// Returns [`FdarError::ComputationFailed`] if the total sum of squares is zero.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conditional_permutation_importance(
     fit: &FregreLmResult,
@@ -506,7 +509,7 @@ pub fn conditional_permutation_importance(
             message: "must be > 0".into(),
         });
     }
-    let _ = scalar_covariates;
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -533,6 +536,11 @@ pub fn conditional_permutation_importance(
                 let mut yhat = fit.coefficients[0];
                 for c in 0..ncomp {
                     yhat += fit.coefficients[1 + c] * score_mat[(i, c)];
+                }
+                if let Some(z) = scalar_covariates {
+                    for (j, g) in fit.gamma.iter().enumerate() {
+                        yhat += g * z[(i, j)];
+                    }
                 }
                 (y[i] - yhat).powi(2)
             })
@@ -575,6 +583,8 @@ pub fn conditional_permutation_importance(
 /// count does not match `fit.fpca.mean`, or `y.len()` does not match the row
 /// count.
 /// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conditional_permutation_importance_logistic(
     fit: &FunctionalLogisticResult,
@@ -619,7 +629,7 @@ pub fn conditional_permutation_importance_logistic(
             message: "must be > 0".into(),
         });
     }
-    let _ = scalar_covariates;
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -647,6 +657,11 @@ pub fn conditional_permutation_importance_logistic(
                 let mut eta = fit.intercept;
                 for c in 0..ncomp {
                     eta += fit.coefficients[1 + c] * score_mat[(i, c)];
+                }
+                if let Some(z) = scalar_covariates {
+                    for (j, g) in fit.gamma.iter().enumerate() {
+                        eta += g * z[(i, j)];
+                    }
                 }
                 let pred = if sigmoid(eta) >= 0.5 { 1.0 } else { 0.0 };
                 (pred - y[i]).abs() < 1e-10

@@ -3,6 +3,7 @@
 //! These are members of the roahd index-measure family, complementing the
 //! already-shipped Modified Epigraph Index (MEI).
 
+use super::checks::check_ordered_pair;
 use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
@@ -31,7 +32,8 @@ use rayon::iter::ParallelIterator;
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data_obj` or `data_ori` is empty,
-/// or if `data_ori` has fewer than 2 rows.
+/// if their grids differ, or if `data_ori` has fewer than 2 rows.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub(crate) fn hypograph_index_1d(
     data_obj: &FdMatrix,
@@ -52,6 +54,7 @@ pub(crate) fn hypograph_index_1d(
             actual: format!("{nori}"),
         });
     }
+    check_ordered_pair(data_obj, data_ori)?;
 
     let depths: Vec<f64> = iter_maybe_parallel!(0..nobj)
         .map(|i| {
@@ -93,7 +96,8 @@ pub(crate) fn hypograph_index_1d(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data_obj` or `data_ori` is empty,
-/// or if `data_ori` has fewer than 2 rows.
+/// if their grids differ, or if `data_ori` has fewer than 2 rows.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub(crate) fn epigraph_index_1d(
     data_obj: &FdMatrix,
@@ -114,6 +118,7 @@ pub(crate) fn epigraph_index_1d(
             actual: format!("{nori}"),
         });
     }
+    check_ordered_pair(data_obj, data_ori)?;
 
     let depths: Vec<f64> = iter_maybe_parallel!(0..nobj)
         .map(|i| {
@@ -153,8 +158,10 @@ pub(crate) fn epigraph_index_1d(
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if `data_obj` or `data_ori` is empty.
+/// Returns [`FdarError::InvalidDimension`] if `data_obj` or `data_ori` is empty or their
+/// grids differ.
 /// Unlike HI/EI, a single reference curve (nori = 1) is mathematically valid for MHI.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub(crate) fn modified_hypograph_index_1d(
     data_obj: &FdMatrix,
@@ -168,6 +175,7 @@ pub(crate) fn modified_hypograph_index_1d(
             actual: format!("{nobj}x{m}"),
         });
     }
+    check_ordered_pair(data_obj, data_ori)?;
 
     let depths: Vec<f64> = iter_maybe_parallel!(0..nobj)
         .map(|i| {

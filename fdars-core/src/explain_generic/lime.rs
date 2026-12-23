@@ -2,9 +2,12 @@ use crate::error::FdarError;
 use crate::explain::{compute_lime, LimeResult};
 use crate::matrix::FdMatrix;
 
-use super::FpcPredictor;
+use super::{check_model_covariates, covariate_row, FpcPredictor};
 
 /// Generic LIME explanation for any FPC-based model.
+///
+/// The scores are perturbed around the observation, whose scalar covariates stay fixed. Without
+/// `scalar_covariates` the covariate terms are left out of the predictions.
 ///
 /// # Errors
 ///
@@ -12,14 +15,15 @@ use super::FpcPredictor;
 /// `n_samples` is zero, `kernel_width <= 0`, or the model has zero
 /// components.
 /// Returns [`FdarError::InvalidDimension`] if `data` columns do not match
-/// the model.
+/// the model, or if `scalar_covariates` does not have one row per curve and
+/// the columns of the model.
 /// Returns [`FdarError::ComputationFailed`] if the internal LIME
 /// computation fails.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_lime(
     model: &dyn FpcPredictor,
     data: &FdMatrix,
-    _scalar_covariates: Option<&FdMatrix>,
+    scalar_covariates: Option<&FdMatrix>,
     observation: usize,
     n_samples: usize,
     kernel_width: f64,
@@ -58,6 +62,8 @@ pub fn generic_lime(
             message: "model has 0 components".into(),
         });
     }
+    check_model_covariates(model, scalar_covariates, n)?;
+    let z = covariate_row(scalar_covariates, observation);
     let scores = model.project(data);
     let obs_scores: Vec<f64> = (0..ncomp).map(|k| scores[(observation, k)]).collect();
 
@@ -71,7 +77,7 @@ pub fn generic_lime(
         score_sd[k] = (ss / (n - 1).max(1) as f64).sqrt().max(1e-10);
     }
 
-    let predict = |s: &[f64]| -> f64 { model.predict_from_scores(s, None) };
+    let predict = |s: &[f64]| -> f64 { model.predict_from_scores(s, z.as_deref()) };
 
     compute_lime(
         &obs_scores,

@@ -6,6 +6,7 @@
 //! **self-depth** measure evaluated on the reference sample `data_ori`; `data_obj`
 //! is accepted for signature uniformity and must share the sample's grid.
 
+use super::checks::check_ordered_pair;
 use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
@@ -57,6 +58,7 @@ fn column_ranks(data: &FdMatrix, col: usize) -> Vec<f64> {
 ///
 /// Returns [`FdarError::InvalidDimension`] if either matrix is empty, if their grids
 /// differ, or if the sample has fewer than 2 curves.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub(crate) fn extreme_rank_length_depth_1d(
     data_obj: &FdMatrix,
@@ -84,6 +86,8 @@ pub(crate) fn extreme_rank_length_depth_1d(
             actual: format!("{n}"),
         });
     }
+
+    check_ordered_pair(data_obj, data_ori)?;
 
     // Steps 1-2: two-sided transformed ranks R[i][t].
     let mut r = vec![vec![0.0_f64; m]; n];

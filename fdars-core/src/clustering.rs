@@ -4,12 +4,76 @@
 //! for functional data.
 
 use crate::error::FdarError;
+use crate::grid::validate_weight_grid;
 use crate::helpers::{l2_distance, simpsons_weights, NUMERICAL_EPS};
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::{iter_maybe_parallel, maybe_par_chunks_mut_enumerate, slice_maybe_parallel};
 use rand::prelude::*;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
+
+/// Require finite curves on an increasing grid.
+fn check_curves(data: &FdMatrix, argvals: &[f64]) -> Result<(), FdarError> {
+    validate_weight_grid(argvals, data.ncols())?;
+    check_finite_input(data.as_slice(), "data")
+}
+
+fn check_labels(cluster: &[usize], n: usize, limit: usize) -> Result<(), FdarError> {
+    if cluster.len() != n {
+        return Err(FdarError::InvalidDimension {
+            parameter: "cluster",
+            expected: format!("{n} labels (one per observation)"),
+            actual: cluster.len().to_string(),
+        });
+    }
+    match cluster.iter().position(|&c| c >= limit) {
+        None => Ok(()),
+        Some(i) => Err(FdarError::InvalidParameter {
+            parameter: "cluster",
+            message: format!("label {} of observation {i} is not a cluster", cluster[i]),
+        }),
+    }
+}
+
+fn check_not_empty(data: &FdMatrix, parameter: &'static str) -> Result<(), FdarError> {
+    if !data.is_empty() {
+        return Ok(());
+    }
+    Err(FdarError::InvalidDimension {
+        parameter,
+        expected: "non-empty matrix".to_string(),
+        actual: format!("{}x{}", data.nrows(), data.ncols()),
+    })
+}
+
+/// Require a square matrix with finite distances. The diagonal does not enter the scores.
+fn check_distances(dist_mat: &FdMatrix) -> Result<(), FdarError> {
+    let n = dist_mat.nrows();
+    if dist_mat.ncols() != n {
+        return Err(FdarError::InvalidDimension {
+            parameter: "dist_mat",
+            expected: "square matrix".to_string(),
+            actual: format!("{n}x{}", dist_mat.ncols()),
+        });
+    }
+    let bad = (0..n * n).find(|&k| k % n != k / n && !dist_mat.as_slice()[k].is_finite());
+    match bad {
+        None => Ok(()),
+        Some(k) => Err(FdarError::InvalidParameter {
+            parameter: "dist_mat",
+            message: format!(
+                "must be finite, got {} at ({}, {})",
+                dist_mat.as_slice()[k],
+                k % n,
+                k / n
+            ),
+        }),
+    }
+}
+
+/// Labels a silhouette can use: every value but the one that marks a missing label.
+const SILHOUETTE_LABELS: usize = crate::new_data::NO_LABEL;
 
 /// Result of k-means clustering.
 #[derive(Debug, Clone, PartialEq)]
@@ -46,6 +110,8 @@ impl KmeansResult {
     /// Returns [`FdarError::InvalidDimension`] if the number of columns in
     /// `data` does not match the number of columns in the cluster centers, or
     /// if `argvals.len()` does not match the number of columns.
+    /// Returns [`FdarError::InvalidParameter`] if `argvals` is not increasing or a
+    /// value is NaN or infinite.
     ///
     /// # Examples
     ///
@@ -80,13 +146,7 @@ impl KmeansResult {
                 actual: format!("{m} columns"),
             });
         }
-        if argvals.len() != m {
-            return Err(FdarError::InvalidDimension {
-                parameter: "argvals",
-                expected: format!("{m}"),
-                actual: format!("{}", argvals.len()),
-            });
-        }
+        check_curves(data, argvals)?;
 
         let weights = simpsons_weights(argvals);
         let curves = data.to_row_major();
@@ -524,6 +584,12 @@ fn kmeans_iterate(
 /// * `tol` - Convergence tolerance
 /// * `seed` - Random seed
 ///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `data` is empty or `argvals` has the wrong length.
+/// * [`FdarError::InvalidParameter`] if `argvals` is not increasing, a value is NaN or infinite,
+///   or `k` is out of range.
+///
 /// # Examples
 ///
 /// ```
@@ -572,13 +638,7 @@ pub fn kmeans_fd(
             message: format!("k={k} exceeds number of observations n={n}"),
         });
     }
-    if argvals.len() != m {
-        return Err(FdarError::InvalidDimension {
-            parameter: "argvals",
-            expected: format!("{m}"),
-            actual: format!("{}", argvals.len()),
-        });
-    }
+    check_curves(data, argvals)?;
 
     let weights = simpsons_weights(argvals);
     let mut rng = StdRng::seed_from_u64(seed);
@@ -641,6 +701,8 @@ impl FuzzyCmeansResult {
     /// Returns [`FdarError::InvalidDimension`] if the number of columns in
     /// `data` does not match the number of columns in the cluster centers, or
     /// if `argvals.len()` does not match the number of columns.
+    /// Returns [`FdarError::InvalidParameter`] if `argvals` is not increasing or a
+    /// value is NaN or infinite.
     ///
     /// # Examples
     ///
@@ -679,13 +741,7 @@ impl FuzzyCmeansResult {
                 actual: format!("{m} columns"),
             });
         }
-        if argvals.len() != m {
-            return Err(FdarError::InvalidDimension {
-                parameter: "argvals",
-                expected: format!("{m}"),
-                actual: format!("{}", argvals.len()),
-            });
-        }
+        check_curves(data, argvals)?;
 
         let weights = simpsons_weights(argvals);
         let curves = data.to_row_major();
@@ -723,6 +779,12 @@ impl FuzzyCmeansResult {
 /// * `max_iter` - Maximum iterations
 /// * `tol` - Convergence tolerance
 /// * `seed` - Random seed
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `data` is empty or `argvals` has the wrong length.
+/// * [`FdarError::InvalidParameter`] if `argvals` is not increasing, a value is NaN or infinite,
+///   or `k` or `fuzziness` is out of range.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fuzzy_cmeans_fd(
     data: &FdMatrix,
@@ -755,14 +817,8 @@ pub fn fuzzy_cmeans_fd(
             message: format!("k={k} exceeds number of observations n={n}"),
         });
     }
-    if argvals.len() != m {
-        return Err(FdarError::InvalidDimension {
-            parameter: "argvals",
-            expected: format!("{m}"),
-            actual: format!("{}", argvals.len()),
-        });
-    }
-    if fuzziness <= 1.0 {
+    check_curves(data, argvals)?;
+    if fuzziness.is_nan() || fuzziness <= 1.0 {
         return Err(FdarError::InvalidParameter {
             parameter: "fuzziness",
             message: format!("fuzziness must be > 1.0, got {fuzziness}"),
@@ -819,6 +875,13 @@ pub fn fuzzy_cmeans_fd(
 
 /// Compute silhouette score for clustering result.
 ///
+/// # Invalid input
+///
+/// Every score is NaN if `argvals` is not an increasing grid with one point per column, `data`
+/// has a NaN or infinite value, or a label is `usize::MAX` (no label). The result is empty if
+/// `data` is empty or `cluster` has the wrong length. [`try_silhouette_score`] returns an error
+/// in all these cases. With a single cluster every score is 0.
+///
 /// # Examples
 ///
 /// ```
@@ -839,11 +902,52 @@ pub fn fuzzy_cmeans_fd(
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn silhouette_score(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> Vec<f64> {
     let n = data.nrows();
-    let m = data.ncols();
-
-    if n == 0 || m == 0 || cluster.len() != n || argvals.len() != m {
+    if data.is_empty() || cluster.len() != n {
         return Vec::new();
     }
+    if check_curves(data, argvals).is_err() || check_labels(cluster, n, SILHOUETTE_LABELS).is_err()
+    {
+        return vec![f64::NAN; n];
+    }
+    silhouette_core(data, argvals, cluster)
+}
+
+/// Fallible counterpart of [`silhouette_score`]: same result on valid input, an error for all other input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `data` is empty or lengths do not match.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not increasing,
+///   or a label is `usize::MAX` (no label).
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::clustering::try_silhouette_score;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// // Constant curves 0, 1, 5 and 7 on two points.
+/// let data = FdMatrix::from_column_major(vec![0.0, 1.0, 5.0, 7.0, 0.0, 1.0, 5.0, 7.0], 4, 2).unwrap();
+/// let score = try_silhouette_score(&data, &[0.0, 1.0], &[0, 0, 1, 1]).unwrap();
+/// // First curve: mean distance 1 within its cluster and 6 to the other one.
+/// assert!((score[0] - 5.0 / 6.0).abs() < 1e-12);
+/// assert!(try_silhouette_score(&data, &[0.0], &[0, 0, 1, 1]).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_silhouette_score(
+    data: &FdMatrix,
+    argvals: &[f64],
+    cluster: &[usize],
+) -> Result<Vec<f64>, FdarError> {
+    check_not_empty(data, "data")?;
+    check_curves(data, argvals)?;
+    check_labels(cluster, data.nrows(), SILHOUETTE_LABELS)?;
+    Ok(silhouette_core(data, argvals, cluster))
+}
+
+fn silhouette_core(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> Vec<f64> {
+    let n = data.nrows();
+    let m = data.ncols();
 
     let weights = simpsons_weights(argvals);
     let curves = data.to_row_major();
@@ -893,13 +997,55 @@ pub fn silhouette_score(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> 
 /// Silhouette score from a precomputed distance matrix.
 ///
 /// Works with any distance matrix (elastic, DTW, Lp, or custom).
+///
+/// Every score is NaN if the matrix is not square, a distance is NaN or infinite, or `cluster`
+/// has the wrong length or a label `usize::MAX` (no label).
+/// [`try_silhouette_score_from_distances`] returns an error instead. With a single cluster every
+/// score is 0.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn silhouette_score_from_distances(dist_mat: &FdMatrix, cluster: &[usize]) -> Vec<f64> {
     let n = dist_mat.nrows();
-    if n == 0 || dist_mat.ncols() != n || cluster.len() != n {
-        return Vec::new();
+    if check_distances(dist_mat).is_err() || check_labels(cluster, n, SILHOUETTE_LABELS).is_err() {
+        return vec![f64::NAN; n];
     }
+    silhouette_from_distances_core(dist_mat, cluster)
+}
 
+/// Fallible counterpart of [`silhouette_score_from_distances`]: same result on valid input, an error for all other input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if the matrix is empty or not square, or lengths do not match.
+/// * [`FdarError::InvalidParameter`] if a distance is NaN or infinite, or a label is `usize::MAX` (no label).
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::clustering::try_silhouette_score_from_distances;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// // Distances between the points 0, 1, 5 and 7.
+/// let x = [0.0_f64, 1.0, 5.0, 7.0];
+/// let d = (0..16).map(|k| (x[k % 4] - x[k / 4]).abs()).collect();
+/// let d = FdMatrix::from_column_major(d, 4, 4).unwrap();
+/// let score = try_silhouette_score_from_distances(&d, &[0, 0, 1, 1]).unwrap();
+/// // First point: mean distance 1 within its cluster and 6 to the other one.
+/// assert!((score[0] - 5.0 / 6.0).abs() < 1e-12);
+/// assert!(try_silhouette_score_from_distances(&d, &[0, 0, 1]).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_silhouette_score_from_distances(
+    dist_mat: &FdMatrix,
+    cluster: &[usize],
+) -> Result<Vec<f64>, FdarError> {
+    check_not_empty(dist_mat, "dist_mat")?;
+    check_distances(dist_mat)?;
+    check_labels(cluster, dist_mat.nrows(), SILHOUETTE_LABELS)?;
+    Ok(silhouette_from_distances_core(dist_mat, cluster))
+}
+
+fn silhouette_from_distances_core(dist_mat: &FdMatrix, cluster: &[usize]) -> Vec<f64> {
+    let n = dist_mat.nrows();
     let k = cluster.iter().copied().max().unwrap_or(0) + 1;
     let members = cluster_member_indices(cluster, k);
 
@@ -944,14 +1090,55 @@ pub fn silhouette_score_from_distances(dist_mat: &FdMatrix, cluster: &[usize]) -
 }
 
 /// Compute Calinski-Harabasz index for clustering result.
+///
+/// The index is 0 for empty `data` and for a single cluster. It is NaN if `argvals` is not an
+/// increasing grid with one point per column, `data` has a NaN or infinite value, or `cluster`
+/// has the wrong length or a label that is not smaller than the number of observations.
+/// [`try_calinski_harabasz`] returns an error for empty `data` and instead of NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn calinski_harabasz(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> f64 {
-    let n = data.nrows();
-    let m = data.ncols();
-
-    if n == 0 || m == 0 || cluster.len() != n || argvals.len() != m {
+    if data.is_empty() {
         return 0.0;
     }
+    try_calinski_harabasz(data, argvals, cluster).unwrap_or(f64::NAN)
+}
+
+/// Fallible counterpart of [`calinski_harabasz`]: same result on valid input, an error for all other input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `data` is empty or lengths do not match.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not increasing,
+///   or a label is not smaller than the number of observations.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::clustering::try_calinski_harabasz;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// // Constant curves 0, 1, 5 and 7 on two points.
+/// let data = FdMatrix::from_column_major(vec![0.0, 1.0, 5.0, 7.0, 0.0, 1.0, 5.0, 7.0], 4, 2).unwrap();
+/// let score = try_calinski_harabasz(&data, &[0.0, 1.0], &[0, 0, 1, 1]).unwrap();
+/// // Between-cluster sum of squares 30.25, within-cluster 2.5, n - k = 2.
+/// assert!((score - 24.2).abs() < 1e-12);
+/// assert!(try_calinski_harabasz(&data, &[0.0], &[0, 0, 1, 1]).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_calinski_harabasz(
+    data: &FdMatrix,
+    argvals: &[f64],
+    cluster: &[usize],
+) -> Result<f64, FdarError> {
+    check_not_empty(data, "data")?;
+    check_curves(data, argvals)?;
+    check_labels(cluster, data.nrows(), data.nrows())?;
+    Ok(ch_core(data, argvals, cluster))
+}
+
+fn ch_core(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> f64 {
+    let n = data.nrows();
+    let m = data.ncols();
 
     let weights = simpsons_weights(argvals);
     let curves = data.to_row_major();
@@ -983,13 +1170,55 @@ pub fn calinski_harabasz(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) ->
 ///
 /// Uses the distance-based formulation: CH = [B/(k-1)] / [W/(n-k)]
 /// where B = total between-cluster distance, W = total within-cluster distance.
+///
+/// The index is 0 for an empty matrix, a single cluster or clusters of one observation each. It
+/// is NaN if the matrix is not square, a distance is NaN or infinite, or `cluster` has the wrong
+/// length or a label that is not smaller than the number of observations.
+/// [`try_calinski_harabasz_from_distances`] returns an error for an empty matrix and instead of
+/// NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn calinski_harabasz_from_distances(dist_mat: &FdMatrix, cluster: &[usize]) -> f64 {
-    let n = dist_mat.nrows();
-    if n == 0 || dist_mat.ncols() != n || cluster.len() != n {
+    if dist_mat.is_empty() {
         return 0.0;
     }
+    try_calinski_harabasz_from_distances(dist_mat, cluster).unwrap_or(f64::NAN)
+}
 
+/// Fallible counterpart of [`calinski_harabasz_from_distances`]: same result on valid input, an error for all other input.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if the matrix is empty or not square, or lengths do not match.
+/// * [`FdarError::InvalidParameter`] if a distance is NaN or infinite, or a label is not smaller than the number of observations.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::clustering::try_calinski_harabasz_from_distances;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// // Distances between the points 0, 1, 5 and 7.
+/// let x = [0.0_f64, 1.0, 5.0, 7.0];
+/// let d = (0..16).map(|k| (x[k % 4] - x[k / 4]).abs()).collect();
+/// let d = FdMatrix::from_column_major(d, 4, 4).unwrap();
+/// let score = try_calinski_harabasz_from_distances(&d, &[0, 0, 1, 1]).unwrap();
+/// // Squared distances: 131 in total, 5 within the clusters, n - k = 2.
+/// assert!((score - 50.4).abs() < 1e-12);
+/// assert!(try_calinski_harabasz_from_distances(&d, &[0, 0, 1]).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_calinski_harabasz_from_distances(
+    dist_mat: &FdMatrix,
+    cluster: &[usize],
+) -> Result<f64, FdarError> {
+    check_not_empty(dist_mat, "dist_mat")?;
+    check_distances(dist_mat)?;
+    check_labels(cluster, dist_mat.nrows(), dist_mat.nrows())?;
+    Ok(ch_from_distances_core(dist_mat, cluster))
+}
+
+fn ch_from_distances_core(dist_mat: &FdMatrix, cluster: &[usize]) -> f64 {
+    let n = dist_mat.nrows();
     let k = cluster.iter().copied().max().unwrap_or(0) + 1;
     if k < 2 || n <= k {
         return 0.0;

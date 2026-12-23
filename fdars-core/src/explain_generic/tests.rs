@@ -1571,7 +1571,7 @@ fn test_baseline_metric_regression_r_squared() {
     let (data, y) = generate_test_data(N, M, SEED);
     let fit = fregre_lm(&data, &y, None, NCOMP).unwrap();
     let scores = fit.project(&data);
-    let baseline = compute_baseline_metric(&fit, &scores, &y, N);
+    let baseline = compute_baseline_metric(&fit, &scores, None, &y, N);
     // R^2 on training data should be close to the reported r_squared
     assert!(
         (baseline - fit.r_squared).abs() < 0.1,
@@ -1586,7 +1586,7 @@ fn test_baseline_metric_classification_accuracy() {
     let y_bin = make_binary_y(&y);
     let fit = functional_logistic(&data, &y_bin, None, NCOMP, 25, 1e-6).unwrap();
     let scores = fit.project(&data);
-    let baseline = compute_baseline_metric(&fit, &scores, &y_bin, N);
+    let baseline = compute_baseline_metric(&fit, &scores, None, &y_bin, N);
     // Should be between 0 and 1
     assert!(
         (0.0..=1.0).contains(&baseline),

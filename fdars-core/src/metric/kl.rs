@@ -6,8 +6,11 @@
 //! computed as (KL(p||q) + KL(q||p)) / 2.
 
 use crate::dim::Dim;
+use crate::error::FdarError;
+use crate::grid::validate_weight_grid;
 use crate::matrix::FdMatrix;
 
+use super::checks::Distances;
 use super::{cross_distance_matrix, self_distance_matrix};
 
 // ---------------------------------------------------------------------------
@@ -27,6 +30,24 @@ fn trapezoidal_weights(argvals: &[f64]) -> Vec<f64> {
         w[k + 1] += 0.5 * h;
     }
     w
+}
+
+fn check_density_grid(argvals: &[f64], m: usize, epsilon: f64) -> Result<(), FdarError> {
+    validate_weight_grid(argvals, m)?;
+    if m < 2 {
+        return Err(FdarError::InvalidDimension {
+            parameter: "argvals",
+            expected: "at least 2 points".to_string(),
+            actual: m.to_string(),
+        });
+    }
+    if !(epsilon.is_finite() && epsilon >= 0.0) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "epsilon",
+            message: format!("must be finite and >= 0, got {epsilon}"),
+        });
+    }
+    Ok(())
 }
 
 /// Normalize a curve so that it integrates to 1 (trapezoidal rule), add epsilon,
@@ -227,16 +248,67 @@ pub(crate) fn kl_cross_1d(
 /// Symmetric KL self-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `kl_self_1d`; `dim` makes intent explicit.
+///
+/// Curves on different grids, `argvals` that are not an increasing grid of this length with at
+/// least 2 points, or an `epsilon` that is negative or not finite
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_kl_self`] returns an error instead.
 #[must_use]
 pub fn kl_self(data: &FdMatrix, argvals: &[f64], epsilon: f64, dim: Dim) -> FdMatrix {
-    match dim {
-        Dim::One | Dim::Two => kl_self_1d(data, argvals, epsilon),
-    }
+    Distances::within(data, check_density_grid(argvals, data.ncols(), epsilon))
+        .matrix(|| match dim {
+            Dim::One | Dim::Two => kl_self_1d(data, argvals, epsilon),
+        })
+}
+
+/// Fallible counterpart of [`kl_self`]: same distances on valid input, an error where [`kl_self`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
+///   `argvals` is not increasing, or `epsilon` is negative or not finite.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{kl_self, try_kl_self};
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let t: Vec<f64> = (0..10).map(|j| j as f64 / 9.0).collect();
+/// let d = try_kl_self(&data, &t, 1e-10, Dim::One).unwrap();
+/// assert_eq!(d, kl_self(&data, &t, 1e-10, Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_kl_self(&bad, &t, 1e-10, Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_kl_self(
+    data: &FdMatrix,
+    argvals: &[f64],
+    epsilon: f64,
+    dim: Dim,
+) -> Result<FdMatrix, FdarError> {
+    Distances::within(data, check_density_grid(argvals, data.ncols(), epsilon)).try_matrix(
+        "kl_self",
+        || match dim {
+            Dim::One | Dim::Two => kl_self_1d(data, argvals, epsilon),
+        },
+    )
 }
 
 /// Symmetric KL cross-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `kl_cross_1d`; `dim` makes intent explicit.
+///
+/// Curves on different grids, `argvals` that are not an increasing grid of this length with at
+/// least 2 points, or an `epsilon` that is negative or not finite
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_kl_cross`] returns an error instead.
 #[must_use]
 pub fn kl_cross(
     data1: &FdMatrix,
@@ -245,7 +317,55 @@ pub fn kl_cross(
     epsilon: f64,
     dim: Dim,
 ) -> FdMatrix {
-    match dim {
+    Distances::between_aligned(
+        data1,
+        data2,
+        check_density_grid(argvals, data1.ncols(), epsilon),
+    )
+    .matrix(|| match dim {
         Dim::One | Dim::Two => kl_cross_1d(data1, data2, argvals, epsilon),
-    }
+    })
+}
+
+/// Fallible counterpart of [`kl_cross`]: same distances on valid input, an error where [`kl_cross`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
+///   `argvals` is not increasing, or `epsilon` is negative or not finite.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{kl_cross, try_kl_cross};
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let t: Vec<f64> = (0..10).map(|j| j as f64 / 9.0).collect();
+/// let d = try_kl_cross(&data, &data, &t, 1e-10, Dim::One).unwrap();
+/// assert_eq!(d, kl_cross(&data, &data, &t, 1e-10, Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_kl_cross(&data, &bad, &t, 1e-10, Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_kl_cross(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    argvals: &[f64],
+    epsilon: f64,
+    dim: Dim,
+) -> Result<FdMatrix, FdarError> {
+    Distances::between_aligned(
+        data1,
+        data2,
+        check_density_grid(argvals, data1.ncols(), epsilon),
+    )
+    .try_matrix("kl_cross", || match dim {
+        Dim::One | Dim::Two => kl_cross_1d(data1, data2, argvals, epsilon),
+    })
 }

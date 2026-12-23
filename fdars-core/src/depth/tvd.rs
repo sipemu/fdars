@@ -5,6 +5,7 @@
 //! component scores how central its first-difference (derivative) ranks are,
 //! weighted by each interval's contribution to the curve's total variation.
 
+use super::checks::check_finite_pair;
 use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
@@ -82,6 +83,7 @@ fn validate_tvd_inputs(
             actual: format!("{n}"),
         });
     }
+    check_finite_pair(data_obj, data_ori)?;
     Ok((n, m))
 }
 
@@ -173,6 +175,7 @@ fn build_shape_arrays(data_ori: &FdMatrix, n: usize, m: usize) -> (Vec<Vec<f64>>
 ///
 /// Returns [`FdarError::InvalidDimension`] if either matrix is empty, if the grids
 /// differ, or if the sample has fewer than 3 curves (the R reference requires n ≥ 3).
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub(crate) fn total_variation_depth_1d(
     data_obj: &FdMatrix,

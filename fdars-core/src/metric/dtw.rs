@@ -4,6 +4,7 @@ use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 
+use super::checks::{check_positive, Distances};
 use super::window::DtwWindow;
 use super::{cross_distance_matrix, self_distance_matrix};
 
@@ -96,19 +97,95 @@ pub(crate) fn dtw_cross_1d(data1: &FdMatrix, data2: &FdMatrix, p: f64, w: usize)
 /// DTW self-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `dtw_self_1d`; `dim` makes intent explicit.
+///
+/// An order `p` that is not finite and > 0
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_dtw_self`] returns an error instead.
 pub fn dtw_self(data: &FdMatrix, p: f64, w: usize, dim: Dim) -> FdMatrix {
-    match dim {
+    Distances::within(data, check_positive(p, "p")).matrix(|| match dim {
         Dim::One | Dim::Two => dtw_self_1d(data, p, w),
-    }
+    })
+}
+
+/// Fallible counterpart of [`dtw_self`]: same distances on valid input, an error where [`dtw_self`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
+///   or `p` is not finite and > 0.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{dtw_self, try_dtw_self};
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let d = try_dtw_self(&data, 2.0, 5, Dim::One).unwrap();
+/// assert_eq!(d, dtw_self(&data, 2.0, 5, Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_dtw_self(&bad, 2.0, 5, Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_dtw_self(data: &FdMatrix, p: f64, w: usize, dim: Dim) -> Result<FdMatrix, FdarError> {
+    Distances::within(data, check_positive(p, "p")).try_matrix("dtw_self", || match dim {
+        Dim::One | Dim::Two => dtw_self_1d(data, p, w),
+    })
 }
 
 /// DTW cross-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `dtw_cross_1d`; `dim` makes intent explicit.
+///
+/// An order `p` that is not finite and > 0
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_dtw_cross`] returns an error instead.
 pub fn dtw_cross(data1: &FdMatrix, data2: &FdMatrix, p: f64, w: usize, dim: Dim) -> FdMatrix {
-    match dim {
+    Distances::between(data1, data2, check_positive(p, "p")).matrix(|| match dim {
         Dim::One | Dim::Two => dtw_cross_1d(data1, data2, p, w),
-    }
+    })
+}
+
+/// Fallible counterpart of [`dtw_cross`]: same distances on valid input, an error where [`dtw_cross`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
+///   or `p` is not finite and > 0.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{dtw_cross, try_dtw_cross};
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let d = try_dtw_cross(&data, &data, 2.0, 5, Dim::One).unwrap();
+/// assert_eq!(d, dtw_cross(&data, &data, 2.0, 5, Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_dtw_cross(&data, &bad, 2.0, 5, Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_dtw_cross(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    p: f64,
+    w: usize,
+    dim: Dim,
+) -> Result<FdMatrix, FdarError> {
+    Distances::between(data1, data2, check_positive(p, "p")).try_matrix("dtw_cross", || match dim {
+        Dim::One | Dim::Two => dtw_cross_1d(data1, data2, p, w),
+    })
 }
 
 // ---------------------------------------------------------------------------

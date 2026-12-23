@@ -1,9 +1,11 @@
 //! Hausdorff distance for 1D and 2D functional data.
 
+use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 
 use crate::dim::Dim;
 
+use super::checks::{check_points, Distances};
 use super::{cross_distance_matrix, self_distance_matrix};
 
 /// Precompute squared time differences for Hausdorff distance.
@@ -42,22 +44,92 @@ fn directed_hausdorff_sq(
         .fold(f64::NEG_INFINITY, f64::max)
 }
 
+fn check_hausdorff_grid(
+    data: &FdMatrix,
+    argvals: &[f64],
+    argvals_t: Option<&[f64]>,
+    dim: Dim,
+) -> Result<(), FdarError> {
+    let m = data.ncols();
+    if dim == Dim::One {
+        return check_points(argvals, m, "argvals");
+    }
+    let argvals_t = argvals_t.unwrap_or(&[]);
+    let (m1, m2) = (argvals.len(), argvals_t.len());
+    if m1 * m2 != m {
+        return Err(FdarError::InvalidDimension {
+            parameter: "argvals x argvals_t",
+            expected: format!("{m} grid points (number of columns of data)"),
+            actual: format!("{m1} x {m2}"),
+        });
+    }
+    check_points(argvals, m1, "argvals")?;
+    check_points(argvals_t, m2, "argvals_t")
+}
+
 /// Compute the Hausdorff self-distance matrix, dispatching on [`Dim`].
 ///
 /// `Dim::One` treats each row as a curve sampled at `argvals`; `Dim::Two` treats each
 /// row as a flattened `argvals` (s) x `argvals_t` (t) surface (pass the t-grid via
 /// `argvals_t`). Curves/surfaces are treated as point sets and compared by the Hausdorff
 /// metric.
+///
+/// Grids that do not match the number of columns or are not finite
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_hausdorff_self`] returns an error instead.
 pub fn hausdorff_self(
     data: &FdMatrix,
     argvals: &[f64],
     argvals_t: Option<&[f64]>,
     dim: Dim,
 ) -> FdMatrix {
-    match dim {
-        Dim::One => hausdorff_self_1d_impl(data, argvals),
-        Dim::Two => hausdorff_self_2d_impl(data, argvals, argvals_t.unwrap_or(&[])),
-    }
+    Distances::within(data, check_hausdorff_grid(data, argvals, argvals_t, dim)).matrix(
+        || match dim {
+            Dim::One => hausdorff_self_1d_impl(data, argvals),
+            Dim::Two => hausdorff_self_2d_impl(data, argvals, argvals_t.unwrap_or(&[])),
+        },
+    )
+}
+
+/// Fallible counterpart of [`hausdorff_self`]: same distances on valid input, an error where [`hausdorff_self`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
+///   or a grid value is.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{hausdorff_self, try_hausdorff_self};
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let t: Vec<f64> = (0..10).map(|j| j as f64 / 9.0).collect();
+/// let d = try_hausdorff_self(&data, &t, None, Dim::One).unwrap();
+/// assert_eq!(d, hausdorff_self(&data, &t, None, Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_hausdorff_self(&bad, &t, None, Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_hausdorff_self(
+    data: &FdMatrix,
+    argvals: &[f64],
+    argvals_t: Option<&[f64]>,
+    dim: Dim,
+) -> Result<FdMatrix, FdarError> {
+    Distances::within(data, check_hausdorff_grid(data, argvals, argvals_t, dim)).try_matrix(
+        "hausdorff_self",
+        || match dim {
+            Dim::One => hausdorff_self_1d_impl(data, argvals),
+            Dim::Two => hausdorff_self_2d_impl(data, argvals, argvals_t.unwrap_or(&[])),
+        },
+    )
 }
 
 /// Compute Hausdorff distance matrix for self-distances (symmetric).
@@ -83,6 +155,10 @@ fn hausdorff_self_1d_impl(data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
 ///
 /// `Dim::One` treats rows as curves sampled at `argvals`; `Dim::Two` treats rows as flattened
 /// `argvals` (s) x `argvals_t` (t) surfaces (pass the t-grid via `argvals_t`).
+///
+/// Grids that do not match the number of columns or are not finite
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_hausdorff_cross`] returns an error instead.
 pub fn hausdorff_cross(
     data1: &FdMatrix,
     data2: &FdMatrix,
@@ -90,10 +166,59 @@ pub fn hausdorff_cross(
     argvals_t: Option<&[f64]>,
     dim: Dim,
 ) -> FdMatrix {
-    match dim {
+    Distances::between_aligned(
+        data1,
+        data2,
+        check_hausdorff_grid(data1, argvals, argvals_t, dim),
+    )
+    .matrix(|| match dim {
         Dim::One => hausdorff_cross_1d_impl(data1, data2, argvals),
         Dim::Two => hausdorff_cross_2d_impl(data1, data2, argvals, argvals_t.unwrap_or(&[])),
-    }
+    })
+}
+
+/// Fallible counterpart of [`hausdorff_cross`]: same distances on valid input, an error where [`hausdorff_cross`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
+///   or a grid value is.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{hausdorff_cross, try_hausdorff_cross};
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let t: Vec<f64> = (0..10).map(|j| j as f64 / 9.0).collect();
+/// let d = try_hausdorff_cross(&data, &data, &t, None, Dim::One).unwrap();
+/// assert_eq!(d, hausdorff_cross(&data, &data, &t, None, Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_hausdorff_cross(&data, &bad, &t, None, Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_hausdorff_cross(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    argvals: &[f64],
+    argvals_t: Option<&[f64]>,
+    dim: Dim,
+) -> Result<FdMatrix, FdarError> {
+    Distances::between_aligned(
+        data1,
+        data2,
+        check_hausdorff_grid(data1, argvals, argvals_t, dim),
+    )
+    .try_matrix("hausdorff_cross", || match dim {
+        Dim::One => hausdorff_cross_1d_impl(data1, data2, argvals),
+        Dim::Two => hausdorff_cross_2d_impl(data1, data2, argvals, argvals_t.unwrap_or(&[])),
+    })
 }
 
 /// Compute Hausdorff cross-distances for 1D functional data.

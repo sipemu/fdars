@@ -7,6 +7,7 @@ use super::helpers::{
 };
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_optional_covariates;
 use crate::scalar_on_function::{sigmoid, FregreLmResult, FunctionalLogisticResult};
 use rand::prelude::*;
 
@@ -39,6 +40,8 @@ pub struct SobolIndicesResult {
 /// row count.
 /// Returns [`FdarError::InvalidParameter`] if `fit.ncomp` is zero.
 /// Returns [`FdarError::ComputationFailed`] if the variance of `y` is zero.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn sobol_indices(
     fit: &FregreLmResult,
@@ -68,7 +71,7 @@ pub fn sobol_indices(
             actual: format!("{m}"),
         });
     }
-    let _ = scalar_covariates; // not needed for variance decomposition
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     if ncomp == 0 {
         return Err(FdarError::InvalidParameter {
@@ -114,6 +117,8 @@ pub fn sobol_indices(
 /// is zero.
 /// Returns [`FdarError::ComputationFailed`] if the variance of predictions is
 /// near zero.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn sobol_indices_logistic(
     fit: &FunctionalLogisticResult,
@@ -143,6 +148,7 @@ pub fn sobol_indices_logistic(
             message: "must be > 0".into(),
         });
     }
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     if ncomp == 0 {
         return Err(FdarError::InvalidParameter {
@@ -238,6 +244,8 @@ pub struct FunctionalSaliencyResult {
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or its column
 /// count does not match `fit.fpca.mean`.
 /// Returns [`FdarError::InvalidParameter`] if `fit.ncomp` is zero.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn functional_saliency(
     fit: &FregreLmResult,
@@ -259,7 +267,7 @@ pub fn functional_saliency(
             actual: format!("{m}"),
         });
     }
-    let _ = scalar_covariates;
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     if ncomp == 0 {
         return Err(FdarError::InvalidParameter {

@@ -1,8 +1,10 @@
 //! Random projection depth measures.
 
 use crate::dim::Dim;
+use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 
+use super::checks::{check_nproj, DepthInput, Values};
 use super::random_depth_core;
 
 /// Compute random projection depth for 1D functional data.
@@ -40,8 +42,27 @@ pub(crate) fn random_projection_1d(
 }
 
 /// Compute random projection depth with optional seed for reproducibility.
+///
+/// # Invalid input
+///
+/// Curves on a different grid than the reference or a NaN or infinite value in the reference make every depth NaN.
+/// A NaN in an object makes its own depth NaN. [`try_random_projection_1d_seeded`] returns an error instead.
+/// `nproj = 0` gives an empty result.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn random_projection_1d_seeded(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    nproj: usize,
+    seed: Option<u64>,
+) -> Vec<f64> {
+    if nproj == 0 {
+        return Vec::new();
+    }
+    projection_input(data_obj, data_ori, nproj)
+        .depths(|| seeded_depths(data_obj, data_ori, nproj, seed))
+}
+
+fn seeded_depths(
     data_obj: &FdMatrix,
     data_ori: &FdMatrix,
     nproj: usize,
@@ -58,6 +79,49 @@ pub fn random_projection_1d_seeded(
     )
 }
 
+fn projection_input<'a>(obj: &'a FdMatrix, ori: &'a FdMatrix, nproj: usize) -> DepthInput<'a> {
+    DepthInput {
+        obj,
+        ori,
+        min_ref: 1,
+        values: Values::Finite,
+        params: check_nproj(nproj),
+    }
+}
+
+/// Fallible counterpart of [`random_projection_1d_seeded`]: same depths on valid input, an error where [`random_projection_1d_seeded`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
+///   or there are too few reference curves.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `nproj` is 0.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{random_projection_1d_seeded, try_random_projection_1d_seeded};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// let shorter = FdMatrix::zeros(2, 9);
+/// assert_eq!(try_random_projection_1d_seeded(&data, &data, 20, Some(1)).unwrap(), random_projection_1d_seeded(&data, &data, 20, Some(1)));
+/// assert!(try_random_projection_1d_seeded(&shorter, &data, 20, Some(1)).is_err());
+/// assert!(random_projection_1d_seeded(&shorter, &data, 20, Some(1)).iter().all(|d| d.is_nan()));
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_random_projection_1d_seeded(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    nproj: usize,
+    seed: Option<u64>,
+) -> Result<Vec<f64>, FdarError> {
+    projection_input(data_obj, data_ori, nproj)
+        .try_depths(|| seeded_depths(data_obj, data_ori, nproj, seed))
+}
+
 /// Compute random projection depth for 1D or 2D functional data via a unified [`Dim`] dispatch.
 ///
 /// The 2D path never diverged from the 1D one, so both [`Dim`] arms forward to
@@ -71,6 +135,8 @@ pub fn random_projection_1d_seeded(
 /// * `data_ori` - Reference data
 /// * `nproj` - Number of random projections
 /// * `dim` - Dimensionality selector ([`Dim::One`] or [`Dim::Two`])
+///
+/// Invalid input is treated as in [`random_projection_1d_seeded`]; [`try_random_projection`] returns an error.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn random_projection(
     data_obj: &FdMatrix,
@@ -80,5 +146,38 @@ pub fn random_projection(
 ) -> Vec<f64> {
     match dim {
         Dim::One | Dim::Two => random_projection_1d(data_obj, data_ori, nproj),
+    }
+}
+
+/// Fallible counterpart of [`random_projection`]: an error where [`random_projection`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
+///   or there are too few reference curves.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `nproj` is 0.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::try_random_projection;
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// assert_eq!(try_random_projection(&data, &data, 20, Dim::One).unwrap().len(), 5);
+/// assert!(try_random_projection(&FdMatrix::zeros(2, 9), &data, 20, Dim::One).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_random_projection(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    nproj: usize,
+    dim: Dim,
+) -> Result<Vec<f64>, FdarError> {
+    match dim {
+        Dim::One | Dim::Two => try_random_projection_1d_seeded(data_obj, data_ori, nproj, None),
     }
 }

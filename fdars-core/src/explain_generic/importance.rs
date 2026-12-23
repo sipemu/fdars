@@ -7,11 +7,15 @@ use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 use rand::prelude::*;
 
-use super::{compute_baseline_metric, compute_metric_from_score_matrix, FpcPredictor};
+use super::{
+    check_model_covariates, compute_baseline_metric, compute_metric_from_score_matrix, FpcPredictor,
+};
 
 /// Generic permutation importance for any FPC-based model.
 ///
-/// Uses R² for regression, accuracy for classification.
+/// Uses R² for regression, accuracy for classification. The metric is computed without scalar
+/// covariates; for a model that has them, use [`generic_conditional_permutation_importance`],
+/// whose `unconditional_importance` takes them into account.
 ///
 /// # Errors
 ///
@@ -59,7 +63,7 @@ pub fn generic_permutation_importance(
     }
     let ncomp = model.ncomp();
     let scores = model.project(data);
-    let baseline = compute_baseline_metric(model, &scores, y, n);
+    let baseline = compute_baseline_metric(model, &scores, None, y, n);
 
     let results: Vec<(f64, f64)> = iter_maybe_parallel!(0..ncomp)
         .map(|k| {
@@ -72,7 +76,7 @@ pub fn generic_permutation_importance(
                 for i in 0..n {
                     perm_scores[(i, k)] = scores[(idx[i], k)];
                 }
-                sum_metric += compute_metric_from_score_matrix(model, &perm_scores, y, n);
+                sum_metric += compute_metric_from_score_matrix(model, &perm_scores, None, y, n);
             }
             let mean_perm = sum_metric / n_perm as f64;
             (baseline - mean_perm, mean_perm)
@@ -91,17 +95,22 @@ pub fn generic_permutation_importance(
 
 /// Generic conditional permutation importance for any FPC-based model.
 ///
+/// Only the scores are permuted; each curve keeps its scalar covariates. Without
+/// `scalar_covariates` the covariate terms are left out of the predictions.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its
-/// column count does not match the model, or `y.len() != n`.
+/// column count does not match the model, `y.len() != n`, or
+/// `scalar_covariates` does not have one row per curve and the columns of
+/// the model.
 /// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_conditional_permutation_importance(
     model: &dyn FpcPredictor,
     data: &FdMatrix,
     y: &[f64],
-    _scalar_covariates: Option<&FdMatrix>,
+    scalar_covariates: Option<&FdMatrix>,
     n_bins: usize,
     n_perm: usize,
     seed: u64,
@@ -140,13 +149,15 @@ pub fn generic_conditional_permutation_importance(
             message: "n_bins must be > 0".into(),
         });
     }
+    check_model_covariates(model, scalar_covariates, n)?;
     let ncomp = model.ncomp();
     let scores = model.project(data);
 
-    let baseline = compute_baseline_metric(model, &scores, y, n);
+    let baseline = compute_baseline_metric(model, &scores, scalar_covariates, y, n);
 
-    let metric_fn =
-        |score_mat: &FdMatrix| -> f64 { compute_metric_from_score_matrix(model, score_mat, y, n) };
+    let metric_fn = |score_mat: &FdMatrix| -> f64 {
+        compute_metric_from_score_matrix(model, score_mat, scalar_covariates, y, n)
+    };
 
     let mut rng = StdRng::seed_from_u64(seed);
     let mut importance = vec![0.0; ncomp];

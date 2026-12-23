@@ -5,6 +5,7 @@
 //! modified indices. Both reward curves that are simultaneously hard to dominate
 //! from above and from below — i.e. central curves.
 
+use super::checks::check_ordered_pair;
 use crate::depth::{modified_epigraph_index_1d, modified_hypograph_index_1d};
 use crate::dim::Dim;
 use crate::error::FdarError;
@@ -65,8 +66,9 @@ fn containment_flags(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data_obj` or `data_ori` is empty,
-/// or if `data_ori` has fewer than 2 reference curves (the global indicators are
+/// if their grids differ, or if `data_ori` has fewer than 2 reference curves (the global indicators are
 /// undefined for a single reference).
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub(crate) fn half_region_depth_1d(
     data_obj: &FdMatrix,
@@ -87,6 +89,7 @@ pub(crate) fn half_region_depth_1d(
             actual: format!("{nori}"),
         });
     }
+    check_ordered_pair(data_obj, data_ori)?;
 
     let depths: Vec<f64> = iter_maybe_parallel!(0..nobj)
         .map(|i| {
@@ -126,8 +129,10 @@ pub(crate) fn half_region_depth_1d(
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if `data_obj` or `data_ori` is empty.
+/// Returns [`FdarError::InvalidDimension`] if `data_obj` or `data_ori` is empty or their
+/// grids differ.
 /// A single reference curve (nori = 1) is mathematically valid for MHRD.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub(crate) fn modified_half_region_depth_1d(
     data_obj: &FdMatrix,
@@ -141,6 +146,7 @@ pub(crate) fn modified_half_region_depth_1d(
             actual: format!("{nobj}x{m}"),
         });
     }
+    check_ordered_pair(data_obj, data_ori)?;
 
     // MEI is infallible (returns Vec); MHI is Result-returning (shares this file's guards).
     let mei = modified_epigraph_index_1d(data_obj, data_ori);

@@ -107,7 +107,7 @@ pub(crate) fn compute_domain_selection(
         }
     }
 
-    let mut intervals = merge_overlapping_intervals(raw_intervals);
+    let mut intervals = merge_overlapping_intervals(raw_intervals, &cell_importance);
     intervals.sort_by(|a, b| {
         b.importance
             .partial_cmp(&a.importance)
@@ -122,9 +122,11 @@ pub(crate) fn compute_domain_selection(
     })
 }
 
-/// Merge overlapping intervals, accumulating importance.
+/// Merge overlapping or adjacent intervals. The importance of a merged interval is the sum of
+/// `cell_importance` over it, each point counted once.
 fn merge_overlapping_intervals(
     raw: Vec<(usize, usize, f64)>,
+    cell_importance: &[f64],
 ) -> Vec<super::super::sensitivity::ImportantInterval> {
     use super::super::sensitivity::ImportantInterval;
 
@@ -132,8 +134,8 @@ fn merge_overlapping_intervals(
     for (s, e, imp) in raw {
         if let Some(last) = intervals.last_mut() {
             if s <= last.end_idx + 1 {
+                last.importance += cell_importance[last.end_idx + 1..=e].iter().sum::<f64>();
                 last.end_idx = e;
-                last.importance += imp;
                 continue;
             }
         }

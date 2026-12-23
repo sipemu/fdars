@@ -4,9 +4,12 @@
 //! of functional observations, using trapezoidal integration weights.
 
 use crate::dim::Dim;
+use crate::error::FdarError;
+use crate::grid::validate_weight_grid;
 use crate::helpers::simpsons_weights;
 use crate::matrix::FdMatrix;
 
+use super::checks::{check_user_weights, Distances};
 use super::{cross_distance_matrix, merge_weights, self_distance_matrix};
 
 /// Compute the `nderiv`-th finite-difference derivative for each row.
@@ -69,6 +72,23 @@ fn finite_differences(data: &FdMatrix, argvals: &[f64], nderiv: usize) -> (FdMat
     let mat = FdMatrix::from_column_major(flat, n, new_m)
         .expect("dimension invariant: data.len() == n * new_m");
     (mat, grid)
+}
+
+fn check_deriv(
+    data: &FdMatrix,
+    argvals: &[f64],
+    nderiv: usize,
+    user_weights: &[f64],
+) -> Result<(), FdarError> {
+    let m = data.ncols();
+    validate_weight_grid(argvals, m)?;
+    if nderiv >= m {
+        return Err(FdarError::InvalidParameter {
+            parameter: "nderiv",
+            message: format!("must be smaller than the number of points {m}, got {nderiv}"),
+        });
+    }
+    check_user_weights(user_weights, m - nderiv)
 }
 
 /// Compute the derivative-based semimetric self-distance matrix.
@@ -196,6 +216,12 @@ pub(crate) fn deriv_cross_1d(
 /// Derivative-weighted self-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `deriv_self_1d`; `dim` makes intent explicit.
+///
+/// Curves on different grids, `argvals` that are not an increasing grid of this length, `nderiv`
+/// not smaller than the number of points, or `user_weights` with a length other than 0 or
+/// `m - nderiv`
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_deriv_self`] returns an error instead.
 pub fn deriv_self(
     data: &FdMatrix,
     argvals: &[f64],
@@ -203,14 +229,61 @@ pub fn deriv_self(
     user_weights: &[f64],
     dim: Dim,
 ) -> FdMatrix {
-    match dim {
+    Distances::within(data, check_deriv(data, argvals, nderiv, user_weights)).matrix(|| match dim {
         Dim::One | Dim::Two => deriv_self_1d(data, argvals, nderiv, user_weights),
-    }
+    })
+}
+
+/// Fallible counterpart of [`deriv_self`]: same distances on valid input, an error where [`deriv_self`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
+///   `argvals` is not increasing, or `nderiv` is not smaller than the number of points.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{deriv_self, try_deriv_self};
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let t: Vec<f64> = (0..10).map(|j| j as f64 / 9.0).collect();
+/// let d = try_deriv_self(&data, &t, 1, &[], Dim::One).unwrap();
+/// assert_eq!(d, deriv_self(&data, &t, 1, &[], Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_deriv_self(&bad, &t, 1, &[], Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_deriv_self(
+    data: &FdMatrix,
+    argvals: &[f64],
+    nderiv: usize,
+    user_weights: &[f64],
+    dim: Dim,
+) -> Result<FdMatrix, FdarError> {
+    Distances::within(data, check_deriv(data, argvals, nderiv, user_weights)).try_matrix(
+        "deriv_self",
+        || match dim {
+            Dim::One | Dim::Two => deriv_self_1d(data, argvals, nderiv, user_weights),
+        },
+    )
 }
 
 /// Derivative-weighted cross-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `deriv_cross_1d`; `dim` makes intent explicit.
+///
+/// Curves on different grids, `argvals` that are not an increasing grid of this length, `nderiv`
+/// not smaller than the number of points, or `user_weights` with a length other than 0 or
+/// `m - nderiv`
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_deriv_cross`] returns an error instead.
 pub fn deriv_cross(
     data1: &FdMatrix,
     data2: &FdMatrix,
@@ -219,7 +292,56 @@ pub fn deriv_cross(
     user_weights: &[f64],
     dim: Dim,
 ) -> FdMatrix {
-    match dim {
+    Distances::between_aligned(
+        data1,
+        data2,
+        check_deriv(data1, argvals, nderiv, user_weights),
+    )
+    .matrix(|| match dim {
         Dim::One | Dim::Two => deriv_cross_1d(data1, data2, argvals, nderiv, user_weights),
-    }
+    })
+}
+
+/// Fallible counterpart of [`deriv_cross`]: same distances on valid input, an error where [`deriv_cross`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
+///   `argvals` is not increasing, or `nderiv` is not smaller than the number of points.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{deriv_cross, try_deriv_cross};
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let t: Vec<f64> = (0..10).map(|j| j as f64 / 9.0).collect();
+/// let d = try_deriv_cross(&data, &data, &t, 1, &[], Dim::One).unwrap();
+/// assert_eq!(d, deriv_cross(&data, &data, &t, 1, &[], Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_deriv_cross(&data, &bad, &t, 1, &[], Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_deriv_cross(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    argvals: &[f64],
+    nderiv: usize,
+    user_weights: &[f64],
+    dim: Dim,
+) -> Result<FdMatrix, FdarError> {
+    Distances::between_aligned(
+        data1,
+        data2,
+        check_deriv(data1, argvals, nderiv, user_weights),
+    )
+    .try_matrix("deriv_cross", || match dim {
+        Dim::One | Dim::Two => deriv_cross_1d(data1, data2, argvals, nderiv, user_weights),
+    })
 }

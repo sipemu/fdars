@@ -1,6 +1,8 @@
 //! Band depth and related measures (BD, MBD, MEI).
 
+use super::checks::{DepthInput, Values};
 use crate::dim::Dim;
+use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 use crate::streaming_depth::{
@@ -94,10 +96,15 @@ pub(crate) fn modified_epigraph_index_1d(data_obj: &FdMatrix, data_ori: &FdMatri
 ///
 /// The 2D path never diverged from the 1D one, so both [`Dim`] arms forward to
 /// `band_1d`. The `dim` argument makes caller intent explicit.
+///
+/// # Invalid input
+///
+/// Curves on a different grid than the reference or a NaN in the reference make every depth NaN.
+/// A NaN in an object makes its own depth NaN. [`try_band`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn band(data_obj: &FdMatrix, data_ori: &FdMatrix, dim: Dim) -> Vec<f64> {
     match dim {
-        Dim::One | Dim::Two => band_1d(data_obj, data_ori),
+        Dim::One | Dim::Two => ranked(data_obj, data_ori, 2).depths(|| band_1d(data_obj, data_ori)),
     }
 }
 
@@ -105,10 +112,17 @@ pub fn band(data_obj: &FdMatrix, data_ori: &FdMatrix, dim: Dim) -> Vec<f64> {
 ///
 /// The 2D path never diverged from the 1D one, so both [`Dim`] arms forward to
 /// `modified_band_1d`. The `dim` argument makes caller intent explicit.
+///
+/// # Invalid input
+///
+/// Curves on a different grid than the reference or a NaN in the reference make every depth NaN.
+/// A NaN in an object makes its own depth NaN. [`try_modified_band`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn modified_band(data_obj: &FdMatrix, data_ori: &FdMatrix, dim: Dim) -> Vec<f64> {
     match dim {
-        Dim::One | Dim::Two => modified_band_1d(data_obj, data_ori),
+        Dim::One | Dim::Two => {
+            ranked(data_obj, data_ori, 2).depths(|| modified_band_1d(data_obj, data_ori))
+        }
     }
 }
 
@@ -116,9 +130,130 @@ pub fn modified_band(data_obj: &FdMatrix, data_ori: &FdMatrix, dim: Dim) -> Vec<
 ///
 /// The 2D path never diverged from the 1D one, so both [`Dim`] arms forward to
 /// `modified_epigraph_index_1d`. The `dim` argument makes caller intent explicit.
+///
+/// # Invalid input
+///
+/// Curves on a different grid than the reference or a NaN in the reference make every depth NaN.
+/// A NaN in an object makes its own depth NaN. [`try_modified_epigraph_index`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn modified_epigraph_index(data_obj: &FdMatrix, data_ori: &FdMatrix, dim: Dim) -> Vec<f64> {
     match dim {
-        Dim::One | Dim::Two => modified_epigraph_index_1d(data_obj, data_ori),
+        Dim::One | Dim::Two => {
+            ranked(data_obj, data_ori, 1).depths(|| modified_epigraph_index_1d(data_obj, data_ori))
+        }
+    }
+}
+
+/// Inputs of a rank-based depth that needs `min_ref` reference curves.
+fn ranked<'a>(obj: &'a FdMatrix, ori: &'a FdMatrix, min_ref: usize) -> DepthInput<'a> {
+    DepthInput {
+        obj,
+        ori,
+        min_ref,
+        values: Values::Ordered,
+        params: Ok(()),
+    }
+}
+
+/// Fallible counterpart of [`band`]: same depths on valid input, an error where [`band`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
+///   or there are too few reference curves.
+/// * [`FdarError::InvalidParameter`] if a value is NaN.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{band, try_band};
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// let shorter = FdMatrix::zeros(2, 9);
+/// assert_eq!(try_band(&data, &data, Dim::One).unwrap(), band(&data, &data, Dim::One));
+/// assert!(try_band(&shorter, &data, Dim::One).is_err());
+/// assert!(band(&shorter, &data, Dim::One).iter().all(|d| d.is_nan()));
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_band(data_obj: &FdMatrix, data_ori: &FdMatrix, dim: Dim) -> Result<Vec<f64>, FdarError> {
+    match dim {
+        Dim::One | Dim::Two => {
+            ranked(data_obj, data_ori, 2).try_depths(|| band_1d(data_obj, data_ori))
+        }
+    }
+}
+
+/// Fallible counterpart of [`modified_band`]: same depths on valid input, an error where [`modified_band`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
+///   or there are too few reference curves.
+/// * [`FdarError::InvalidParameter`] if a value is NaN.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{modified_band, try_modified_band};
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// let shorter = FdMatrix::zeros(2, 9);
+/// assert_eq!(try_modified_band(&data, &data, Dim::One).unwrap(), modified_band(&data, &data, Dim::One));
+/// assert!(try_modified_band(&shorter, &data, Dim::One).is_err());
+/// assert!(modified_band(&shorter, &data, Dim::One).iter().all(|d| d.is_nan()));
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_modified_band(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    dim: Dim,
+) -> Result<Vec<f64>, FdarError> {
+    match dim {
+        Dim::One | Dim::Two => {
+            ranked(data_obj, data_ori, 2).try_depths(|| modified_band_1d(data_obj, data_ori))
+        }
+    }
+}
+
+/// Fallible counterpart of [`modified_epigraph_index`]: same depths on valid input, an error where [`modified_epigraph_index`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
+///   or there are too few reference curves.
+/// * [`FdarError::InvalidParameter`] if a value is NaN.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{modified_epigraph_index, try_modified_epigraph_index};
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// let shorter = FdMatrix::zeros(2, 9);
+/// assert_eq!(try_modified_epigraph_index(&data, &data, Dim::One).unwrap(), modified_epigraph_index(&data, &data, Dim::One));
+/// assert!(try_modified_epigraph_index(&shorter, &data, Dim::One).is_err());
+/// assert!(modified_epigraph_index(&shorter, &data, Dim::One).iter().all(|d| d.is_nan()));
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_modified_epigraph_index(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    dim: Dim,
+) -> Result<Vec<f64>, FdarError> {
+    match dim {
+        Dim::One | Dim::Two => ranked(data_obj, data_ori, 1)
+            .try_depths(|| modified_epigraph_index_1d(data_obj, data_ori)),
     }
 }

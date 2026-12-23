@@ -687,7 +687,9 @@ pub use coclustering::{
 // Re-export clustering types
 pub use clustering::{
     calinski_harabasz, calinski_harabasz_from_distances, fuzzy_cmeans_fd, kmeans_fd,
-    silhouette_score, silhouette_score_from_distances, FuzzyCmeansResult, KmeansResult,
+    silhouette_score, silhouette_score_from_distances, try_calinski_harabasz,
+    try_calinski_harabasz_from_distances, try_silhouette_score,
+    try_silhouette_score_from_distances, FuzzyCmeansResult, KmeansResult,
 };
 
 // Re-export DTW k-means with DBA centroids (GH #45)
@@ -735,9 +737,13 @@ pub use metric::{
     kl_cross, kl_self, lp_cross, lp_self, pca_cross, pca_self, sbd, sbd_distance_matrix, sigma_gak,
     soft_dtw_alignment, soft_dtw_barycenter, soft_dtw_barycenter_with_config, soft_dtw_cross,
     soft_dtw_distance, soft_dtw_distance_generic, soft_dtw_distance_windowed, soft_dtw_div_cross,
-    soft_dtw_div_self, soft_dtw_divergence, soft_dtw_self, try_lp_cross, try_lp_self, DbaConfig,
-    DbaInit, DbaMultivariateResult, DbaResult, DtwPath, DtwWindow, GakConfig, GakGramTrain,
-    LpDomain, SbdResult, SoftDtwAlignment, SoftDtwBarycenterConfig, SoftDtwBarycenterResult,
+    soft_dtw_div_self, soft_dtw_divergence, soft_dtw_self, try_basis_coef_cross,
+    try_basis_coef_self, try_deriv_cross, try_deriv_self, try_dtw_cross, try_dtw_self,
+    try_fourier_cross, try_fourier_self, try_hausdorff_cross, try_hausdorff_self, try_hshift_cross,
+    try_hshift_self, try_kl_cross, try_kl_self, try_lp_cross, try_lp_self, try_soft_dtw_cross,
+    try_soft_dtw_div_cross, try_soft_dtw_div_self, try_soft_dtw_self, DbaConfig, DbaInit,
+    DbaMultivariateResult, DbaResult, DtwPath, DtwWindow, GakConfig, GakGramTrain, LpDomain,
+    SbdResult, SoftDtwAlignment, SoftDtwBarycenterConfig, SoftDtwBarycenterResult,
 };
 // Re-export DTW lower bounds, EAPrunedDTW and exact 1-NN search (GH #58)
 pub use metric::{
@@ -785,22 +791,30 @@ pub use depth::{
     kernel_functional_spatial, linfinity_depth, modal, modal_depth_generic, modified_band,
     modified_epigraph_index, modified_half_region_depth, modified_hypograph_index,
     random_projection, random_projection_1d_seeded, random_tukey, random_tukey_1d_seeded,
-    rpd_depth, total_variation_depth, DepthMethod, FunctionalBoxplotResult, TvdMssResult,
+    rpd_depth, rpd_depth_1d_seeded, total_variation_depth, try_band, try_fraiman_muniz,
+    try_functional_spatial, try_kernel_functional_spatial, try_modal, try_modal_depth_generic,
+    try_modified_band, try_modified_epigraph_index, try_random_projection,
+    try_random_projection_1d_seeded, try_random_tukey, try_random_tukey_1d_seeded, try_rpd_depth,
+    try_rpd_depth_1d_seeded, DepthMethod, FunctionalBoxplotResult, TvdMssResult,
 };
 
 // Re-export outlier detection functions
 pub use outliers::{
     depthgram, detect_outliers_lrt, magnitude_shape_outlyingness, ms_outlyingness, muod,
     outliergram, outliers_threshold_lrt, outliers_threshold_lrt_with_dist,
-    sequential_transform_outliers, tvdmss, DepthgramConfig, DepthgramResult, MagnitudeShapeResult,
-    MsOutlyingnessConfig, MsOutlyingnessResult, MuodConfig, MuodResult, OutligramResult,
-    SeqTransform, SeqTransformConfig, SeqTransformOutliers, TvdMssConfig, TvdMssOutliers,
+    sequential_transform_outliers, try_detect_outliers_lrt, try_outliers_threshold_lrt,
+    try_outliers_threshold_lrt_with_dist, tvdmss, DepthgramConfig, DepthgramResult,
+    MagnitudeShapeResult, MsOutlyingnessConfig, MsOutlyingnessResult, MuodConfig, MuodResult,
+    OutligramResult, SeqTransform, SeqTransformConfig, SeqTransformOutliers, TvdMssConfig,
+    TvdMssOutliers,
 };
 
 // Re-export utility functions
 pub use utility::{
     compute_adot, inner_product, inner_product_matrix, integrate_simpson, knn_loocv, knn_predict,
-    pcvm_statistic, rp_stat, RpStatResult,
+    pcvm_statistic, rp_stat, try_compute_adot, try_inner_product, try_inner_product_matrix,
+    try_integrate_simpson, try_knn_loocv, try_knn_predict, try_pcvm_statistic, try_rp_stat,
+    RpStatResult,
 };
 
 // Re-export functional data operation types and functions.

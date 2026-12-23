@@ -48,9 +48,77 @@ Changed below).
   `try_predict`, and `FpcaResult` has `try_project_generic`.
 - `FpcPredictor` has methods `try_project`, `try_predict_from_scores` and `n_scalar_covariates`
   (default `None`: not known) (GH #117).
+- **`try_*` versions of the depth, distance, cluster-validity, outlier and utility functions that
+  do not return `Result`** (GH #118). They return `FdarError` for mismatched lengths, empty input,
+  invalid parameters and data with NaN, and otherwise the same values as the existing functions,
+  bit for bit.
+  - Depth: `try_band`, `try_modified_band`, `try_modified_epigraph_index`, `try_fraiman_muniz`,
+    `try_modal`, `try_modal_depth_generic`, `try_random_projection`,
+    `try_random_projection_1d_seeded`, `try_random_tukey`, `try_random_tukey_1d_seeded`,
+    `try_rpd_depth`, `try_rpd_depth_1d_seeded`, `try_functional_spatial`,
+    `try_kernel_functional_spatial`.
+  - Distances, each with `_self` and `_cross`: `try_basis_coef`, `try_deriv`, `try_dtw`,
+    `try_fourier`, `try_hausdorff`, `try_hshift`, `try_kl`, `try_soft_dtw`, `try_soft_dtw_div`.
+  - Clustering: `try_silhouette_score`, `try_calinski_harabasz` and their `_from_distances`
+    versions.
+  - Outliers: `try_outliers_threshold_lrt`, `try_outliers_threshold_lrt_with_dist`,
+    `try_detect_outliers_lrt`.
+  - Utility: `try_integrate_simpson`, `try_inner_product`, `try_inner_product_matrix`,
+    `try_compute_adot`, `try_pcvm_statistic`, `try_rp_stat`, `try_knn_predict`, `try_knn_loocv`.
+- `rpd_depth_1d_seeded` is re-exported from the crate root (GH #118).
 
 ### Fixed
 
+- **Depths, distances, cluster-validity scores, outlier flags and k-NN predictions of invalid
+  input no longer look valid** (GH #118). Results for valid input do not change, bit for bit.
+  - Functions that do not return `Result` now return NaN of the usual shape. The depths gave
+    zeros, other plausible values or a panic if the reference curves had another number of
+    columns, and plausible depths for data with NaN (`random_tukey` gave every curve the same
+    depth). `knn_predict`, `inner_product` and `integrate_simpson` gave 0 on a length mismatch;
+    `inner_product_matrix`, `silhouette_score`, `rp_stat` and the `_self` and `_cross` distance
+    matrices, including `lp`, were empty; `calinski_harabasz` gave 0. `knn_loocv` gives infinity,
+    as before for other invalid input.
+  - A curve with NaN now has NaN distances, including to itself. The DTW, Hausdorff,
+    horizontal-shift and Kullback-Leibler distances were finite or infinite.
+  - `detect_outliers_lrt` flags every curve if the data or the threshold have NaN; it flagged
+    none. `outliers_threshold_lrt` gives NaN.
+  - Functions that return `Result` now give an error for data with NaN: `kmeans_fd` (it reported
+    convergence with a NaN objective), `fuzzy_cmeans_fd`, the `predict` methods of both,
+    `functional_depth`, `functional_boxplot`, `half_region_depth`, `modified_half_region_depth`,
+    `epigraph_index`, `hypograph_index`, `modified_hypograph_index`, `linfinity_depth`,
+    `extremal_depth`, `extreme_rank_length_depth`, `total_variation_depth`, `outliergram`,
+    `magnitude_shape_outlyingness`, `tvdmss`, `muod`, `depthgram` and
+    `sequential_transform_outliers`. The half-region depths and the epigraph and hypograph
+    indices also check the number of columns.
+- **`fclassif_cv` and `fclassif_cv_with_config` cross-validate the methods "kernel" and "dd"**
+  (GH #118). They were documented but not implemented and always gave an error rate of 1. The
+  bandwidths of "kernel" are selected on the training folds. A `y` of the wrong length and
+  covariates with NaN or infinite values are now errors.
+- **`predict_fregre_np` and `predict_fregre_np_from_distances` predict curves far from the training
+  curves** (GH #118). If all kernel weights underflowed, the prediction was 0; it is now the weighted
+  mean computed without underflow, in the limit the response of the nearest training curve. A new
+  curve with NaN is predicted as NaN instead of 0. A bandwidth that is not positive gives NaN, or an
+  error in the `try_*` versions; it gave 0.
+- **`conformal_fregre_np` with a bandwidth of 0 uses the bandwidth selected by its fit** (GH #118).
+  All predictions were 0.
+- **`domain_selection`, `domain_selection_logistic` and `generic_domain_selection` count every grid
+  point once in the importance of an interval** (GH #118). Points shared by overlapping windows
+  were counted once per window, so the importance of merged intervals could exceed the total and
+  their order could be wrong.
+- **Explanations use the scalar covariates they are given** (GH #118). `generic_lime`,
+  `lime_explanation`, `lime_explanation_logistic`, `generic_counterfactual`,
+  `counterfactual_logistic`, `generic_conditional_permutation_importance`,
+  `conditional_permutation_importance` and its logistic version left the covariate terms out of the
+  predictions, even if covariates were given. Predictions, intercepts, counterfactuals and
+  importances change for models with covariates; results without covariates do not.
+- **Explainability functions check the shape of the covariates** (GH #118): one row per curve and
+  the columns of the fit, otherwise `FdarError::InvalidDimension`. They ignored extra columns or
+  gave wrong values or a panic. This applies to the functions above and to `functional_pdp`,
+  `fpc_shap_values`, `sobol_indices`, `anchor_explanation` and `regression_depth`, each with its
+  logistic version, and to `friedman_h_statistic_logistic`, `functional_saliency`,
+  `influence_diagnostics`, `dfbetas_dffits`, `loo_cv_press` and `counterfactual_regression`.
+  `explanation_stability` and its logistic version check the number of rows. Missing covariates are
+  still accepted where they were.
 - **Predictions for curves or covariates that do not match the fit no longer look valid**
   (GH #117). With a model fitted on 101 points, `predict_fregre_lm` gave wrong numbers for curves on
   51 points and panicked for 151. Covariates that were missing or had too few columns were left out,

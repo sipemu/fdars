@@ -10,6 +10,7 @@
 //! The dispatcher only *wraps* the underlying depth functions — their signatures
 //! are unchanged.
 
+use crate::depth::checks::check_no_nan;
 use crate::depth::{
     band_1d, epigraph_index_1d, extremal_depth_1d, extreme_rank_length_depth_1d, fraiman_muniz_1d,
     half_region_depth_1d, hypograph_index_1d, linfinity_depth_1d, modified_band_1d,
@@ -17,6 +18,7 @@ use crate::depth::{
     total_variation_depth_1d,
 };
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 
 /// Depth measure selector for [`functional_depth`] and [`functional_boxplot`].
@@ -135,7 +137,8 @@ fn depth_dispatch_n2(
 /// - `InvalidDimension` if `data` has zero rows or zero columns, or if
 ///   `Band`/`ModifiedBand` is requested with fewer than 2 curves (a band needs
 ///   two reference curves).
-/// - `InvalidParameter` if `RandomProjection { nproj: 0, .. }` is requested.
+/// - `InvalidParameter` if `RandomProjection { nproj: 0, .. }` is requested, or if `data`
+///   contains NaN (for `RandomProjection`, `LInfinity` and `TotalVariation` also infinite values).
 pub fn functional_depth(data: &FdMatrix, method: DepthMethod) -> Result<Vec<f64>, FdarError> {
     let (n, m) = (data.nrows(), data.ncols());
     if n == 0 || m == 0 {
@@ -146,6 +149,8 @@ pub fn functional_depth(data: &FdMatrix, method: DepthMethod) -> Result<Vec<f64>
         });
     }
 
+    check_no_nan(data, "data")?;
+
     let depths = match method {
         DepthMethod::FraimanMuniz { scale } => fraiman_muniz_1d(data, data, scale),
         DepthMethod::RandomProjection { nproj, seed } => {
@@ -155,6 +160,7 @@ pub fn functional_depth(data: &FdMatrix, method: DepthMethod) -> Result<Vec<f64>
                     message: "must be >= 1".to_string(),
                 });
             }
+            check_finite_input(data.as_slice(), "data")?;
             random_projection_1d_seeded(data, data, nproj, Some(seed))
         }
         DepthMethod::ModifiedHypographIndex => modified_hypograph_index_1d(data, data)?,

@@ -32,6 +32,30 @@ pub(crate) fn validate_argvals(argvals: &[f64], m: usize) -> Result<(), FdarErro
     Ok(())
 }
 
+/// Require `argvals` to have length `m`, to be finite and never decreasing, and to cover an
+/// interval of positive length.
+///
+/// The weaker form of [`validate_argvals`] for functions that also give correct results on a grid
+/// with repeated points. On a decreasing grid the integration weights are negative.
+pub(crate) fn validate_weight_grid(argvals: &[f64], m: usize) -> Result<(), FdarError> {
+    if argvals.len() != m {
+        return Err(FdarError::InvalidDimension {
+            parameter: "argvals",
+            expected: format!("{m} elements (matching data columns)"),
+            actual: format!("{} elements", argvals.len()),
+        });
+    }
+    crate::linalg::check_finite_input(argvals, "argvals")?;
+    let decreasing = argvals.windows(2).any(|w| w[1] < w[0]);
+    if decreasing || (m > 1 && argvals[m - 1] <= argvals[0]) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "argvals",
+            message: "must be increasing".to_string(),
+        });
+    }
+    Ok(())
+}
+
 /// Integration weights for FPCA, which needs `sqrt(w)`: Simpson weights, or
 /// trapezoidal ones where Simpson's rule gives a weight that is not positive.
 ///

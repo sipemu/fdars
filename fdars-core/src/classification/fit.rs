@@ -665,7 +665,7 @@ fn softmax(scores: &[f64]) -> Vec<f64> {
 pub struct ClassifCvConfig {
     /// Classification method name (one of "lda", "qda", "knn", "kernel", "dd").
     pub method: String,
-    /// Number of FPC components.
+    /// Number of FPC components (ignored by "kernel" and "dd").
     pub ncomp: usize,
     /// Number of cross-validation folds.
     pub nfold: usize,
@@ -693,7 +693,8 @@ impl Default for ClassifCvConfig {
 /// Returns [`FdarError::InvalidParameter`] if `config.nfold < 2` or `config.nfold > n`.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
 /// Returns an error if `argvals` does not match the columns of `data` or is not finite and
-/// strictly increasing.
+/// strictly increasing, if `y` or `scalar_covariates` does not have one entry or row per curve, or
+/// if `data` or `scalar_covariates` has NaN or infinite values.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fclassif_cv_with_config(
     data: &FdMatrix,

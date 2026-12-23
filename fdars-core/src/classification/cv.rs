@@ -9,6 +9,8 @@ use crate::regression::fdata_to_pc;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
+use super::dd::dd_predict;
+use super::kernel::kernel_predict;
 use super::lda::{lda_params, lda_predict};
 use super::qda::{build_qda_params, qda_predict};
 use super::{remap_labels, ClassifCvResult};
@@ -21,8 +23,12 @@ use crate::linalg::cholesky_d;
 /// * `argvals` — Evaluation points (length m), used by the FPCA of every fold
 /// * `y` — Class labels
 /// * `scalar_covariates` — Optional scalar covariates
-/// * `method` — "lda", "qda", "knn", "kernel", "dd"
-/// * `ncomp` — Number of FPC components (for lda/qda/knn)
+/// * `method` — "lda", "qda", "knn", "kernel" or "dd". Every method is fitted to the training
+///   folds and predicts the held-out curves: "kernel" selects its bandwidths on the training
+///   folds as [`fclassif_kernel`](super::fclassif_kernel) does, "dd" uses the depths of the
+///   held-out curves in the training curves of each class, see
+///   [`fclassif_dd`](super::fclassif_dd). Any other name gives an error rate of 1
+/// * `ncomp` — Number of FPC components (for lda/qda/knn; ignored by kernel/dd)
 /// * `nfold` — Number of CV folds
 /// * `seed` — Random seed for fold assignment
 ///
@@ -30,10 +36,10 @@ use crate::linalg::cholesky_d;
 ///
 /// Returns [`FdarError::InvalidParameter`] if `nfold < 2` or `nfold > n`.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
-/// Returns [`FdarError::InvalidParameter`] if `data` has NaN or infinite values, or if `argvals`
-/// is not finite and strictly increasing.
-/// Returns [`FdarError::InvalidDimension`] if `argvals.len() != m`, or if `scalar_covariates` does
-/// not have one row per curve.
+/// Returns [`FdarError::InvalidParameter`] if `data` or `scalar_covariates` has NaN or infinite
+/// values, or if `argvals` is not finite and strictly increasing.
+/// Returns [`FdarError::InvalidDimension`] if `y.len() != n`, if `argvals.len() != m`, or if
+/// `scalar_covariates` does not have one row per curve.
 ///
 /// # Examples
 ///
@@ -62,6 +68,13 @@ pub fn fclassif_cv(
     seed: u64,
 ) -> Result<ClassifCvResult, FdarError> {
     let n = data.nrows();
+    if y.len() != n {
+        return Err(FdarError::InvalidDimension {
+            parameter: "y",
+            expected: format!("{n} (one label per curve)"),
+            actual: format!("{}", y.len()),
+        });
+    }
     if n < nfold || nfold < 2 {
         return Err(FdarError::InvalidParameter {
             parameter: "nfold",
@@ -81,6 +94,9 @@ pub fn fclassif_cv(
     crate::linalg::check_finite_input(data.as_slice(), "data")?;
     validate_argvals(argvals, data.ncols())?;
     check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
+    if let Some(z) = scalar_covariates {
+        crate::linalg::check_finite_input(z.as_slice(), "scalar_covariates")?;
+    }
 
     // Assign folds
     let folds = assign_folds(n, nfold, seed);
@@ -88,6 +104,10 @@ pub fn fclassif_cv(
     let fold_errors: Vec<f64> = iter_maybe_parallel!(0..nfold)
         .map(|fold| {
             let (train_idx, test_idx) = fold_split(&folds, fold);
+            if method == "dd" {
+                let pred = dd_predict(data, scalar_covariates, &labels, g, &train_idx, &test_idx);
+                return fold_error(&pred, test_idx.iter().map(|&i| labels[i]));
+            }
             let train_data = extract_class_data(data, &train_idx);
             let test_data = extract_class_data(data, &test_idx);
             let train_labels: Vec<usize> = train_idx.iter().map(|&i| labels[i]).collect();
@@ -108,18 +128,7 @@ pub fn fclassif_cv(
                 ncomp,
             );
 
-            let n_test = test_labels.len();
-            match predictions {
-                Some(pred) => {
-                    let wrong = pred
-                        .iter()
-                        .zip(&test_labels)
-                        .filter(|(&p, &t)| p != t)
-                        .count();
-                    wrong as f64 / n_test as f64
-                }
-                None => 1.0,
-            }
+            predictions.map_or(1.0, |pred| fold_error(&pred, test_labels.into_iter()))
         })
         .collect();
 
@@ -130,6 +139,16 @@ pub fn fclassif_cv(
         fold_errors,
         best_ncomp: ncomp,
     })
+}
+
+/// Fraction of wrong predictions in a fold.
+fn fold_error(predicted: &[usize], truth: impl Iterator<Item = usize>) -> f64 {
+    let wrong = predicted
+        .iter()
+        .zip(truth)
+        .filter(|&(&p, t)| p != t)
+        .count();
+    wrong as f64 / predicted.len() as f64
 }
 
 /// Assign observations to folds.
@@ -165,6 +184,15 @@ fn cv_fold_predict(
     method: &str,
     ncomp: usize,
 ) -> Option<Vec<usize>> {
+    if method == "kernel" {
+        return Some(kernel_predict(
+            (train_data, train_cov),
+            (test_data, test_cov),
+            argvals,
+            train_labels,
+            g,
+        ));
+    }
     let fpca = fdata_to_pc(train_data, ncomp, argvals).ok()?;
     match method {
         "lda" => {
@@ -182,7 +210,6 @@ fn cv_fold_predict(
                 project_and_classify_knn(test_data, &fpca, train_labels, g, train_cov, test_cov, 5);
             Some(predictions)
         }
-        // kernel and dd classifiers don't support out-of-sample prediction on new data
         _ => None,
     }
 }

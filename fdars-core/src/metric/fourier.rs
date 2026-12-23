@@ -1,6 +1,7 @@
 //! Fourier-based semimetric for functional data.
 
 use crate::dim::Dim;
+use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
@@ -8,6 +9,7 @@ use rayon::iter::ParallelIterator;
 use rustfft::num_complex::Complex;
 use rustfft::FftPlanner;
 
+use super::checks::Distances;
 use super::{cross_distance_matrix, self_distance_matrix};
 
 /// Compute Fourier coefficients for a curve using a pre-planned FFT.
@@ -77,17 +79,90 @@ pub(crate) fn fourier_cross_1d(data1: &FdMatrix, data2: &FdMatrix, nfreq: usize)
 /// Fourier-coefficient self-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `fourier_self_1d`; `dim` makes intent explicit.
+///
+/// Curves on different grids
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_fourier_self`] returns an error instead.
 pub fn fourier_self(data: &FdMatrix, nfreq: usize, dim: Dim) -> FdMatrix {
-    match dim {
+    Distances::within(data, Ok(())).matrix(|| match dim {
         Dim::One | Dim::Two => fourier_self_1d(data, nfreq),
-    }
+    })
+}
+
+/// Fallible counterpart of [`fourier_self`]: same distances on valid input, an error where [`fourier_self`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{fourier_self, try_fourier_self};
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let d = try_fourier_self(&data, 3, Dim::One).unwrap();
+/// assert_eq!(d, fourier_self(&data, 3, Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_fourier_self(&bad, 3, Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_fourier_self(data: &FdMatrix, nfreq: usize, dim: Dim) -> Result<FdMatrix, FdarError> {
+    Distances::within(data, Ok(())).try_matrix("fourier_self", || match dim {
+        Dim::One | Dim::Two => fourier_self_1d(data, nfreq),
+    })
 }
 
 /// Fourier-coefficient cross-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `fourier_cross_1d`; `dim` makes intent explicit.
+///
+/// Curves on different grids
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_fourier_cross`] returns an error instead.
 pub fn fourier_cross(data1: &FdMatrix, data2: &FdMatrix, nfreq: usize, dim: Dim) -> FdMatrix {
-    match dim {
+    Distances::between_aligned(data1, data2, Ok(())).matrix(|| match dim {
         Dim::One | Dim::Two => fourier_cross_1d(data1, data2, nfreq),
-    }
+    })
+}
+
+/// Fallible counterpart of [`fourier_cross`]: same distances on valid input, an error where [`fourier_cross`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{fourier_cross, try_fourier_cross};
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let d = try_fourier_cross(&data, &data, 3, Dim::One).unwrap();
+/// assert_eq!(d, fourier_cross(&data, &data, 3, Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_fourier_cross(&data, &bad, 3, Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_fourier_cross(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    nfreq: usize,
+    dim: Dim,
+) -> Result<FdMatrix, FdarError> {
+    Distances::between_aligned(data1, data2, Ok(())).try_matrix("fourier_cross", || match dim {
+        Dim::One | Dim::Two => fourier_cross_1d(data1, data2, nfreq),
+    })
 }

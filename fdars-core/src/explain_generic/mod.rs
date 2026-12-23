@@ -179,6 +179,11 @@ pub(crate) fn check_model_covariates(
     }
 }
 
+/// Covariates of curve `i`, for [`FpcPredictor::predict_from_scores`].
+fn covariate_row(scalar_covariates: Option<&FdMatrix>, i: usize) -> Option<Vec<f64>> {
+    scalar_covariates.map(|z| z.row(i))
+}
+
 /// Whether scores and covariates have the lengths of a model with `ncomp` components and `p`
 /// covariates (no covariates: their terms are left out).
 fn lengths_match(scores: &[f64], ncomp: usize, z: Option<&[f64]>, p: usize) -> bool {
@@ -303,6 +308,7 @@ impl FpcPredictor for FunctionalLogisticResult {
 pub(super) fn compute_baseline_metric(
     model: &dyn FpcPredictor,
     scores: &FdMatrix,
+    scalar_covariates: Option<&FdMatrix>,
     y: &[f64],
     n: usize,
 ) -> f64 {
@@ -317,7 +323,8 @@ pub(super) fn compute_baseline_metric(
             let ss_res: f64 = (0..n)
                 .map(|i| {
                     let s: Vec<f64> = (0..model.ncomp()).map(|k| scores[(i, k)]).collect();
-                    let pred = model.predict_from_scores(&s, None);
+                    let z = covariate_row(scalar_covariates, i);
+                    let pred = model.predict_from_scores(&s, z.as_deref());
                     (y[i] - pred).powi(2)
                 })
                 .sum();
@@ -327,7 +334,8 @@ pub(super) fn compute_baseline_metric(
             let correct: usize = (0..n)
                 .filter(|&i| {
                     let s: Vec<f64> = (0..model.ncomp()).map(|k| scores[(i, k)]).collect();
-                    let pred = model.predict_from_scores(&s, None);
+                    let z = covariate_row(scalar_covariates, i);
+                    let pred = model.predict_from_scores(&s, z.as_deref());
                     let pred_class = if pred >= 0.5 { 1.0 } else { 0.0 };
                     (pred_class - y[i]).abs() < 1e-10
                 })
@@ -338,7 +346,8 @@ pub(super) fn compute_baseline_metric(
             let correct: usize = (0..n)
                 .filter(|&i| {
                     let s: Vec<f64> = (0..model.ncomp()).map(|k| scores[(i, k)]).collect();
-                    let pred = model.predict_from_scores(&s, None);
+                    let z = covariate_row(scalar_covariates, i);
+                    let pred = model.predict_from_scores(&s, z.as_deref());
                     (pred.round() - y[i]).abs() < 1e-10
                 })
                 .count();
@@ -351,6 +360,7 @@ pub(super) fn compute_baseline_metric(
 pub(super) fn compute_metric_from_score_matrix(
     model: &dyn FpcPredictor,
     score_mat: &FdMatrix,
+    scalar_covariates: Option<&FdMatrix>,
     y: &[f64],
     n: usize,
 ) -> f64 {
@@ -365,7 +375,8 @@ pub(super) fn compute_metric_from_score_matrix(
             let ss_res: f64 = (0..n)
                 .map(|i| {
                     let s: Vec<f64> = (0..ncomp).map(|k| score_mat[(i, k)]).collect();
-                    let pred = model.predict_from_scores(&s, None);
+                    let z = covariate_row(scalar_covariates, i);
+                    let pred = model.predict_from_scores(&s, z.as_deref());
                     (y[i] - pred).powi(2)
                 })
                 .sum();
@@ -375,7 +386,8 @@ pub(super) fn compute_metric_from_score_matrix(
             let correct: usize = (0..n)
                 .filter(|&i| {
                     let s: Vec<f64> = (0..ncomp).map(|k| score_mat[(i, k)]).collect();
-                    let pred = model.predict_from_scores(&s, None);
+                    let z = covariate_row(scalar_covariates, i);
+                    let pred = model.predict_from_scores(&s, z.as_deref());
                     let pred_class = if pred >= 0.5 { 1.0 } else { 0.0 };
                     (pred_class - y[i]).abs() < 1e-10
                 })
@@ -386,7 +398,8 @@ pub(super) fn compute_metric_from_score_matrix(
             let correct: usize = (0..n)
                 .filter(|&i| {
                     let s: Vec<f64> = (0..ncomp).map(|k| score_mat[(i, k)]).collect();
-                    let pred = model.predict_from_scores(&s, None);
+                    let z = covariate_row(scalar_covariates, i);
+                    let pred = model.predict_from_scores(&s, z.as_deref());
                     (pred.round() - y[i]).abs() < 1e-10
                 })
                 .count();

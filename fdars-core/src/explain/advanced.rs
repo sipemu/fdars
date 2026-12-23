@@ -8,7 +8,7 @@ use super::helpers::{
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
-use crate::new_data::check_covariate_pair;
+use crate::new_data::{check_covariate_pair, check_covariate_rows, check_optional_covariates};
 use crate::scalar_on_function::{
     fregre_lm_with_argvals, functional_logistic_with_argvals, sigmoid, FregreLmResult,
     FunctionalLogisticResult,
@@ -420,6 +420,8 @@ pub struct RegressionDepthResult {
 /// Returns [`FdarError::InvalidParameter`] if `n_boot` is zero.
 /// Returns [`FdarError::ComputationFailed`] if score depth computation returns
 /// empty.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn regression_depth(
     fit: &FregreLmResult,
@@ -460,6 +462,7 @@ pub fn regression_depth(
     }
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
     validate_argvals(&fit.argvals, m)?;
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -512,6 +515,8 @@ pub fn regression_depth(
 /// Returns [`FdarError::InvalidParameter`] if `n_boot` is zero.
 /// Returns [`FdarError::ComputationFailed`] if score depth computation returns
 /// empty.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn regression_depth_logistic(
     fit: &FunctionalLogisticResult,
@@ -552,6 +557,7 @@ pub fn regression_depth_logistic(
     }
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
     validate_argvals(&fit.argvals, m)?;
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -707,6 +713,7 @@ pub fn explanation_stability_with_argvals(
         });
     }
 
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
     validate_argvals(argvals, m)?;
 
@@ -835,6 +842,7 @@ pub fn explanation_stability_logistic_with_argvals(
         });
     }
 
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
     validate_argvals(argvals, m)?;
 
@@ -922,6 +930,8 @@ pub struct AnchorResult {
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or its column
 /// count does not match `fit.fpca.mean`.
 /// Returns [`FdarError::InvalidParameter`] if `observation >= n` or `n_bins < 2`.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn anchor_explanation(
     fit: &FregreLmResult,
@@ -958,6 +968,7 @@ pub fn anchor_explanation(
             message: "must be >= 2".into(),
         });
     }
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -1009,6 +1020,8 @@ pub fn anchor_explanation(
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or its column
 /// count does not match `fit.fpca.mean`.
 /// Returns [`FdarError::InvalidParameter`] if `observation >= n` or `n_bins < 2`.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn anchor_explanation_logistic(
     fit: &FunctionalLogisticResult,
@@ -1045,6 +1058,7 @@ pub fn anchor_explanation_logistic(
             message: "must be >= 2".into(),
         });
     }
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,

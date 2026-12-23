@@ -7,6 +7,7 @@ use super::helpers::{
 };
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_optional_covariates;
 use crate::scalar_on_function::{sigmoid, FregreLmResult, FunctionalLogisticResult};
 use rand::prelude::*;
 
@@ -58,6 +59,8 @@ pub struct FpcShapValues {
 /// let shap = fpc_shap_values(&fit, &data, None).unwrap();
 /// assert_eq!(shap.values.shape(), (20, 3));
 /// ```
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fpc_shap_values(
     fit: &FregreLmResult,
@@ -79,6 +82,7 @@ pub fn fpc_shap_values(
             actual: format!("{m}"),
         });
     }
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     if ncomp == 0 {
         return Err(FdarError::InvalidParameter {
@@ -129,6 +133,8 @@ pub fn fpc_shap_values(
 /// count does not match `fit.fpca.mean`.
 /// Returns [`FdarError::InvalidParameter`] if `n_samples` is zero or `fit.ncomp`
 /// is zero.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fpc_shap_values_logistic(
     fit: &FunctionalLogisticResult,
@@ -158,6 +164,7 @@ pub fn fpc_shap_values_logistic(
             message: "must be > 0".into(),
         });
     }
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     if ncomp == 0 {
         return Err(FdarError::InvalidParameter {
@@ -347,6 +354,8 @@ pub fn friedman_h_statistic(
 /// `scalar_covariates` is `None` when the model has scalar covariates.
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or its column
 /// count does not match `fit.fpca.mean`.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn friedman_h_statistic_logistic(
     fit: &FunctionalLogisticResult,
@@ -399,6 +408,7 @@ pub fn friedman_h_statistic_logistic(
             message: "required when model has scalar covariates".into(),
         });
     }
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let scores = project_scores(
         data,
         &fit.fpca.mean,

@@ -42,6 +42,36 @@ pub(super) fn blend_scalar_depths(
     }
 }
 
+/// Classify the curves `test_idx` by their depth in the classes formed by the curves `train_idx`,
+/// with the depths of [`fclassif_dd`]. `labels` has the class of every curve of `data`.
+pub(super) fn dd_predict(
+    data: &FdMatrix,
+    scalar_covariates: Option<&FdMatrix>,
+    labels: &[usize],
+    g: usize,
+    train_idx: &[usize],
+    test_idx: &[usize],
+) -> Vec<usize> {
+    let class_indices: Vec<Vec<usize>> = (0..g)
+        .map(|c| {
+            train_idx
+                .iter()
+                .copied()
+                .filter(|&i| labels[i] == c)
+                .collect()
+        })
+        .collect();
+    let n = data.nrows();
+    let mut depth_scores = compute_class_depths(data, &class_indices, n);
+    if let Some(cov) = scalar_covariates {
+        blend_scalar_depths(&mut depth_scores, cov, &class_indices, n);
+    }
+    test_idx
+        .iter()
+        .map(|&i| argmax_class(&depth_scores.row(i)))
+        .collect()
+}
+
 /// Depth-based DD-classifier for functional data.
 ///
 /// # Errors

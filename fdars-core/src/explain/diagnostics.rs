@@ -3,7 +3,7 @@
 use super::helpers::project_scores;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
-use crate::new_data::check_covariates;
+use crate::new_data::{check_covariates, check_optional_covariates};
 use crate::scalar_on_function::{
     build_design_matrix, cholesky_factor, cholesky_forward_back, compute_hat_diagonal, compute_xtx,
     FregreLmResult, FunctionalLogisticResult,
@@ -156,6 +156,8 @@ pub struct InfluenceDiagnostics {
 /// count does not match `fit.fpca.mean`, or the number of rows is not greater
 /// than the number of model parameters.
 /// Returns [`FdarError::ComputationFailed`] if Cholesky factorization fails.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn influence_diagnostics(
     fit: &FregreLmResult,
@@ -177,6 +179,7 @@ pub fn influence_diagnostics(
             actual: format!("{m}"),
         });
     }
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -253,6 +256,8 @@ pub struct DfbetasDffitsResult {
 /// than the number of model parameters.
 /// Returns [`FdarError::ComputationFailed`] if Cholesky factorization fails or
 /// the residual standard error is near zero.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn dfbetas_dffits(
     fit: &FregreLmResult,
@@ -274,6 +279,7 @@ pub fn dfbetas_dffits(
             actual: format!("{m}"),
         });
     }
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -639,6 +645,8 @@ pub struct LooCvResult {
 /// or the number of rows is not greater than the number of model parameters.
 /// Returns [`FdarError::ComputationFailed`] if Cholesky factorization fails or
 /// the total sum of squares is zero.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn loo_cv_press(
     fit: &FregreLmResult,
@@ -668,6 +676,7 @@ pub fn loo_cv_press(
             actual: format!("{m}"),
         });
     }
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,

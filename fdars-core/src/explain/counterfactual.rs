@@ -6,6 +6,7 @@ use super::helpers::{
 };
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_optional_covariates;
 use crate::regression::FpcaResult;
 use crate::scalar_on_function::{sigmoid, FregreLmResult, FunctionalLogisticResult};
 
@@ -46,6 +47,8 @@ pub struct CounterfactualResult {
 /// Returns [`FdarError::InvalidDimension`] if `data` column count does not match
 /// `fit.fpca.mean`.
 /// Returns [`FdarError::ComputationFailed`] if the coefficient norm is near zero.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn counterfactual_regression(
     fit: &FregreLmResult,
@@ -68,7 +71,7 @@ pub fn counterfactual_regression(
             actual: format!("{m}"),
         });
     }
-    let _ = scalar_covariates;
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     if ncomp == 0 {
         return Err(FdarError::InvalidParameter {
@@ -131,6 +134,8 @@ pub fn counterfactual_regression(
 /// is zero.
 /// Returns [`FdarError::InvalidDimension`] if `data` column count does not match
 /// `fit.fpca.mean`.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn counterfactual_logistic(
     fit: &FunctionalLogisticResult,
@@ -154,7 +159,7 @@ pub fn counterfactual_logistic(
             actual: format!("{m}"),
         });
     }
-    let _ = scalar_covariates;
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     if ncomp == 0 {
         return Err(FdarError::InvalidParameter {
@@ -175,8 +180,16 @@ pub fn counterfactual_logistic(
     let original_class = usize::from(original_prediction >= 0.5);
     let target_class = 1 - original_class;
 
+    // The covariates stay fixed, so their terms are part of the intercept.
+    let mut intercept = fit.intercept;
+    if let Some(z) = scalar_covariates {
+        for (j, g) in fit.gamma.iter().enumerate() {
+            intercept += g * z[(observation, j)];
+        }
+    }
+
     let (current_scores, current_pred, found) = logistic_counterfactual_descent(
-        fit.intercept,
+        intercept,
         &fit.coefficients,
         &original_scores,
         target_class,

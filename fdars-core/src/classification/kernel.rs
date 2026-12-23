@@ -48,6 +48,9 @@ pub(super) fn bandwidth_candidates(dists: &[f64], n: usize) -> Vec<f64> {
             all_dists.push(dists[i * n + j]);
         }
     }
+    if all_dists.is_empty() {
+        return Vec::new();
+    }
     crate::helpers::sort_nan_safe(&mut all_dists);
 
     (1..=20)
@@ -317,6 +320,54 @@ pub(super) fn select_bandwidth_loo(
         }
     }
     best_h
+}
+
+/// Classify new curves with the kernel classifier fitted to training curves.
+///
+/// Both bandwidths are selected on the training curves as in [`fclassif_kernel`]. The class
+/// weights of a new curve are scaled by its largest kernel weight, so a curve far from all
+/// training curves goes to the nearest class instead of a tie of zeros.
+pub(super) fn kernel_predict(
+    train: (&FdMatrix, Option<&FdMatrix>),
+    new: (&FdMatrix, Option<&FdMatrix>),
+    argvals: &[f64],
+    labels: &[usize],
+    g: usize,
+) -> Vec<usize> {
+    let n = labels.len();
+    let weights = simpsons_weights(argvals);
+    let h_func = select_bandwidth_loo(&compute_pairwise_l2(train.0, &weights), labels, g, n, true);
+    let covariates = train.1.zip(new.1).map(|(tz, nz)| {
+        let h = select_bandwidth_loo(&compute_pairwise_scalar(tz), labels, g, n, false);
+        (tz, nz, h)
+    });
+
+    (0..new.0.nrows())
+        .map(|i| {
+            let curve = new.0.row(i);
+            let log_weights: Vec<f64> = (0..n)
+                .map(|j| {
+                    let d = l2_distance(&curve, &train.0.row(j), &weights);
+                    let scalar = covariates.map_or(0.0, |(tz, nz, h)| {
+                        let d_sq: f64 = (0..tz.ncols())
+                            .map(|k| (nz[(i, k)] - tz[(j, k)]).powi(2))
+                            .sum();
+                        -d_sq / (2.0 * h * h)
+                    });
+                    scalar - d * d / (2.0 * h_func * h_func)
+                })
+                .collect();
+            let largest = log_weights
+                .iter()
+                .copied()
+                .fold(f64::NEG_INFINITY, f64::max);
+            let mut votes = vec![0.0; g];
+            for (lw, &label) in log_weights.iter().zip(labels) {
+                votes[label] += (lw - largest).exp();
+            }
+            argmax_class(&votes)
+        })
+        .collect()
 }
 
 /// LOO kernel classification with product kernel.

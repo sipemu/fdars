@@ -6,6 +6,7 @@
 //! `data_ori`; `data_obj` is accepted for signature uniformity with the other depth
 //! measures and must share the sample's grid.
 
+use super::checks::check_ordered_pair;
 use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
@@ -56,6 +57,7 @@ fn column_ranks(data: &FdMatrix, col: usize) -> Vec<f64> {
 ///
 /// Returns [`FdarError::InvalidDimension`] if either matrix is empty, if their grids
 /// differ, or if the sample has fewer than 3 curves (the R reference requires n ≥ 3).
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub(crate) fn extremal_depth_1d(
     data_obj: &FdMatrix,
@@ -83,6 +85,8 @@ pub(crate) fn extremal_depth_1d(
             actual: format!("{n}"),
         });
     }
+
+    check_ordered_pair(data_obj, data_ori)?;
 
     // Step 1: pointwise depth D(i,t) for every curve/point.
     let mut d = vec![vec![0.0_f64; m]; n];

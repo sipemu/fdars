@@ -9,6 +9,7 @@ use rand::prelude::*;
 use rand_distr::StandardNormal;
 
 pub mod band;
+pub(crate) mod checks;
 pub mod dispatch;
 pub mod erl;
 pub mod extremal;
@@ -27,19 +28,30 @@ pub mod tvd;
 mod tests;
 
 // Re-export all public functions
-pub use band::{band, modified_band, modified_epigraph_index};
+pub use band::{
+    band, modified_band, modified_epigraph_index, try_band, try_modified_band,
+    try_modified_epigraph_index,
+};
 pub use dispatch::{functional_boxplot, functional_depth, DepthMethod, FunctionalBoxplotResult};
 pub use erl::extreme_rank_length_depth;
 pub use extremal::extremal_depth;
-pub use fraiman_muniz::fraiman_muniz;
+pub use fraiman_muniz::{fraiman_muniz, try_fraiman_muniz};
 pub use half_region::{half_region_depth, modified_half_region_depth};
 pub use hypo_epi::{epigraph_index, hypograph_index, modified_hypograph_index};
 pub use linf::linfinity_depth;
-pub use modal::{modal, modal_depth_generic};
-pub use random_projection::{random_projection, random_projection_1d_seeded};
-pub use random_tukey::{random_tukey, random_tukey_1d_seeded};
-pub use rpd::{rpd_depth, rpd_depth_1d_seeded};
-pub use spatial::{functional_spatial, kernel_functional_spatial};
+pub use modal::{modal, modal_depth_generic, try_modal, try_modal_depth_generic};
+pub use random_projection::{
+    random_projection, random_projection_1d_seeded, try_random_projection,
+    try_random_projection_1d_seeded,
+};
+pub use random_tukey::{
+    random_tukey, random_tukey_1d_seeded, try_random_tukey, try_random_tukey_1d_seeded,
+};
+pub use rpd::{rpd_depth, rpd_depth_1d_seeded, try_rpd_depth, try_rpd_depth_1d_seeded};
+pub use spatial::{
+    functional_spatial, kernel_functional_spatial, try_functional_spatial,
+    try_kernel_functional_spatial,
+};
 pub use tvd::{total_variation_depth, TvdMssResult};
 
 // Crate-internal re-exports of the underlying `_1d` primitives. These remain

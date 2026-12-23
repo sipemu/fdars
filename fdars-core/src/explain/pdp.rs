@@ -3,6 +3,7 @@
 use super::helpers::{ice_to_pdp, logistic_eta_base, make_grid, project_scores};
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_optional_covariates;
 use crate::scalar_on_function::{sigmoid, FregreLmResult, FunctionalLogisticResult};
 
 /// Result of a functional partial dependence plot.
@@ -63,11 +64,13 @@ pub struct FunctionalPdpResult {
 /// assert_eq!(pdp.pdp_curve.len(), 10);
 /// assert_eq!(pdp.ice_curves.shape(), (20, 10));
 /// ```
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn functional_pdp(
     fit: &FregreLmResult,
     data: &FdMatrix,
-    _scalar_covariates: Option<&FdMatrix>,
+    scalar_covariates: Option<&FdMatrix>,
     component: usize,
     n_grid: usize,
 ) -> Result<FunctionalPdpResult, FdarError> {
@@ -106,6 +109,7 @@ pub fn functional_pdp(
         });
     }
 
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -153,6 +157,8 @@ pub fn functional_pdp(
 /// Returns [`FdarError::InvalidParameter`] if `component >= fit.ncomp`,
 /// `n_grid < 2`, or `scalar_covariates` is `None` when the model has scalar
 /// covariates.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
+/// row per curve and one column per covariate of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn functional_pdp_logistic(
     fit: &FunctionalLogisticResult,
@@ -189,6 +195,7 @@ pub fn functional_pdp_logistic(
         });
     }
 
+    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let p_scalar = fit.gamma.len();
     if p_scalar > 0 && scalar_covariates.is_none() {

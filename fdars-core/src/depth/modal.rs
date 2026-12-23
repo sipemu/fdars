@@ -1,9 +1,12 @@
 //! Modal depth measures.
 
+use super::checks::{check_bandwidth, DepthInput, Values};
 use crate::autodiff::Scalar;
 use crate::dim::Dim;
+use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_finite_curve, nan_scalar};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -52,10 +55,65 @@ pub(crate) fn modal_1d(data_obj: &FdMatrix, data_ori: &FdMatrix, h: f64) -> Vec<
 /// * `data_ori` - Reference data
 /// * `h` - Bandwidth parameter
 /// * `dim` - Dimensionality selector ([`Dim::One`] or [`Dim::Two`])
+///
+/// # Invalid input
+///
+/// Curves on a different grid than the reference, a bandwidth that is not finite and > 0, or a NaN in the reference make every depth NaN.
+/// A NaN in an object makes its own depth NaN. [`try_modal`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn modal(data_obj: &FdMatrix, data_ori: &FdMatrix, h: f64, dim: Dim) -> Vec<f64> {
     match dim {
-        Dim::One | Dim::Two => modal_1d(data_obj, data_ori, h),
+        Dim::One | Dim::Two => {
+            modal_input(data_obj, data_ori, h).depths(|| modal_1d(data_obj, data_ori, h))
+        }
+    }
+}
+
+fn modal_input<'a>(obj: &'a FdMatrix, ori: &'a FdMatrix, h: f64) -> DepthInput<'a> {
+    DepthInput {
+        obj,
+        ori,
+        min_ref: 1,
+        values: Values::Finite,
+        params: check_bandwidth(h),
+    }
+}
+
+/// Fallible counterpart of [`modal`]: same depths on valid input, an error where [`modal`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
+///   or there are too few reference curves.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `h` is not
+///   finite and > 0.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{modal, try_modal};
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// let shorter = FdMatrix::zeros(2, 9);
+/// assert_eq!(try_modal(&data, &data, 0.5, Dim::One).unwrap(), modal(&data, &data, 0.5, Dim::One));
+/// assert!(try_modal(&shorter, &data, 0.5, Dim::One).is_err());
+/// assert!(modal(&shorter, &data, 0.5, Dim::One).iter().all(|d| d.is_nan()));
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_modal(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    h: f64,
+    dim: Dim,
+) -> Result<Vec<f64>, FdarError> {
+    match dim {
+        Dim::One | Dim::Two => {
+            modal_input(data_obj, data_ori, h).try_depths(|| modal_1d(data_obj, data_ori, h))
+        }
     }
 }
 
@@ -73,7 +131,9 @@ pub fn modal(data_obj: &FdMatrix, data_ori: &FdMatrix, h: f64, dim: Dim) -> Vec<
 ///
 /// At `T = f64` this reproduces one row of `modal_1d` to within rounding
 /// (~1e-12; `modal_1d` uses `f64::powi(2)` which is not bit-guaranteed equal to
-/// `u*u`). Returns `T::zero()` for an empty reference set.
+/// `u*u`). Returns `T::zero()` for an empty reference set, and NaN (with NaN gradient) if the
+/// reference has a different number of points than `curve` or `h` is not finite and > 0.
+/// [`try_modal_depth_generic`] returns an error instead.
 ///
 /// # Examples
 ///
@@ -99,6 +159,9 @@ pub fn modal_depth_generic<T: Scalar>(curve: &[T], reference: &FdMatrix, h: f64)
     if nref == 0 || n_points == 0 {
         return T::zero();
     }
+    if reference.ncols() != n_points || check_bandwidth(h).is_err() {
+        return nan_scalar(curve);
+    }
     let inv_n = T::from_f64(n_points as f64);
     let h_t = T::from_f64(h);
     let neg_half = T::from_f64(-0.5);
@@ -118,4 +181,44 @@ pub fn modal_depth_generic<T: Scalar>(curve: &[T], reference: &FdMatrix, h: f64)
         depth += kernel;
     }
     depth / T::from_f64(nref as f64)
+}
+
+/// Fallible counterpart of [`modal_depth_generic`]: the same depth on valid input, an error
+/// instead of NaN or of the zero for an empty reference.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if `reference` is empty or its number of columns is not
+///   `curve.len()`.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `h` is not finite and > 0.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::try_modal_depth_generic;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let reference = FdMatrix::from_column_major(vec![0.0, 1.0, 0.0, 1.0], 2, 2).unwrap();
+/// // Distances 0 and 1 to the two curves.
+/// let d = try_modal_depth_generic(&[0.0, 0.0], &reference, 1.0).unwrap();
+/// assert!((d - 0.5 * (1.0 + (-0.5_f64).exp())).abs() < 1e-15);
+/// assert!(try_modal_depth_generic(&[0.0], &reference, 1.0).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_modal_depth_generic<T: Scalar>(
+    curve: &[T],
+    reference: &FdMatrix,
+    h: f64,
+) -> Result<T, FdarError> {
+    if reference.is_empty() || reference.ncols() != curve.len() {
+        return Err(FdarError::InvalidDimension {
+            parameter: "reference",
+            expected: format!("at least 1 row and {} columns", curve.len()),
+            actual: format!("{}x{}", reference.nrows(), reference.ncols()),
+        });
+    }
+    check_bandwidth(h)?;
+    check_finite_curve(curve, "curve")?;
+    crate::linalg::check_finite_input(reference.as_slice(), "reference")?;
+    Ok(modal_depth_generic(curve, reference, h))
 }

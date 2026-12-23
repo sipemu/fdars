@@ -2,21 +2,22 @@ use crate::error::FdarError;
 use crate::explain::{reconstruct_delta_function, CounterfactualResult};
 use crate::matrix::FdMatrix;
 
-use super::FpcPredictor;
+use super::{check_model_covariates, covariate_row, FpcPredictor};
 
 /// Compute gradient of model prediction w.r.t. FPC scores via finite differences.
 fn compute_gradient_finite_diff(
     model: &dyn FpcPredictor,
     scores: &[f64],
+    z: Option<&[f64]>,
     ncomp: usize,
 ) -> Vec<f64> {
     let eps = 1e-5;
-    let base = model.predict_from_scores(scores, None);
+    let base = model.predict_from_scores(scores, z);
     let mut grad = vec![0.0; ncomp];
     for k in 0..ncomp {
         let mut s_plus = scores.to_vec();
         s_plus[k] += eps;
-        grad[k] = (model.predict_from_scores(&s_plus, None) - base) / eps;
+        grad[k] = (model.predict_from_scores(&s_plus, z) - base) / eps;
     }
     grad
 }
@@ -24,6 +25,7 @@ fn compute_gradient_finite_diff(
 /// Build a CounterfactualResult from original/final scores.
 fn build_counterfactual_result(
     model: &dyn FpcPredictor,
+    z: Option<&[f64]>,
     observation: usize,
     original_scores: Vec<f64>,
     final_scores: Vec<f64>,
@@ -39,7 +41,7 @@ fn build_counterfactual_result(
         .collect();
     let delta_function = reconstruct_delta_function(&delta_scores, model.fpca_rotation(), ncomp, m);
     let distance: f64 = delta_scores.iter().map(|d| d * d).sum::<f64>().sqrt();
-    let counterfactual_prediction = model.predict_from_scores(&final_scores, None);
+    let counterfactual_prediction = model.predict_from_scores(&final_scores, z);
 
     CounterfactualResult {
         observation,
@@ -58,25 +60,26 @@ fn build_counterfactual_result(
 fn counterfactual_gd_search(
     model: &dyn FpcPredictor,
     original_scores: &[f64],
+    z: Option<&[f64]>,
     max_iter: usize,
     ncomp: usize,
     converged: impl Fn(f64) -> bool,
     update: impl Fn(&mut [f64], &[f64], f64),
 ) -> (Vec<f64>, f64, bool) {
     let mut current_scores = original_scores.to_vec();
-    let mut current_pred = model.predict_from_scores(&current_scores, None);
+    let mut current_pred = model.predict_from_scores(&current_scores, z);
     let mut found = false;
     for _ in 0..max_iter {
-        current_pred = model.predict_from_scores(&current_scores, None);
+        current_pred = model.predict_from_scores(&current_scores, z);
         if converged(current_pred) {
             found = true;
             break;
         }
-        let grads = compute_gradient_finite_diff(model, &current_scores, ncomp);
+        let grads = compute_gradient_finite_diff(model, &current_scores, z, ncomp);
         update(&mut current_scores, &grads, current_pred);
     }
     if !found {
-        current_pred = model.predict_from_scores(&current_scores, None);
+        current_pred = model.predict_from_scores(&current_scores, z);
         found = converged(current_pred);
     }
     (current_scores, current_pred, found)
@@ -87,19 +90,23 @@ fn counterfactual_gd_search(
 /// For regression: uses analytical projection toward target_value.
 /// For classification: uses gradient descent toward the opposite class.
 ///
+/// The scalar covariates of the observation stay fixed. Without `scalar_covariates` the covariate
+/// terms are left out of the predictions.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidParameter`] if `observation >= n` or the
 /// model has zero components.
 /// Returns [`FdarError::InvalidDimension`] if `data` columns do not match
-/// the model.
+/// the model, or if `scalar_covariates` does not have one row per curve and
+/// the columns of the model.
 /// Returns [`FdarError::ComputationFailed`] if the gradient norm is near
 /// zero (regression only).
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_counterfactual(
     model: &dyn FpcPredictor,
     data: &FdMatrix,
-    _scalar_covariates: Option<&FdMatrix>,
+    scalar_covariates: Option<&FdMatrix>,
     observation: usize,
     target_value: f64,
     max_iter: usize,
@@ -126,13 +133,16 @@ pub fn generic_counterfactual(
             message: "model has 0 components".into(),
         });
     }
+    check_model_covariates(model, scalar_covariates, n)?;
+    let z = covariate_row(scalar_covariates, observation);
+    let z = z.as_deref();
     let scores = model.project(data);
     let original_scores: Vec<f64> = (0..ncomp).map(|k| scores[(observation, k)]).collect();
-    let original_prediction = model.predict_from_scores(&original_scores, None);
+    let original_prediction = model.predict_from_scores(&original_scores, z);
 
     match model.task_type() {
         super::TaskType::Regression => {
-            let grad = compute_gradient_finite_diff(model, &original_scores, ncomp);
+            let grad = compute_gradient_finite_diff(model, &original_scores, z, ncomp);
             let grad_norm_sq: f64 = grad.iter().map(|g| g * g).sum();
             if grad_norm_sq < 1e-30 {
                 return Err(FdarError::ComputationFailed {
@@ -149,6 +159,7 @@ pub fn generic_counterfactual(
                 .collect();
             Ok(build_counterfactual_result(
                 model,
+                z,
                 observation,
                 original_scores,
                 final_scores,
@@ -164,6 +175,7 @@ pub fn generic_counterfactual(
             let (final_scores, _pred, found) = counterfactual_gd_search(
                 model,
                 &original_scores,
+                z,
                 max_iter,
                 ncomp,
                 |pred: f64| {
@@ -178,6 +190,7 @@ pub fn generic_counterfactual(
             );
             Ok(build_counterfactual_result(
                 model,
+                z,
                 observation,
                 original_scores,
                 final_scores,
@@ -192,6 +205,7 @@ pub fn generic_counterfactual(
             let (final_scores, _pred, found) = counterfactual_gd_search(
                 model,
                 &original_scores,
+                z,
                 max_iter,
                 ncomp,
                 |pred| (pred.round() - original_class).abs() > 0.5,
@@ -204,6 +218,7 @@ pub fn generic_counterfactual(
             );
             Ok(build_counterfactual_result(
                 model,
+                z,
                 observation,
                 original_scores,
                 final_scores,

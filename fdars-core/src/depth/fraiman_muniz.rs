@@ -1,6 +1,8 @@
 //! Fraiman-Muniz depth measures.
 
+use super::checks::{DepthInput, Values};
 use crate::dim::Dim;
+use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 use crate::streaming_depth::{SortedReferenceState, StreamingDepth, StreamingFraimanMuniz};
 
@@ -51,9 +53,63 @@ pub(crate) fn fraiman_muniz_1d(data_obj: &FdMatrix, data_ori: &FdMatrix, scale: 
 /// * `data_ori` - Reference data
 /// * `scale` - Whether to scale the depth values
 /// * `dim` - Dimensionality selector ([`Dim::One`] or [`Dim::Two`])
+///
+/// # Invalid input
+///
+/// Curves on a different grid than the reference or a NaN in the reference make every depth NaN.
+/// A NaN in an object makes its own depth NaN. [`try_fraiman_muniz`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fraiman_muniz(data_obj: &FdMatrix, data_ori: &FdMatrix, scale: bool, dim: Dim) -> Vec<f64> {
     match dim {
-        Dim::One | Dim::Two => fraiman_muniz_1d(data_obj, data_ori, scale),
+        Dim::One | Dim::Two => {
+            fm_input(data_obj, data_ori).depths(|| fraiman_muniz_1d(data_obj, data_ori, scale))
+        }
+    }
+}
+
+fn fm_input<'a>(obj: &'a FdMatrix, ori: &'a FdMatrix) -> DepthInput<'a> {
+    DepthInput {
+        obj,
+        ori,
+        min_ref: 1,
+        values: Values::Ordered,
+        params: Ok(()),
+    }
+}
+
+/// Fallible counterpart of [`fraiman_muniz`]: same depths on valid input, an error where [`fraiman_muniz`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
+///   or there are too few reference curves.
+/// * [`FdarError::InvalidParameter`] if a value is NaN.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{fraiman_muniz, try_fraiman_muniz};
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// let shorter = FdMatrix::zeros(2, 9);
+/// assert_eq!(try_fraiman_muniz(&data, &data, true, Dim::One).unwrap(), fraiman_muniz(&data, &data, true, Dim::One));
+/// assert!(try_fraiman_muniz(&shorter, &data, true, Dim::One).is_err());
+/// assert!(fraiman_muniz(&shorter, &data, true, Dim::One).iter().all(|d| d.is_nan()));
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_fraiman_muniz(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    scale: bool,
+    dim: Dim,
+) -> Result<Vec<f64>, FdarError> {
+    match dim {
+        Dim::One | Dim::Two => {
+            fm_input(data_obj, data_ori).try_depths(|| fraiman_muniz_1d(data_obj, data_ori, scale))
+        }
     }
 }

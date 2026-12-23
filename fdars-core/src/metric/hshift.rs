@@ -1,9 +1,12 @@
 //! Horizontal shift semimetric for functional data.
 
 use crate::dim::Dim;
+use crate::error::FdarError;
+use crate::grid::validate_weight_grid;
 use crate::helpers::simpsons_weights;
 use crate::matrix::FdMatrix;
 
+use super::checks::Distances;
 use super::{cross_distance_matrix, self_distance_matrix};
 
 /// Compute weighted L2 distance at a given horizontal shift.
@@ -80,15 +83,63 @@ pub(crate) fn hshift_cross_1d(
 /// H-shift self-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `hshift_self_1d`; `dim` makes intent explicit.
+///
+/// Curves on different grids or `argvals` that are not an increasing grid of this length
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_hshift_self`] returns an error instead.
 pub fn hshift_self(data: &FdMatrix, argvals: &[f64], max_shift: usize, dim: Dim) -> FdMatrix {
-    match dim {
+    Distances::within(data, validate_weight_grid(argvals, data.ncols())).matrix(|| match dim {
         Dim::One | Dim::Two => hshift_self_1d(data, argvals, max_shift),
-    }
+    })
+}
+
+/// Fallible counterpart of [`hshift_self`]: same distances on valid input, an error where [`hshift_self`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
+///   or `argvals` is not increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{hshift_self, try_hshift_self};
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let t: Vec<f64> = (0..10).map(|j| j as f64 / 9.0).collect();
+/// let d = try_hshift_self(&data, &t, 3, Dim::One).unwrap();
+/// assert_eq!(d, hshift_self(&data, &t, 3, Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_hshift_self(&bad, &t, 3, Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_hshift_self(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_shift: usize,
+    dim: Dim,
+) -> Result<FdMatrix, FdarError> {
+    Distances::within(data, validate_weight_grid(argvals, data.ncols())).try_matrix(
+        "hshift_self",
+        || match dim {
+            Dim::One | Dim::Two => hshift_self_1d(data, argvals, max_shift),
+        },
+    )
 }
 
 /// H-shift cross-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `hshift_cross_1d`; `dim` makes intent explicit.
+///
+/// Curves on different grids or `argvals` that are not an increasing grid of this length
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_hshift_cross`] returns an error instead.
 pub fn hshift_cross(
     data1: &FdMatrix,
     data2: &FdMatrix,
@@ -96,7 +147,48 @@ pub fn hshift_cross(
     max_shift: usize,
     dim: Dim,
 ) -> FdMatrix {
-    match dim {
-        Dim::One | Dim::Two => hshift_cross_1d(data1, data2, argvals, max_shift),
-    }
+    Distances::between_aligned(data1, data2, validate_weight_grid(argvals, data1.ncols())).matrix(
+        || match dim {
+            Dim::One | Dim::Two => hshift_cross_1d(data1, data2, argvals, max_shift),
+        },
+    )
+}
+
+/// Fallible counterpart of [`hshift_cross`]: same distances on valid input, an error where [`hshift_cross`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
+///   or `argvals` is not increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{hshift_cross, try_hshift_cross};
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let t: Vec<f64> = (0..10).map(|j| j as f64 / 9.0).collect();
+/// let d = try_hshift_cross(&data, &data, &t, 3, Dim::One).unwrap();
+/// assert_eq!(d, hshift_cross(&data, &data, &t, 3, Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_hshift_cross(&data, &bad, &t, 3, Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_hshift_cross(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    argvals: &[f64],
+    max_shift: usize,
+    dim: Dim,
+) -> Result<FdMatrix, FdarError> {
+    Distances::between_aligned(data1, data2, validate_weight_grid(argvals, data1.ncols()))
+        .try_matrix("hshift_cross", || match dim {
+            Dim::One | Dim::Two => hshift_cross_1d(data1, data2, argvals, max_shift),
+        })
 }

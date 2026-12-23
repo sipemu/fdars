@@ -43,7 +43,9 @@ pub use crate::explain_generic::{FpcPredictor, TaskType};
 // Depth functions.
 pub use crate::depth::{
     band, fraiman_muniz, functional_spatial, modal, modal_depth_generic, modified_band,
-    random_projection, random_tukey, rpd_depth,
+    random_projection, random_tukey, rpd_depth, try_band, try_fraiman_muniz,
+    try_functional_spatial, try_modal, try_modal_depth_generic, try_modified_band,
+    try_random_projection, try_random_tukey, try_rpd_depth,
 };
 
 // Metric functions

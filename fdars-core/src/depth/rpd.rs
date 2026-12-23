@@ -5,7 +5,10 @@
 //! `nderiv`, and standard random projection depth is computed on the
 //! augmented representation.
 
+use super::checks::{check_nproj, DepthInput, Values};
 use crate::dim::Dim;
+use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 
 /// Compute RPD depth for 1D functional data.
@@ -52,6 +55,8 @@ pub(crate) fn rpd_depth_1d(
 /// The 2D path never diverged from the 1D one, so both [`Dim`] arms forward to
 /// `rpd_depth_1d`. The `dim` argument makes caller intent explicit. Use
 /// [`rpd_depth_1d_seeded`] for reproducible results.
+///
+/// Invalid input is treated as in [`rpd_depth_1d_seeded`]; [`try_rpd_depth`] returns an error.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn rpd_depth(
     data_obj: &FdMatrix,
@@ -66,12 +71,148 @@ pub fn rpd_depth(
     }
 }
 
+/// Fallible counterpart of [`rpd_depth`]: an error where [`rpd_depth`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
+///   or there are too few reference curves.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `nproj` is 0, or
+///   `nderiv` is not smaller than the number of points.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::try_rpd_depth;
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// let t: Vec<f64> = (0..10).map(|j| j as f64 / 9.0).collect();
+/// assert_eq!(try_rpd_depth(&data, &data, &t, 20, 1, Dim::One).unwrap().len(), 5);
+/// assert!(try_rpd_depth(&data, &data, &t, 20, 10, Dim::One).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_rpd_depth(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    argvals: &[f64],
+    nproj: usize,
+    nderiv: usize,
+    dim: Dim,
+) -> Result<Vec<f64>, FdarError> {
+    match dim {
+        Dim::One | Dim::Two => {
+            try_rpd_depth_1d_seeded(data_obj, data_ori, argvals, nproj, nderiv, None)
+        }
+    }
+}
+
 /// Compute RPD depth with optional seed for reproducibility.
 ///
 /// See `rpd_depth_1d` for details. When `seed` is `Some`, the random
 /// projections are generated deterministically.
+///
+/// # Invalid input
+///
+/// Curves on a different grid than the reference, `argvals` of the wrong length or not finite
+/// (used for `nderiv > 0`), or a NaN or infinite value in the reference make every depth NaN.
+/// Such a value in an object makes its own depth NaN. `nproj = 0` gives an empty result, and
+/// `nderiv` not smaller than the number of points gives zeros. [`try_rpd_depth_1d_seeded`]
+/// returns an error in all these cases.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn rpd_depth_1d_seeded(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    argvals: &[f64],
+    nproj: usize,
+    nderiv: usize,
+    seed: Option<u64>,
+) -> Vec<f64> {
+    if nproj == 0 {
+        return Vec::new();
+    }
+    rpd_input(data_obj, data_ori, argvals, nproj, nderiv)
+        .depths(|| rpd_depths(data_obj, data_ori, argvals, nproj, nderiv, seed))
+}
+
+fn rpd_input<'a>(
+    obj: &'a FdMatrix,
+    ori: &'a FdMatrix,
+    argvals: &[f64],
+    nproj: usize,
+    nderiv: usize,
+) -> DepthInput<'a> {
+    DepthInput {
+        obj,
+        ori,
+        min_ref: 1,
+        values: Values::Finite,
+        params: check_nproj(nproj).and_then(|()| check_rpd_grid(argvals, obj.ncols(), nderiv)),
+    }
+}
+
+/// The grid only enters through the finite differences.
+fn check_rpd_grid(argvals: &[f64], m: usize, nderiv: usize) -> Result<(), FdarError> {
+    if nderiv == 0 {
+        return Ok(());
+    }
+    if argvals.len() != m {
+        return Err(FdarError::InvalidDimension {
+            parameter: "argvals",
+            expected: format!("{m} elements (matching data columns)"),
+            actual: format!("{} elements", argvals.len()),
+        });
+    }
+    check_finite_input(argvals, "argvals")
+}
+
+/// Fallible counterpart of [`rpd_depth_1d_seeded`]: same depths on valid input, an error where [`rpd_depth_1d_seeded`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
+///   or there are too few reference curves.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `nproj` is 0, or
+///   `nderiv` is not smaller than the number of points.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{rpd_depth_1d_seeded, try_rpd_depth_1d_seeded};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let values = (0..50).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 5, 10).unwrap();
+/// let t: Vec<f64> = (0..10).map(|j| j as f64 / 9.0).collect();
+/// let depths = try_rpd_depth_1d_seeded(&data, &data, &t, 20, 1, Some(1)).unwrap();
+/// assert_eq!(depths, rpd_depth_1d_seeded(&data, &data, &t, 20, 1, Some(1)));
+/// assert!(try_rpd_depth_1d_seeded(&data, &data, &t[1..], 20, 1, Some(1)).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_rpd_depth_1d_seeded(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    argvals: &[f64],
+    nproj: usize,
+    nderiv: usize,
+    seed: Option<u64>,
+) -> Result<Vec<f64>, FdarError> {
+    let m = data_obj.ncols();
+    let mut input = rpd_input(data_obj, data_ori, argvals, nproj, nderiv);
+    if input.params.is_ok() && m <= nderiv {
+        input.params = Err(FdarError::InvalidParameter {
+            parameter: "nderiv",
+            message: format!("must be smaller than the number of points {m}, got {nderiv}"),
+        });
+    }
+    input.try_depths(|| rpd_depths(data_obj, data_ori, argvals, nproj, nderiv, seed))
+}
+
+fn rpd_depths(
     data_obj: &FdMatrix,
     data_ori: &FdMatrix,
     argvals: &[f64],

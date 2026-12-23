@@ -6,9 +6,11 @@ use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
+use super::checks::{check_same_columns, check_user_weights, mark_curves};
 use super::{lp_weighted_distance, merge_weights};
 use crate::error::FdarError;
-use crate::helpers::{lp_order_is_valid, validate_lp_order};
+use crate::helpers::validate_lp_order;
+use crate::new_data::nan_matrix;
 
 /// Domain specification for the Lp metric dispatchers [`lp_self`] / [`lp_cross`].
 ///
@@ -50,7 +52,10 @@ pub enum LpDomain<'a> {
 /// * `p ≤ 0`, `-∞` or NaN — invalid: every entry of the returned matrix is NaN.
 ///   Use [`try_lp_self`] to get an [`FdarError::InvalidParameter`] instead.
 ///
-/// Inconsistent dimensions give an empty `0 × 0` matrix ([`try_lp_self`] errors).
+/// # Invalid input
+/// A grid that does not match the number of columns, or `user_weights` with a length other than
+/// 0 or the number of grid points, make every distance NaN ([`try_lp_self`] errors). A NaN in a
+/// curve makes the distances of this curve NaN. No curves give an empty `0 × 0` matrix.
 ///
 /// # Arguments
 /// * `data` - Functional data matrix
@@ -77,6 +82,12 @@ pub enum LpDomain<'a> {
 /// ```
 #[must_use]
 pub fn lp_self(data: &FdMatrix, domain: LpDomain<'_>, p: f64, user_weights: &[f64]) -> FdMatrix {
+    if data.is_empty() {
+        return FdMatrix::zeros(0, 0);
+    }
+    if check_lp(data, data, &domain, p, user_weights).is_err() {
+        return nan_matrix(data.nrows(), data.nrows());
+    }
     let mut dist = match domain {
         LpDomain::OneD { argvals } => lp_self_1d_impl(data, argvals, p, user_weights),
         LpDomain::TwoD {
@@ -84,9 +95,7 @@ pub fn lp_self(data: &FdMatrix, domain: LpDomain<'_>, p: f64, user_weights: &[f6
             argvals_t,
         } => lp_self_2d_impl(data, argvals_s, argvals_t, p, user_weights),
     };
-    if !lp_order_is_valid(p) {
-        dist.as_mut_slice().fill(f64::NAN);
-    }
+    mark_curves(&mut dist, data, data, |v| !v.is_nan());
     dist
 }
 
@@ -98,7 +107,8 @@ pub fn lp_self(data: &FdMatrix, domain: LpDomain<'_>, p: f64, user_weights: &[f6
 ///
 /// The order `p` is treated as in [`lp_self`]: `p = f64::INFINITY` is the unweighted sup
 /// distance over the grid, `0 < p < 1` a quasi-metric, and an invalid `p` (`≤ 0`, `-∞`,
-/// NaN) gives an all-NaN matrix — use [`try_lp_cross`] for an error instead.
+/// NaN) gives an all-NaN matrix — use [`try_lp_cross`] for an error instead. The same holds
+/// for the other invalid input listed there, and for curves on different grids.
 ///
 /// # Arguments
 /// * `data1` - First dataset matrix
@@ -114,6 +124,12 @@ pub fn lp_cross(
     p: f64,
     user_weights: &[f64],
 ) -> FdMatrix {
+    if data1.is_empty() || data2.is_empty() {
+        return FdMatrix::zeros(0, 0);
+    }
+    if check_lp(data1, data2, &domain, p, user_weights).is_err() {
+        return nan_matrix(data1.nrows(), data2.nrows());
+    }
     match domain {
         LpDomain::OneD { argvals } => lp_cross_1d_impl(data1, data2, argvals, p, user_weights),
         LpDomain::TwoD {
@@ -123,8 +139,22 @@ pub fn lp_cross(
     }
 }
 
-/// Number of grid points implied by `domain`, or an error naming the bad grid.
-fn lp_domain_points(domain: &LpDomain<'_>, ncols: usize) -> Result<usize, FdarError> {
+/// Checks of the parameters shared by all entry points.
+fn check_lp(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    domain: &LpDomain<'_>,
+    p: f64,
+    user_weights: &[f64],
+) -> Result<(), FdarError> {
+    validate_lp_order(p)?;
+    check_same_columns(data1, data2)?;
+    check_lp_domain(domain, data1.ncols())?;
+    check_user_weights(user_weights, data1.ncols())
+}
+
+/// Require `domain` to have `ncols` grid points; the error names the bad grid.
+fn check_lp_domain(domain: &LpDomain<'_>, ncols: usize) -> Result<(), FdarError> {
     let (parameter, n_points) = match domain {
         LpDomain::OneD { argvals } => ("argvals", argvals.len()),
         LpDomain::TwoD {
@@ -139,7 +169,7 @@ fn lp_domain_points(domain: &LpDomain<'_>, ncols: usize) -> Result<usize, FdarEr
             actual: n_points.to_string(),
         });
     }
-    Ok(n_points)
+    Ok(())
 }
 
 /// Fallible counterpart of [`lp_self`].
@@ -151,7 +181,10 @@ fn lp_domain_points(domain: &LpDomain<'_>, ncols: usize) -> Result<usize, FdarEr
 ///
 /// # Errors
 /// * [`FdarError::InvalidParameter`] — `p ≤ 0`, `p = -∞` or `p` is NaN.
-/// * [`FdarError::InvalidDimension`] — the grid size does not match `data.ncols()`.
+/// * [`FdarError::InvalidDimension`] — the grid size does not match `data.ncols()`, or
+///   `user_weights` is neither empty nor of this length.
+///
+/// NaN in a curve is not an error; its distances are NaN.
 ///
 /// # Examples
 /// ```
@@ -172,8 +205,7 @@ pub fn try_lp_self(
     p: f64,
     user_weights: &[f64],
 ) -> Result<FdMatrix, FdarError> {
-    validate_lp_order(p)?;
-    lp_domain_points(&domain, data.ncols())?;
+    check_lp(data, data, &domain, p, user_weights)?;
     Ok(lp_self(data, domain, p, user_weights))
 }
 
@@ -184,7 +216,10 @@ pub fn try_lp_self(
 /// # Errors
 /// * [`FdarError::InvalidParameter`] — `p ≤ 0`, `p = -∞` or `p` is NaN.
 /// * [`FdarError::InvalidDimension`] — `data1` and `data2` have different numbers of
-///   columns, or the grid size does not match them.
+///   columns, the grid size does not match them, or `user_weights` is neither empty nor of
+///   this length.
+///
+/// NaN in a curve is not an error; its distances are NaN.
 ///
 /// # Examples
 /// ```
@@ -206,15 +241,7 @@ pub fn try_lp_cross(
     p: f64,
     user_weights: &[f64],
 ) -> Result<FdMatrix, FdarError> {
-    validate_lp_order(p)?;
-    if data2.ncols() != data1.ncols() {
-        return Err(FdarError::InvalidDimension {
-            parameter: "data2",
-            expected: format!("{} columns (as data1)", data1.ncols()),
-            actual: data2.ncols().to_string(),
-        });
-    }
-    lp_domain_points(&domain, data1.ncols())?;
+    check_lp(data1, data2, &domain, p, user_weights)?;
     Ok(lp_cross(data1, data2, domain, p, user_weights))
 }
 

@@ -6,8 +6,10 @@
 
 use crate::basis::{fdata_to_basis, ProjectionBasisType};
 use crate::dim::Dim;
+use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 
+use super::checks::{check_points, Distances};
 use super::{cross_distance_matrix, self_distance_matrix};
 
 /// Euclidean distance between two rows of an `FdMatrix`.
@@ -147,6 +149,10 @@ pub(crate) fn basis_coef_cross_1d(
 /// Basis-coefficient self-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `basis_coef_self_1d`; `dim` makes intent explicit.
+///
+/// Curves on different grids, `argvals` of the wrong length or a failed projection
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_basis_coef_self`] returns an error instead.
 pub fn basis_coef_self(
     data: &FdMatrix,
     argvals: &[f64],
@@ -154,14 +160,61 @@ pub fn basis_coef_self(
     basis_type: ProjectionBasisType,
     dim: Dim,
 ) -> FdMatrix {
-    match dim {
+    Distances::within(data, check_points(argvals, data.ncols(), "argvals")).matrix(|| match dim {
         Dim::One | Dim::Two => basis_coef_self_1d(data, argvals, nbasis, basis_type),
-    }
+    })
+}
+
+/// Fallible counterpart of [`basis_coef_self`]: same distances on valid input, an error where [`basis_coef_self`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
+///   or an `argvals` value is
+/// * [`FdarError::ComputationFailed`] if the projection onto the basis fails.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{basis_coef_self, try_basis_coef_self};
+/// use fdars_core::basis::ProjectionBasisType;
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let t: Vec<f64> = (0..10).map(|j| j as f64 / 9.0).collect();
+/// let d = try_basis_coef_self(&data, &t, 5, ProjectionBasisType::Fourier, Dim::One).unwrap();
+/// assert_eq!(d, basis_coef_self(&data, &t, 5, ProjectionBasisType::Fourier, Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_basis_coef_self(&bad, &t, 5, ProjectionBasisType::Fourier, Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_basis_coef_self(
+    data: &FdMatrix,
+    argvals: &[f64],
+    nbasis: usize,
+    basis_type: ProjectionBasisType,
+    dim: Dim,
+) -> Result<FdMatrix, FdarError> {
+    Distances::within(data, check_points(argvals, data.ncols(), "argvals")).try_matrix(
+        "basis_coef_self",
+        || match dim {
+            Dim::One | Dim::Two => basis_coef_self_1d(data, argvals, nbasis, basis_type),
+        },
+    )
 }
 
 /// Basis-coefficient cross-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `basis_coef_cross_1d`; `dim` makes intent explicit.
+///
+/// Curves on different grids, `argvals` of the wrong length or a failed projection
+/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// NaN. [`try_basis_coef_cross`] returns an error instead.
 pub fn basis_coef_cross(
     data1: &FdMatrix,
     data2: &FdMatrix,
@@ -170,7 +223,58 @@ pub fn basis_coef_cross(
     basis_type: ProjectionBasisType,
     dim: Dim,
 ) -> FdMatrix {
-    match dim {
+    Distances::between_aligned(
+        data1,
+        data2,
+        check_points(argvals, data1.ncols(), "argvals"),
+    )
+    .matrix(|| match dim {
         Dim::One | Dim::Two => basis_coef_cross_1d(data1, data2, argvals, nbasis, basis_type),
-    }
+    })
+}
+
+/// Fallible counterpart of [`basis_coef_cross`]: same distances on valid input, an error where [`basis_coef_cross`]
+/// returns NaN.
+///
+/// # Errors
+///
+/// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
+/// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
+///   or an `argvals` value is
+/// * [`FdarError::ComputationFailed`] if the projection onto the basis fails.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::dim::Dim;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::metric::{basis_coef_cross, try_basis_coef_cross};
+/// use fdars_core::basis::ProjectionBasisType;
+///
+/// let values = (0..40).map(|i| (i as f64 * 0.7).sin()).collect();
+/// let data = FdMatrix::from_column_major(values, 4, 10).unwrap();
+/// let t: Vec<f64> = (0..10).map(|j| j as f64 / 9.0).collect();
+/// let d = try_basis_coef_cross(&data, &data, &t, 5, ProjectionBasisType::Fourier, Dim::One).unwrap();
+/// assert_eq!(d, basis_coef_cross(&data, &data, &t, 5, ProjectionBasisType::Fourier, Dim::One));
+/// let mut bad = data.clone();
+/// bad[(1, 2)] = f64::NAN;
+/// assert!(try_basis_coef_cross(&data, &bad, &t, 5, ProjectionBasisType::Fourier, Dim::One).is_err());
+/// ```
+#[must_use = "distance matrix should not be discarded"]
+pub fn try_basis_coef_cross(
+    data1: &FdMatrix,
+    data2: &FdMatrix,
+    argvals: &[f64],
+    nbasis: usize,
+    basis_type: ProjectionBasisType,
+    dim: Dim,
+) -> Result<FdMatrix, FdarError> {
+    Distances::between_aligned(
+        data1,
+        data2,
+        check_points(argvals, data1.ncols(), "argvals"),
+    )
+    .try_matrix("basis_coef_cross", || match dim {
+        Dim::One | Dim::Two => basis_coef_cross_1d(data1, data2, argvals, nbasis, basis_type),
+    })
 }
