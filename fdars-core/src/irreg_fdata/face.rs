@@ -27,6 +27,7 @@ use crate::grid::fpca_weights;
 use crate::irreg_fdata::kernels::kernel_gaussian;
 use crate::irreg_fdata::smoothing::sym_cov_irreg;
 use crate::irreg_fdata::{mean_irreg, IrregFdata, KernelType};
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::pace_fpca::{pace_fpca, PaceFpcaConfig, PaceFpcaResult};
 use nalgebra::DMatrix;
@@ -47,6 +48,34 @@ fn validate_grid(grid: &[f64]) -> Result<(), FdarError> {
         });
     }
     Ok(())
+}
+
+/// Require a covariance at every pair of points. With finite values it is NaN exactly where no curve
+/// has observations near both points.
+fn check_covered(
+    cov: &FdMatrix,
+    s_grid: &[f64],
+    t_grid: &[f64],
+    bandwidth: f64,
+    operation: &'static str,
+) -> Result<(), FdarError> {
+    let mut gaps = (0..s_grid.len())
+        .flat_map(|i| (0..t_grid.len()).map(move |j| (i, j)))
+        .filter(|&(i, j)| cov[(i, j)].is_nan());
+    let Some((i, j)) = gaps.next() else {
+        return Ok(());
+    };
+    Err(FdarError::ComputationFailed {
+        operation,
+        detail: format!(
+            "no curve has observations near both points of ({}, {}) and {} other pairs of grid \
+             points (bandwidth {bandwidth}), so the data do not determine the covariance there; use \
+             a larger bandwidth or a smaller grid",
+            s_grid[i],
+            t_grid[j],
+            gaps.count()
+        ),
+    })
 }
 
 /// Project a symmetric surface to the nearest PSD matrix under the functional
@@ -114,6 +143,11 @@ fn psd_project(cov: &FdMatrix, grid: &[f64]) -> Result<FdMatrix, FdarError> {
 /// has fewer than 2 points or is not strictly increasing, or the `bandwidth` is
 /// not finite and strictly positive. Inputs are validated **before** calling
 /// [`cov_irreg`](crate::irreg_fdata::cov_irreg), which panics on malformed dimensions.
+/// Returns [`FdarError::InvalidParameter`] if a value of `ifd` is not finite, and
+/// [`FdarError::ComputationFailed`] if no curve has observations near both points of a pair of grid
+/// points (all Gaussian weights are 0, from about 38 bandwidths): the data say nothing about the
+/// covariance there. [`cov_irreg`](crate::irreg_fdata::cov_irreg)
+/// gives the surface with NaN at these pairs.
 ///
 /// # Examples
 ///
@@ -149,7 +183,11 @@ pub fn face_covariance(
         });
     }
 
+    check_finite_input(&ifd.argvals, "ifd.argvals")?;
+    check_finite_input(&ifd.values, "ifd.values")?;
+
     let raw_cov = sym_cov_irreg(ifd, grid, bandwidth);
+    check_covered(&raw_cov, grid, grid, bandwidth, "face_covariance")?;
     let smooth_cov = gaussian_smooth_cov(&raw_cov, grid, bandwidth);
     psd_project(&smooth_cov, grid)
 }
@@ -235,35 +273,12 @@ fn cross_cov_surface(
                     }
                 }
             }
-            data[si + ti * ns] = if sum_w > 0.0 { sum_p / sum_w } else { 0.0 };
+            data[si + ti * ns] = if sum_w > 0.0 { sum_p / sum_w } else { f64::NAN };
         }
     }
     FdMatrix::from_column_major(data, ns, nt).expect("dimension invariant: ns*nt")
 }
 
-/// Multivariate FACE (`mfaces`) block covariance across `P >= 2` sparse variables.
-///
-/// Given `P` sparse variables observed on the **same** `n` subjects (one
-/// `IrregFdata` and one evaluation grid per variable), returns the
-/// `(G_total × G_total)` block covariance: diagonal blocks are each variable's
-/// [`face_covariance`], off-diagonal blocks are the kernel-smoothed cross-variable
-/// covariance (symmetric by construction). See [`MfaceCovResult`] for the layout.
-///
-/// # Divergence from `mfaces`
-///
-/// Like [`face_covariance`], this is a kernel-sandwich approximation of the R
-/// `mfaces` penalized-spline multivariate FACE — matched by capability (a joint
-/// block covariance across simultaneously-observed sparse variables), not by exact
-/// internals.
-///
-/// # Errors
-///
-/// Returns [`FdarError`] if fewer than 2 variables are supplied, `variables` and
-/// `grids` have different lengths, the variables have differing observation counts,
-/// any grid has fewer than 2 points, or the `bandwidth` is not finite and strictly
-/// positive. Returns [`FdarError::ComputationFailed`] if the `G_total²` block
-/// allocation would overflow `usize`.
-#[must_use = "mface_covariance returns the block covariance; ignoring it wastes the computation"]
 /// Fill diagonal blocks of the block covariance matrix with per-variable FACE covariance.
 #[allow(clippy::too_many_arguments)]
 fn fill_diag_blocks(
@@ -300,7 +315,7 @@ fn fill_offdiag_blocks(
     g_total: usize,
     n: usize,
     bandwidth: f64,
-) {
+) -> Result<(), FdarError> {
     for p in 0..p_count {
         for q in (p + 1)..p_count {
             let cross = cross_cov_surface(
@@ -315,6 +330,7 @@ fn fill_offdiag_blocks(
                 &grids[q],
                 bandwidth,
             );
+            check_covered(&cross, &grids[p], &grids[q], bandwidth, "mface_covariance")?;
             let op = offsets[p];
             let oq = offsets[q];
             let gp = grids[p].len();
@@ -328,8 +344,33 @@ fn fill_offdiag_blocks(
             }
         }
     }
+    Ok(())
 }
 
+/// Multivariate FACE (`mfaces`) block covariance across `P >= 2` sparse variables.
+///
+/// Given `P` sparse variables observed on the **same** `n` subjects (one
+/// `IrregFdata` and one evaluation grid per variable), returns the
+/// `(G_total × G_total)` block covariance: diagonal blocks are each variable's
+/// [`face_covariance`], off-diagonal blocks are the kernel-smoothed cross-variable
+/// covariance (symmetric by construction). See [`MfaceCovResult`] for the layout.
+///
+/// # Divergence from `mfaces`
+///
+/// Like [`face_covariance`], this is a kernel-sandwich approximation of the R
+/// `mfaces` penalized-spline multivariate FACE — matched by capability (a joint
+/// block covariance across simultaneously-observed sparse variables), not by exact
+/// internals.
+///
+/// # Errors
+///
+/// Returns [`FdarError`] if fewer than 2 variables are supplied, `variables` and
+/// `grids` have different lengths, the variables have differing observation counts,
+/// any grid has fewer than 2 points, or the `bandwidth` is not finite and strictly
+/// positive. Returns [`FdarError::ComputationFailed`] if the `G_total²` block
+/// allocation would overflow `usize`, or if a pair of grid points has no subject with observations
+/// near both, within a variable (see [`face_covariance`]) or across two.
+#[must_use = "mface_covariance returns the block covariance; ignoring it wastes the computation"]
 pub fn mface_covariance(
     variables: &[IrregFdata],
     grids: &[Vec<f64>],
@@ -425,7 +466,7 @@ pub fn mface_covariance(
         g_total,
         n,
         bandwidth,
-    );
+    )?;
 
     let block_cov = FdMatrix::from_column_major(block_data, g_total, g_total).map_err(|e| {
         FdarError::ComputationFailed {
@@ -449,6 +490,8 @@ pub fn mface_covariance(
 /// [`PaceFpcaResult`] carries `fitted`, `fitted_lower`, `fitted_upper`, and
 /// `argvals`. `sigma2` (measurement-error variance) and `alpha` (band level) in
 /// the [`PaceFpcaConfig`] are the primary tuning knobs.
+///
+/// [`PaceFpcaResult::uncovered_pairs`] lists the pairs of grid points where the covariance is unknown.
 ///
 /// For the FACE covariance **surface** itself, use [`face_covariance`] separately.
 ///

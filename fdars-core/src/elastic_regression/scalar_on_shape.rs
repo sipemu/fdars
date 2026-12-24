@@ -23,6 +23,8 @@ use crate::helpers::simpsons_weights;
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use crate::smooth_basis::fourier_penalty_matrix;
+use crate::smoothing::nadaraya_watson;
+use crate::utility::{check_not_zero, check_positive};
 use crate::FdarError;
 use nalgebra::{DMatrix, DVector};
 
@@ -44,8 +46,12 @@ pub struct ScalarOnShapeResult {
     pub gammas: FdMatrix,
     /// Shape scores <q_i o gamma_i, beta>, length n.
     pub shape_scores: Vec<f64>,
-    /// Coefficients for h (index function).
+    /// Coefficients for h (index function). For [`IndexMethod::NadarayaWatson`], the kernel estimate
+    /// at the training curves.
     pub h_coefficients: Vec<f64>,
+    /// Responses without the amplitude effect that [`IndexMethod::NadarayaWatson`] smooths over
+    /// `shape_scores`, length n. Predictions for new curves need them. Empty for the other methods.
+    pub h_response: Vec<f64>,
     /// Coefficients for g (intercept link function).
     pub g_coefficients: Vec<f64>,
     /// Fitted values, length n.
@@ -100,6 +106,8 @@ fn subtract_fitted(y: &[f64], fitted: &[f64]) -> Vec<f64> {
 /// infinite values or `argvals` is not strictly increasing.
 /// Returns [`FdarError::ComputationFailed`] if the penalized regression
 /// system is singular.
+/// Returns [`FdarError::InvalidParameter`] if the bandwidth of [`IndexMethod::NadarayaWatson`] is not
+/// finite and positive, or `max_iter_outer` is 0 with this method.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn scalar_on_shape(
     data: &FdMatrix,
@@ -114,6 +122,10 @@ pub fn scalar_on_shape(
     check_finite_input(data.as_slice(), "data")?;
     check_finite_input(y, "y")?;
     validate_argvals(argvals, m)?;
+    if let IndexMethod::NadarayaWatson(bw) = config.index_method {
+        check_positive(bw, "bandwidth")?;
+        check_not_zero(config.max_iter_outer, "max_iter_outer")?;
+    }
 
     let weights = fpca_weights(argvals);
     let q_all = srsf_transform(data, argvals);
@@ -144,6 +156,7 @@ pub fn scalar_on_shape(
 
     let mut g_coefs: Vec<f64> = vec![0.0; config.g_degree];
     let mut h_coefs: Vec<f64> = vec![1.0]; // identity initial
+    let mut nw_response: Vec<f64> = Vec::new();
     let mut n_iter_inner = 0;
     let mut n_iter_outer = 0;
 
@@ -203,16 +216,9 @@ pub fn scalar_on_shape(
                 // h: nonparametric estimate via Nadaraya-Watson.
                 let g_vals_current = eval_polynomial_no_intercept(&f0, &g_coefs);
                 let h_response: Vec<f64> = subtract_fitted(y, &g_vals_current);
-                let h_vals = crate::smoothing::nadaraya_watson(
-                    &shape_scores,
-                    &h_response,
-                    &shape_scores,
-                    *bw,
-                    "gaussian",
-                )
-                .unwrap_or(h_response);
-                // Store mean as coefficient (for prediction we re-estimate).
-                h_coefs = h_vals;
+                h_coefs =
+                    nadaraya_watson(&shape_scores, &h_response, &shape_scores, *bw, "gaussian")?;
+                nw_response = h_response;
 
                 // g: regress (y - h_vals) on f0 powers (no intercept).
                 let g_response: Vec<f64> = subtract_fitted(y, &h_coefs);
@@ -242,6 +248,7 @@ pub fn scalar_on_shape(
         gammas,
         shape_scores,
         h_coefficients: h_coefs,
+        h_response: nw_response,
         g_coefficients: g_coefs,
         fitted_values,
         residuals,
@@ -266,6 +273,9 @@ pub fn scalar_on_shape(
 /// Returns [`FdarError::InvalidDimension`] if `new_data` columns or
 /// `argvals` length does not match the fitted beta length, and [`FdarError::InvalidParameter`] if
 /// `argvals` is not finite and strictly increasing.
+///
+/// With [`IndexMethod::NadarayaWatson`] the link is the kernel estimate from the training curves at
+/// the shape scores of the new ones. Far from all training scores it is the value of the nearest.
 pub fn predict_scalar_on_shape(
     fit: &ScalarOnShapeResult,
     new_data: &FdMatrix,
@@ -316,6 +326,18 @@ pub fn predict_scalar_on_shape(
             s
         })
         .collect();
+
+    if let IndexMethod::NadarayaWatson(bw) = fit.index_method {
+        let h_vals = nadaraya_watson(
+            &fit.shape_scores,
+            &fit.h_response,
+            &shape_scores,
+            bw,
+            "gaussian",
+        )?;
+        let g_vals = eval_polynomial_no_intercept(&f0, &fit.g_coefficients);
+        return Ok(h_vals.iter().zip(&g_vals).map(|(h, g)| h + g).collect());
+    }
 
     let fitted = compute_fitted_values(
         &shape_scores,
@@ -606,7 +628,8 @@ fn eval_polynomial_with_intercept(x: &[f64], coefs: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Compute fitted values from shape scores and amplitude using h and g.
+/// Compute the fitted values of the training curves, and the predictions of the parametric index
+/// methods, from shape scores and amplitude using h and g.
 fn compute_fitted_values(
     shape_scores: &[f64],
     f0: &[f64],
@@ -623,16 +646,8 @@ fn compute_fitted_values(
         }
         IndexMethod::Polynomial(_) => eval_polynomial_with_intercept(shape_scores, h_coefs),
         IndexMethod::NadarayaWatson(_) => {
-            // For NW, h_coefs stores the fitted h values from training.
-            // At prediction time we would re-estimate, but for training fitted
-            // values we use the stored values directly. For new data, we
-            // fall back to identity (scores) since the training sample is needed.
-            if h_coefs.len() == shape_scores.len() {
-                h_coefs.to_vec()
-            } else {
-                // Prediction case: use identity as fallback.
-                shape_scores.to_vec()
-            }
+            // The kernel estimate at the training curves.
+            h_coefs.to_vec()
         }
     };
 

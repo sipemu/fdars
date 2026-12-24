@@ -140,37 +140,11 @@ pub fn cov_irreg(ifd: &IrregFdata, s_grid: &[f64], t_grid: &[f64], bandwidth: f6
     if check_smoothing_input(ifd, bandwidth).is_err() {
         return nan_matrix(s_grid.len(), t_grid.len());
     }
-    cov_irreg_or(ifd, s_grid, t_grid, bandwidth, f64::NAN)
+    checked_cov_irreg(ifd, s_grid, t_grid, bandwidth)
 }
 
-/// Fallible counterpart of [`cov_irreg`]: same result on valid input.
-///
-/// # Errors
-///
-/// [`FdarError::InvalidDimension`] if `ifd` has no observations, and [`FdarError::InvalidParameter`] if
-/// the points or values of `ifd` or a grid are not finite or `bandwidth` is not finite
-/// and positive.
-pub fn try_cov_irreg(
-    ifd: &IrregFdata,
-    s_grid: &[f64],
-    t_grid: &[f64],
-    bandwidth: f64,
-) -> Result<FdMatrix, FdarError> {
-    check_smoothing_input(ifd, bandwidth)?;
-    check_finite_input(&ifd.values, "ifd.values")?;
-    check_finite_input(s_grid, "s_grid")?;
-    check_finite_input(t_grid, "t_grid")?;
-    Ok(cov_irreg(ifd, s_grid, t_grid, bandwidth))
-}
-
-/// [`cov_irreg`] with `no_weight` at the pairs of points without observations near them.
-pub(crate) fn cov_irreg_or(
-    ifd: &IrregFdata,
-    s_grid: &[f64],
-    t_grid: &[f64],
-    bandwidth: f64,
-    no_weight: f64,
-) -> FdMatrix {
+/// [`cov_irreg`] on valid input.
+fn checked_cov_irreg(ifd: &IrregFdata, s_grid: &[f64], t_grid: &[f64], bandwidth: f64) -> FdMatrix {
     let n = ifd.n_obs();
     let ns = s_grid.len();
     let nt = t_grid.len();
@@ -225,12 +199,32 @@ pub(crate) fn cov_irreg_or(
             cov[si + ti * ns] = if sum_weights > 0.0 {
                 sum_products / sum_weights
             } else {
-                no_weight
+                f64::NAN
             };
         }
     }
 
     FdMatrix::from_column_major(cov, ns, nt).expect("dimension invariant: data.len() == n * m")
+}
+
+/// Fallible counterpart of [`cov_irreg`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `ifd` has no observations, and [`FdarError::InvalidParameter`] if
+/// the points or values of `ifd` or a grid are not finite or `bandwidth` is not finite
+/// and positive.
+pub fn try_cov_irreg(
+    ifd: &IrregFdata,
+    s_grid: &[f64],
+    t_grid: &[f64],
+    bandwidth: f64,
+) -> Result<FdMatrix, FdarError> {
+    check_smoothing_input(ifd, bandwidth)?;
+    check_finite_input(&ifd.values, "ifd.values")?;
+    check_finite_input(s_grid, "s_grid")?;
+    check_finite_input(t_grid, "t_grid")?;
+    Ok(cov_irreg(ifd, s_grid, t_grid, bandwidth))
 }
 
 /// Symmetric-grid specialisation of [`cov_irreg`] for the case where `s_grid == t_grid`.
@@ -240,8 +234,8 @@ pub(crate) fn cov_irreg_or(
 /// grids, then bit-copies the mirror (`cov[ti + si*m] = val`). Upper-triangle values
 /// are bit-identical to those produced by `cov_irreg(ifd, grid, grid, bandwidth)`.
 ///
-/// Called exclusively from `face_covariance`. A pair of points without observations near it gets 0,
-/// where `cov_irreg` gives NaN.
+/// Called exclusively from `face_covariance`. A pair of points without observations near it gets NaN,
+/// as in `cov_irreg`.
 pub(crate) fn sym_cov_irreg(ifd: &IrregFdata, grid: &[f64], bandwidth: f64) -> FdMatrix {
     let n = ifd.n_obs();
     let m = grid.len();
@@ -287,7 +281,7 @@ pub(crate) fn sym_cov_irreg(ifd: &IrregFdata, grid: &[f64], bandwidth: f64) -> F
             let val = if sum_weights > 0.0 {
                 sum_products / sum_weights
             } else {
-                0.0
+                f64::NAN
             };
             cov[si + ti * m] = val;
             cov[ti + si * m] = val; // bit-copy mirror

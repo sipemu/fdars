@@ -4,7 +4,7 @@
 //!
 //! 1. **Mean:** kernel-smoothed mean µ̂(t) on the work grid via [`mean_irreg`].
 //! 2. **Covariance surface:** kernel-smoothed bivariate covariance Ĝ(s,t) via
-//!    [`cov_irreg`](crate::irreg_fdata::cov_irreg).
+//!    [`cov_irreg`].
 //! 3. **Eigendecomposition:** symmetric eigendecomposition of W^{½} Ĝ W^{½} (Simpson-weighted)
 //!    to obtain functional eigenvalues λ_k and orthonormal eigenfunctions φ_k.
 //! 4. **BLUP scores:** per-curve conditional-expectation (BLUP/PACE) scores
@@ -34,8 +34,7 @@
 use crate::error::FdarError;
 use crate::grid::fpca_weights;
 use crate::helpers::linear_interp;
-use crate::irreg_fdata::smoothing::cov_irreg_or;
-use crate::irreg_fdata::{mean_irreg, IrregFdata, KernelType};
+use crate::irreg_fdata::{cov_irreg, mean_irreg, IrregFdata, KernelType};
 use crate::iter_maybe_parallel;
 use crate::linalg::cholesky_solve;
 use crate::linalg::symmetric_eigen_checked;
@@ -121,6 +120,15 @@ pub struct PaceFpcaResult {
     pub sigma2: f64,
     /// Number of components actually extracted (may be < `config.ncomp`).
     pub ncomp: usize,
+    /// Pairs `(j, k)`, `j <= k`, of points of `argvals` where no curve has observations near both, so
+    /// the data say nothing about the covariance. It was taken as 0 there, which makes the two points
+    /// uncorrelated. "Near" means that the Gaussian weight is not 0 in floating point, up to about 38
+    /// bandwidths. At a gap shorter than that the covariance comes from the nearest observations
+    /// and is not listed, however weak the support. If the list is not empty, the eigenfunctions, scores and bands depend on this
+    /// assumption: use a larger bandwidth or a smaller work grid. (Empty if deserialized from a
+    /// version without this field, which did not report such pairs.)
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub uncovered_pairs: Vec<(usize, usize)>,
 }
 
 // ---------------------------------------------------------------------------
@@ -248,6 +256,34 @@ fn eigendecompose_cov(
 /// 5. Fitted trajectories x̂_i(t) = µ̂(t) + Σ_k ξ_ik φ_k(t).
 /// 6. Pointwise confidence bands from BLUP prediction variance.
 ///
+/// Where no curve has observations near both points of a pair, the covariance is unknown and is taken
+/// as 0. [`PaceFpcaResult::uncovered_pairs`] lists these pairs; check that it is empty. Only gaps of
+/// about 38 bandwidths or more are found this way.
+///
+/// ```
+/// use fdars_core::{pace_fpca, IrregFdata, PaceFpcaConfig};
+///
+/// // Three curves on the left half and three on the right half, none on both.
+/// let points: Vec<Vec<f64>> = (0..6).map(|i| {
+///     let start = if i < 3 { 0.0 } else { 0.8 };
+///     vec![start, start + 0.1, start + 0.2]
+/// }).collect();
+/// let values: Vec<Vec<f64>> = (0..6).map(|i| {
+///     vec![(i as f64).sin(), 0.5 + (i as f64).sin(), 1.0 + (i as f64).sin()]
+/// }).collect();
+/// let data = IrregFdata::from_lists(&points, &values);
+/// let mut config = PaceFpcaConfig {
+///     ncomp: 1,
+///     bandwidth: 0.01,
+///     work_grid: vec![0.0, 0.1, 0.2, 0.8, 0.9, 1.0],
+///     ..PaceFpcaConfig::default()
+/// };
+/// let fit = pace_fpca(&data, &config).unwrap();
+/// assert_eq!(fit.uncovered_pairs.len(), 9); // every pair across the gap
+/// config.bandwidth = 0.3;
+/// assert!(pace_fpca(&data, &config).unwrap().uncovered_pairs.is_empty());
+/// ```
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if:
@@ -271,7 +307,8 @@ pub fn pace_fpca(data: &IrregFdata, config: &PaceFpcaConfig) -> Result<PaceFpcaR
     let n = pace_fpca_validate(data, config)?;
     let m = config.work_grid.len();
 
-    let (mean, eigenvalues, eigenfunctions) = pace_fpca_smooth_moments(data, config)?;
+    let (mean, eigenvalues, eigenfunctions, uncovered_pairs) =
+        pace_fpca_smooth_moments(data, config)?;
     let actual_ncomp = eigenvalues.len();
 
     // Pre-compute the eigenfunction values on the work grid as column vectors
@@ -333,6 +370,7 @@ pub fn pace_fpca(data: &IrregFdata, config: &PaceFpcaConfig) -> Result<PaceFpcaR
         argvals: config.work_grid.clone(),
         sigma2: config.sigma2,
         ncomp: actual_ncomp,
+        uncovered_pairs,
     })
 }
 
@@ -446,6 +484,27 @@ fn pace_fpca_validate_work_grid(work_grid: &[f64]) -> Result<(), FdarError> {
     Ok(())
 }
 
+/// Mean, eigenvalues, eigenfunctions and the pairs of grid points without a covariance.
+type SmoothMoments = (Vec<f64>, Vec<f64>, FdMatrix, Vec<(usize, usize)>);
+
+/// Set the covariance to 0 where it is NaN and return these pairs `(j, k)` with `j <= k`. The mean is
+/// finite, so the values are too, and only pairs without observations near them are NaN.
+fn zero_uncovered_pairs(cov: &mut FdMatrix) -> Vec<(usize, usize)> {
+    let m = cov.nrows();
+    let mut pairs = Vec::new();
+    for j in 0..m {
+        for k in 0..m {
+            if cov[(j, k)].is_nan() {
+                cov[(j, k)] = 0.0;
+                if j <= k {
+                    pairs.push((j, k));
+                }
+            }
+        }
+    }
+    pairs
+}
+
 /// Compute kernel-smoothed mean, covariance, and eigendecomposition for `pace_fpca`.
 ///
 /// Steps 1–3 of the PACE pipeline:
@@ -453,11 +512,11 @@ fn pace_fpca_validate_work_grid(work_grid: &[f64]) -> Result<(), FdarError> {
 /// 2. Kernel-smoothed covariance surface Ĝ(s,t).
 /// 3. Symmetric eigendecomposition → eigenvalues + eigenfunctions (sign-fixed).
 ///
-/// Returns `(mean, eigenvalues, eigenfunctions)`.
+/// Returns `(mean, eigenvalues, eigenfunctions, uncovered_pairs)`.
 fn pace_fpca_smooth_moments(
     data: &IrregFdata,
     config: &PaceFpcaConfig,
-) -> Result<(Vec<f64>, Vec<f64>, FdMatrix), FdarError> {
+) -> Result<SmoothMoments, FdarError> {
     // Step 1: Kernel-smoothed mean on the work grid
     let mean = mean_irreg(
         data,
@@ -485,13 +544,8 @@ fn pace_fpca_smooth_moments(
     }
 
     // Step 2: Smoothed covariance surface on the work grid (m×m)
-    let cov = cov_irreg_or(
-        data,
-        &config.work_grid,
-        &config.work_grid,
-        config.bandwidth,
-        0.0,
-    );
+    let mut cov = cov_irreg(data, &config.work_grid, &config.work_grid, config.bandwidth);
+    let uncovered_pairs = zero_uncovered_pairs(&mut cov);
 
     // Step 3: Symmetric eigendecomposition of W^{1/2} C W^{1/2}
     //         (Simpson-weighted) → top positive eigenpairs, sign-fixed
@@ -508,7 +562,7 @@ fn pace_fpca_smooth_moments(
         });
     }
 
-    Ok((mean, eigenvalues, eigenfunctions))
+    Ok((mean, eigenvalues, eigenfunctions, uncovered_pairs))
 }
 
 /// Per-curve BLUP computation for `pace_fpca` (Steps 4–6 of the PACE pipeline).
@@ -745,6 +799,52 @@ mod tests {
             })
             .collect();
         IrregFdata::from_lists(&argvals_list, &values_list)
+    }
+
+    // -----------------------------------------------------------------------
+    // Pairs of points without observations (GH #122)
+    // -----------------------------------------------------------------------
+
+    #[test]
+    fn uncovered_pairs_are_reported_and_agree_with_cov_irreg() {
+        let points = [
+            vec![0.0, 0.1, 0.2],
+            vec![0.0, 0.2],
+            vec![0.8, 0.9],
+            vec![0.8, 1.0],
+        ];
+        let values = [
+            vec![1.0, 2.0, 1.5],
+            vec![-1.0, 0.0],
+            vec![3.0, 1.0],
+            vec![0.0, 2.0],
+        ];
+        let data = IrregFdata::from_lists(&points, &values);
+        let mut config = PaceFpcaConfig {
+            ncomp: 2,
+            bandwidth: 0.01,
+            work_grid: vec![0.0, 0.1, 0.2, 0.8, 0.9, 1.0],
+            ..PaceFpcaConfig::default()
+        };
+        let fit = pace_fpca(&data, &config).unwrap();
+        let expected: Vec<(usize, usize)> =
+            (0..3).flat_map(|j| (3..6).map(move |k| (j, k))).collect();
+        assert_eq!(fit.uncovered_pairs, expected);
+        let cov = cov_irreg(&data, &config.work_grid, &config.work_grid, 0.01);
+        for j in 0..6 {
+            for k in j..6 {
+                assert_eq!(cov[(j, k)].is_nan(), expected.contains(&(j, k)));
+            }
+        }
+        // The gap of 0.6 is now 30 bandwidths, where the weights are not 0 yet; only 0.8 is too far.
+        config.bandwidth = 0.02;
+        let fit = pace_fpca(&data, &config).unwrap();
+        assert_eq!(fit.uncovered_pairs, [(0, 5)]);
+        config.bandwidth = 0.2;
+        assert!(pace_fpca(&data, &config)
+            .unwrap()
+            .uncovered_pairs
+            .is_empty());
     }
 
     // -----------------------------------------------------------------------

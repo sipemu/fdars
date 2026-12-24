@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **`FpcPredictor::requires_scalar_covariates`** (GH #121): whether the model has no prediction without
   its scalar covariates. The default is `false`; it is `true` for a classifier fitted with covariates.
   `ClassifFit` has a field `n_scalar_covariates`.
+- **`PaceFpcaResult::uncovered_pairs`** (GH #122): the pairs of work grid points for which no curve has
+  observations near both, so that the data do not determine the covariance (all Gaussian weights
+  are 0, from about 38 bandwidths). `pace_fpca` and
+  `face_trajectory` take it as 0 there, as before; the scores and bands are unchanged.
+- **`ScalarOnShapeResult::h_response`** (GH #122): the responses that the kernel index method smooths.
+  Predictions for new curves need them.
 
 ### Fixed
 - **Classifiers no longer fall back to an arbitrary class** (GH #121).
@@ -46,6 +52,36 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     error in all classifiers. `elastic_logistic` and `conformal_elastic_logistic` reject labels other
     than -1 and 1; `conformal_logistic` and binary `conformal_generic_classification` reject labels
     other than 0 and 1.
+- **Smoothers return no made-up value where there are no data** (GH #122).
+  - `nadaraya_watson`, `local_linear` and `local_polynomial` returned 0 at a point where the kernel
+    weights summed to less than 1e-10. **With "epanechnikov" and "tricube", a point of `x_new` without
+    an observation in its window is now a `ComputationFailed` error that names the point.** With
+    the Gaussian kernel the weights only underflow, and the result is now their limit: the mean of the
+    nearest observations for Nadaraya-Watson, the line or polynomial through the nearest ones for
+    the others (an extrapolation outside the data).
+  - **Changed results:** `local_linear` and `local_polynomial` compared determinants and pivots with an
+    absolute 1e-10. On a small range of `x`, with few points in the window or from degree 2, terms were
+    dropped without notice, down to a local constant fit. The limits are now relative, and results do
+    not depend on the units of `x`. This also changes `concurrent_regression`, `scb_mean_degras`,
+    `detrend_loess`, `auto_detrend`, `decompose_additive` and `decompose_multiplicative` on a small
+    time range, and `detrend_loess` on uneven grids with few points in the window.
+  - `cv_smoother` predicted 0 for an observation whose neighbours had no weight, so
+    `optim_bandwidth` with `CvCriterion::Cv` could prefer a bandwidth far too small. Gaussian weights are
+    now compared with the largest one. With a compact kernel the score is infinite, and
+    `try_cv_smoother` returns an error with the observation.
+  - `optim_bandwidth` returned the lower end of the range if the criterion was infinite at
+    every bandwidth. `h_opt` is now NaN, and `try_optim_bandwidth` returns an error.
+  - `knn_gcv` depended on the units of `x` if neighbours were closer than 1e-10.
+  - `scalar_on_shape` with `IndexMethod::NadarayaWatson` used the responses as their own smooth (R² = 1)
+    if the bandwidth was not finite and positive. This is now an error.
+  - **Changed results:** `predict_scalar_on_shape` with this method returned the link values of the
+    training curves for new data with as many curves as the training data, and the shape score
+    itself otherwise. It now evaluates the kernel estimate at the new shape scores.
+  - `fam` and `fregre_gsam` with `ncomp = 0` replaced a component by zeros if its smoother failed, e.g.
+    for a single curve. This is now an error.
+  - `face_covariance` and `mface_covariance` took the covariance as 0 where no curve has observations
+    near both points, and smoothed these zeros into the rest of the surface. This is now a
+    `ComputationFailed` error that names the first pair. `cov_irreg` gives the surface with NaN there.
 
 ## [0.50.0] - 2026-12-24
 

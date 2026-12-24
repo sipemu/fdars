@@ -57,7 +57,7 @@ use crate::linalg::{check_finite_input, check_finite_regression};
 use crate::matrix::FdMatrix;
 use crate::new_data::check_covariate_rows;
 use crate::regression::{fdata_to_pc, FpcaResult};
-use crate::smoothing::{nadaraya_watson, optim_bandwidth, CvCriterion};
+use crate::smoothing::{nadaraya_watson, optim_bandwidth, try_optim_bandwidth, CvCriterion};
 
 // ---------------------------------------------------------------------------
 // Config types
@@ -232,7 +232,8 @@ pub struct GsamResult {
 /// the best incremental GCV improvement. This correctly interprets the count as "use
 /// the first j components" rather than the index of the single best component.
 ///
-/// Returns `Err(InvalidParameter)` if the explicitly-requested ncomp exceeds min(n,m).
+/// Returns `Err(InvalidParameter)` if the explicitly-requested ncomp exceeds min(n,m), and the error
+/// of the smoother if a component cannot be fitted in the selection, e.g. for a single curve.
 fn resolve_ncomp_additive(
     ncomp: usize,
     n: usize,
@@ -265,12 +266,17 @@ fn resolve_ncomp_additive(
                     y[i] - mu_y - prior_sum
                 })
                 .collect();
-            let bw_result =
-                optim_bandwidth(&xi_j, &partial, None, CvCriterion::Gcv, kernel, n_grid);
+            let bw_result = try_optim_bandwidth(
+                &xi_j,
+                &partial,
+                None,
+                CvCriterion::Gcv,
+                kernel,
+                n_grid.max(2),
+            )?;
             let gcv_j = bw_result.value;
             // Fit this component using the selected bandwidth
-            let fit_j = nadaraya_watson(&xi_j, &partial, &xi_j, bw_result.h_opt, kernel)
-                .unwrap_or_else(|_| vec![0.0; n]);
+            let fit_j = nadaraya_watson(&xi_j, &partial, &xi_j, bw_result.h_opt, kernel)?;
             component_fits_acc.push(fit_j);
             if gcv_j < best_gcv {
                 best_gcv = gcv_j;
@@ -345,11 +351,18 @@ fn fpc_additive_smooth(
         let h = if bandwidth > 0.0 {
             bandwidth
         } else {
-            optim_bandwidth(xi_k, &partial, None, CvCriterion::Gcv, kernel, n_grid).h_opt
+            try_optim_bandwidth(
+                xi_k,
+                &partial,
+                None,
+                CvCriterion::Gcv,
+                kernel,
+                n_grid.max(2),
+            )?
+            .h_opt
         };
         bandwidths[k] = h;
 
-        // nadaraya_watson returns Err only if bandwidth <= 0 or slices are empty; h > 0 always here.
         component_fits[k] = nadaraya_watson(xi_k, &partial, xi_k, h, kernel)?;
     }
 

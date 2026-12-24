@@ -727,6 +727,7 @@ mod tests {
             argvals,
             sigma2,
             ncomp,
+            uncovered_pairs: Vec::new(),
         }
     }
 
@@ -831,6 +832,7 @@ mod tests {
             argvals: vec![0.0],
             sigma2: 0.5,
             ncomp: 2,
+            uncovered_pairs: Vec::new(),
         };
         let res = design_criterion(&model, &[], DesignCriterion::Trajectory);
         assert!(

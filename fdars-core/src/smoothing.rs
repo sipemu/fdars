@@ -43,6 +43,322 @@ fn get_kernel(kernel_type: &str) -> fn(f64) -> f64 {
     }
 }
 
+/// A kernel, and whether it is zero outside `[-1, 1]`.
+#[derive(Clone, Copy)]
+struct Kernel {
+    weight: fn(f64) -> f64,
+    compact: bool,
+}
+
+impl Kernel {
+    fn new(kernel_type: &str) -> Self {
+        let name = kernel_type.to_lowercase();
+        Self {
+            weight: get_kernel(kernel_type),
+            compact: matches!(
+                name.as_str(),
+                "epanechnikov" | "epan" | "tricube" | "tri-cube"
+            ),
+        }
+    }
+
+    /// Logarithms of the kernel weights at `x0` relative to the largest one, `-inf` for a point
+    /// outside a compact kernel. They do not underflow. `None` if no point has weight.
+    fn log_weights(self, x: &[f64], x0: f64, bandwidth: f64) -> Option<Vec<f64>> {
+        let distance = |&xi: &f64| (xi - x0).abs();
+        if self.compact {
+            let mut lw: Vec<f64> = x
+                .iter()
+                .map(|xi| (self.weight)(distance(xi) / bandwidth).ln())
+                .collect();
+            let largest = lw.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            for v in &mut lw {
+                *v -= largest;
+                if *v < SMALLEST_COMPACT_WEIGHT.ln() {
+                    *v = f64::NEG_INFINITY;
+                }
+            }
+            return largest.is_finite().then_some(lw);
+        }
+        let nearest = x.iter().map(distance).fold(f64::INFINITY, f64::min);
+        let log_weight = |xi: &f64| {
+            let d = distance(xi);
+            if d == nearest {
+                return 0.0;
+            }
+            // Written as a product, which stays accurate for a large d / bandwidth.
+            let lw = -0.5 * ((d - nearest) / bandwidth) * ((d + nearest) / bandwidth);
+            if lw.is_nan() {
+                f64::NEG_INFINITY
+            } else {
+                lw
+            }
+        };
+        (!x.is_empty()).then(|| x.iter().map(log_weight).collect())
+    }
+}
+
+/// Sums of weights below this are not used directly, because products of them can underflow.
+const SMALLEST_WEIGHT_SUM: f64 = 1e-100;
+
+/// Relative weight below which a point counts as outside the window of a compact kernel. A point on
+/// the edge has weight 0 or, by rounding, about 1e-16.
+const SMALLEST_COMPACT_WEIGHT: f64 = 1e-14;
+
+/// Smallest part of a sum of squares that has to be left after regression on the lower powers. It
+/// has no units, and rounding errors are far below it.
+const MIN_LEFT_AFTER_REGRESSION: f64 = 1e-10;
+
+/// If the points away from `x0` have less than this part of the weight, the fit at `x0` is the mean
+/// of the values there, up to rounding.
+const NEGLIGIBLE_WEIGHT: f64 = 1e-16;
+
+/// Weighted polynomial fit at `x0` from the logarithms of the weights, and the degree reached: at
+/// most the number of different points with weight minus one.
+///
+/// The basis polynomials are `1, (x - z0), (x - z0) (x - z1), ...` with the points `z0, z1, ...` in
+/// the order of their weights, so each is 0 at all points with more weight than its own, and its
+/// normal equation can be divided by that weight. No sum underflows then, and the result is right
+/// however different the weights are. In the limit it is the polynomial through the nearest points.
+fn fit_from_log_weights(
+    x: &[f64],
+    y: &[f64],
+    x0: f64,
+    log_weights: &[f64],
+    degree: usize,
+) -> (f64, usize) {
+    let used: Vec<usize> = (0..x.len())
+        .filter(|&i| log_weights[i] > f64::NEG_INFINITY)
+        .collect();
+    // (values at the used points, value at x0, logarithm of the largest weight where it is not 0)
+    let mut basis: Vec<(Vec<f64>, f64, f64)> = Vec::new();
+    let (mut at_points, mut at_x0) = (vec![1.0; used.len()], 1.0);
+    let (mut first, mut scale) = (None, 1.0);
+    while basis.len() <= degree {
+        let heaviest = (0..used.len())
+            .filter(|&j| at_points[j] != 0.0)
+            .max_by(|&a, &b| log_weights[used[a]].total_cmp(&log_weights[used[b]]));
+        let Some(node) = heaviest.map(|j| used[j]) else {
+            break;
+        };
+        if first.is_none() {
+            first = Some(node);
+            let largest = used.iter().map(|&i| (x[i] - x[node]).abs());
+            let largest = largest.fold((x0 - x[node]).abs(), f64::max);
+            scale = if largest > 0.0 { largest } else { 1.0 };
+        }
+        // Points much closer together than to x0 count as one.
+        let same = 1e-8 * (x0 - x[first.unwrap_or(node)]).abs();
+        let next = used.iter().zip(&at_points).map(|(&i, &p)| {
+            let d = x[i] - x[node];
+            if d.abs() <= same {
+                0.0
+            } else {
+                p * d / scale
+            }
+        });
+        let next = next.collect();
+        let values = std::mem::replace(&mut at_points, next);
+        basis.push((values, at_x0, log_weights[node]));
+        at_x0 *= (x0 - x[node]) / scale;
+    }
+    let Some(first) = first else {
+        return (f64::NAN, 0);
+    };
+
+    let k = basis.len();
+    let (mut a, mut b) = (vec![0.0; k * k], vec![0.0; k]);
+    for (r, (row, _, largest)) in basis.iter().enumerate() {
+        for (j, &i) in used.iter().enumerate().filter(|&(j, _)| row[j] != 0.0) {
+            let wp = (log_weights[i] - largest).exp() * row[j];
+            for (c, (column, _, _)) in basis.iter().enumerate() {
+                a[r * k + c] += wp * column[j];
+            }
+            b[r] += wp * (y[i] - y[first]);
+        }
+    }
+    // Up to the scale of the rows the matrix is positive definite: no pivoting.
+    for r in 0..k {
+        eliminate_below(&mut a, &mut b, k, r);
+    }
+    let mut value = y[first];
+    for r in (0..k).rev() {
+        let known: f64 = (r + 1..k).map(|c| a[r * k + c] * b[c]).sum();
+        b[r] = (b[r] - known) / a[r * k + r];
+        value += b[r] * basis[r].1;
+    }
+    (value, k - 1)
+}
+
+/// Nadaraya-Watson estimate at `x0`. `None` if no observation is in the window of a compact kernel.
+fn nadaraya_watson_at(
+    x: &[f64],
+    y: &[f64],
+    x0: f64,
+    bandwidth: f64,
+    kernel: Kernel,
+) -> Option<f64> {
+    let mut num = 0.0;
+    let mut denom = 0.0;
+    for i in 0..x.len() {
+        let u = (x[i] - x0) / bandwidth;
+        let w = (kernel.weight)(u);
+        num += w * y[i];
+        denom += w;
+    }
+    if denom > SMALLEST_WEIGHT_SUM {
+        return Some(num / denom);
+    }
+    let log_weights = kernel.log_weights(x, x0, bandwidth)?;
+    if num.is_nan() {
+        return Some(f64::NAN);
+    }
+    Some(fit_from_log_weights(x, y, x0, &log_weights, 0).0)
+}
+
+/// Local linear estimate at `x0`. `None` if no observation is in the window of a compact kernel.
+fn local_linear_at(x: &[f64], y: &[f64], x0: f64, bandwidth: f64, kernel: Kernel) -> Option<f64> {
+    // Compute weighted moments
+    let mut s0 = 0.0;
+    let mut s1 = 0.0;
+    let mut s2 = 0.0;
+    let mut t0 = 0.0;
+    let mut t1 = 0.0;
+
+    for i in 0..x.len() {
+        let u = (x[i] - x0) / bandwidth;
+        let w = (kernel.weight)(u);
+        let d = x[i] - x0;
+
+        s0 += w;
+        s1 += w * d;
+        s2 += w * d * d;
+        t0 += w * y[i];
+        t1 += w * y[i] * d;
+    }
+
+    if s0 > SMALLEST_WEIGHT_SUM {
+        if s2 <= NEGLIGIBLE_WEIGHT * bandwidth * bandwidth * s0 {
+            return Some(t0 / s0);
+        }
+        // The determinant is s0 * s2 for points spread evenly around x0 and 0 for a single point.
+        let det = s0 * s2 - s1 * s1;
+        if det > MIN_LEFT_AFTER_REGRESSION * s0 * s2 {
+            return Some((s2 * t0 - s1 * t1) / det);
+        }
+    }
+    let log_weights = kernel.log_weights(x, x0, bandwidth)?;
+    if t0.is_nan() {
+        return Some(f64::NAN);
+    }
+    match fit_from_log_weights(x, y, x0, &log_weights, 1) {
+        // All points with weight are at the same x: no slope.
+        (_, 0) if s0 > SMALLEST_WEIGHT_SUM => Some(t0 / s0),
+        (value, _) => Some(value),
+    }
+}
+
+/// Number of leading powers whose coefficients the normal equations determine: the pivots of the
+/// Cholesky decomposition of `xtx` scaled to a unit diagonal, which have no units.
+fn determined_powers(xtx: &[f64], p: usize) -> usize {
+    let mut l = vec![0.0; p * p];
+    for j in 0..p {
+        for k in 0..=j {
+            let unit = (xtx[j * p + j] * xtx[k * p + k]).sqrt();
+            let below: f64 = (0..k).map(|m| l[j * p + m] * l[k * p + m]).sum();
+            let left = xtx[j * p + k] / unit - below;
+            if k < j {
+                l[j * p + k] = left / l[k * p + k];
+            } else if left > MIN_LEFT_AFTER_REGRESSION {
+                l[j * p + j] = left.sqrt();
+            } else {
+                // Also if xtx[j, j] is 0.
+                return j;
+            }
+        }
+    }
+    p
+}
+
+/// Number of different `x` with weight.
+fn different_points(x: &[f64], log_weights: &[f64]) -> usize {
+    let mut used: Vec<f64> = x
+        .iter()
+        .zip(log_weights)
+        .filter(|(_, &lw)| lw > f64::NEG_INFINITY)
+        .map(|(&xi, _)| xi)
+        .collect();
+    used.sort_by(f64::total_cmp);
+    used.dedup();
+    used.len()
+}
+
+/// Local polynomial estimate of degree `p - 1 >= 2` at `x0`. `None` if no observation is in the
+/// window of a compact kernel.
+fn local_polynomial_at(
+    x: &[f64],
+    y: &[f64],
+    x0: f64,
+    bandwidth: f64,
+    p: usize,
+    kernel: Kernel,
+) -> Option<f64> {
+    let (mut xtx, mut xty) =
+        accumulate_weighted_normal_equations(x, y, x0, bandwidth, p, kernel.weight);
+    let (s0, t0) = (xtx[0], xty[0]);
+    if s0 > SMALLEST_WEIGHT_SUM {
+        if xtx[p + 1] <= NEGLIGIBLE_WEIGHT * bandwidth * bandwidth * s0 {
+            return Some(t0 / s0);
+        }
+        let determined = determined_powers(&xtx, p);
+        if determined == p {
+            return Some(solve_leading(&mut xtx, &mut xty, p, p)[0]);
+        }
+        // With fewer different points than coefficients, the polynomial of the highest degree that
+        // they determine goes through them.
+        let log_weights = kernel.log_weights(x, x0, bandwidth)?;
+        if different_points(x, &log_weights) <= determined {
+            return Some(solve_leading(&mut xtx, &mut xty, p, determined)[0]);
+        }
+    }
+    let log_weights = kernel.log_weights(x, x0, bandwidth)?;
+    if t0.is_nan() {
+        return Some(f64::NAN);
+    }
+    Some(fit_from_log_weights(x, y, x0, &log_weights, p - 1).0)
+}
+
+/// Collect the estimates at `x_new`, or an error with the first point that has none.
+fn estimates_or_error(
+    operation: &'static str,
+    estimates: Vec<Option<f64>>,
+    x_new: &[f64],
+    bandwidth: f64,
+) -> Result<Vec<f64>, FdarError> {
+    if let Some(i) = estimates.iter().position(Option::is_none) {
+        return Err(no_data_in_window(
+            operation, "x_new", i, x_new[i], bandwidth,
+        ));
+    }
+    Ok(estimates.into_iter().flatten().collect())
+}
+
+fn no_data_in_window(
+    operation: &'static str,
+    name: &str,
+    i: usize,
+    point: f64,
+    bandwidth: f64,
+) -> FdarError {
+    FdarError::ComputationFailed {
+        operation,
+        detail: format!(
+            "no observation has kernel weight at {name}[{i}] = {point} (bandwidth {bandwidth}); \
+             use a larger bandwidth or the gaussian kernel"
+        ),
+    }
+}
+
 /// Check the arguments of a smoother and return the number of observations. `y` may contain NaN,
 /// which gives NaN at the points it contributes to.
 fn check_points_and_values(x: &[f64], y: &[f64], x_new: &[f64]) -> Result<usize, FdarError> {
@@ -80,16 +396,20 @@ fn check_points_and_values(x: &[f64], y: &[f64], x_new: &[f64]) -> Result<usize,
 /// * `y` - Response values
 /// * `x_new` - Points at which to evaluate the smoother
 /// * `bandwidth` - Kernel bandwidth
-/// * `kernel` - Kernel type ("gaussian" or "epanechnikov")
+/// * `kernel` - Kernel type ("gaussian", "epanechnikov" or "tricube")
 ///
 /// # Returns
-/// Smoothed values at x_new
+/// Smoothed values at x_new. With the Gaussian kernel every point has a value: where all weights
+/// underflow they are compared with the largest one, and in the limit the result is the mean of the
+/// nearest observations.
 ///
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `x` is empty, `x_new` is empty,
 /// or `x` and `y` have different lengths.
 /// Returns [`FdarError::InvalidParameter`] if `bandwidth` is not finite and positive or a point is
 /// NaN or infinite. NaN in `y` gives NaN.
+/// Returns [`FdarError::ComputationFailed`] with the first point of `x_new` that has no observation
+/// in the window of a compact kernel ("epanechnikov", "tricube").
 ///
 /// # Examples
 ///
@@ -101,6 +421,11 @@ fn check_points_and_values(x: &[f64], y: &[f64], x_new: &[f64]) -> Result<usize,
 /// let smoothed = nadaraya_watson(&x, &y, &x, 0.1, "gaussian").unwrap();
 /// assert_eq!(smoothed.len(), 20);
 /// assert!(smoothed.iter().all(|v| v.is_finite()));
+///
+/// // At x = 3 there are no data: an error with a compact kernel, the nearest value with "gaussian".
+/// assert!(nadaraya_watson(&x, &y, &[3.0], 0.1, "epanechnikov").is_err());
+/// let far = nadaraya_watson(&x, &y, &[3.0], 0.01, "gaussian").unwrap();
+/// assert!((far[0] - y[19]).abs() < 1e-12);
 /// ```
 pub fn nadaraya_watson(
     x: &[f64],
@@ -109,30 +434,14 @@ pub fn nadaraya_watson(
     bandwidth: f64,
     kernel: &str,
 ) -> Result<Vec<f64>, FdarError> {
-    let n = check_points_and_values(x, y, x_new)?;
+    check_points_and_values(x, y, x_new)?;
     check_positive(bandwidth, "bandwidth")?;
 
-    let kernel_fn = get_kernel(kernel);
-
-    Ok(slice_maybe_parallel!(x_new)
-        .map(|&x0| {
-            let mut num = 0.0;
-            let mut denom = 0.0;
-
-            for i in 0..n {
-                let u = (x[i] - x0) / bandwidth;
-                let w = kernel_fn(u);
-                num += w * y[i];
-                denom += w;
-            }
-
-            if denom > 1e-10 {
-                num / denom
-            } else {
-                0.0
-            }
-        })
-        .collect())
+    let kernel = Kernel::new(kernel);
+    let estimates = slice_maybe_parallel!(x_new)
+        .map(|&x0| nadaraya_watson_at(x, y, x0, bandwidth, kernel))
+        .collect();
+    estimates_or_error("nadaraya_watson", estimates, x_new, bandwidth)
 }
 
 /// Local linear regression smoother.
@@ -145,13 +454,18 @@ pub fn nadaraya_watson(
 /// * `kernel` - Kernel type
 ///
 /// # Returns
-/// Smoothed values at x_new
+/// Smoothed values at x_new. They do not depend on the units of `x`. Where only one distinct `x` has
+/// weight there is no slope, and the value is the mean of its observations. With the Gaussian kernel
+/// every point has a value: where all weights underflow, the limit is the line through the nearest
+/// observations, so far from the data the result is an extrapolation.
 ///
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `x` is empty, `x_new` is empty,
 /// or `x` and `y` have different lengths.
 /// Returns [`FdarError::InvalidParameter`] if `bandwidth` is not finite and positive or a point is
 /// NaN or infinite. NaN in `y` gives NaN.
+/// Returns [`FdarError::ComputationFailed`] with the first point of `x_new` that has no observation
+/// in the window of a compact kernel ("epanechnikov", "tricube").
 ///
 /// # Examples
 ///
@@ -172,43 +486,14 @@ pub fn local_linear(
     bandwidth: f64,
     kernel: &str,
 ) -> Result<Vec<f64>, FdarError> {
-    let n = check_points_and_values(x, y, x_new)?;
+    check_points_and_values(x, y, x_new)?;
     check_positive(bandwidth, "bandwidth")?;
 
-    let kernel_fn = get_kernel(kernel);
-
-    Ok(slice_maybe_parallel!(x_new)
-        .map(|&x0| {
-            // Compute weighted moments
-            let mut s0 = 0.0;
-            let mut s1 = 0.0;
-            let mut s2 = 0.0;
-            let mut t0 = 0.0;
-            let mut t1 = 0.0;
-
-            for i in 0..n {
-                let u = (x[i] - x0) / bandwidth;
-                let w = kernel_fn(u);
-                let d = x[i] - x0;
-
-                s0 += w;
-                s1 += w * d;
-                s2 += w * d * d;
-                t0 += w * y[i];
-                t1 += w * y[i] * d;
-            }
-
-            // Solve local linear regression
-            let det = s0 * s2 - s1 * s1;
-            if det.abs() > 1e-10 {
-                (s2 * t0 - s1 * t1) / det
-            } else if s0 > 1e-10 {
-                t0 / s0
-            } else {
-                0.0
-            }
-        })
-        .collect())
+    let kernel = Kernel::new(kernel);
+    let estimates = slice_maybe_parallel!(x_new)
+        .map(|&x0| local_linear_at(x, y, x0, bandwidth, kernel))
+        .collect();
+    estimates_or_error("local_linear", estimates, x_new, bandwidth)
 }
 
 /// Accumulate weighted normal equations (X'WX and X'Wy) for local polynomial fit.
@@ -310,6 +595,27 @@ fn solve_gaussian(a: &mut [f64], b: &mut [f64], p: usize) -> Vec<f64> {
     back_substitute(a, b, p)
 }
 
+/// Coefficients of a system of which only the first `determined` columns are independent. The others
+/// get 0. The steps are those of [`solve_gaussian`], without its absolute limits for the pivots.
+fn solve_leading(a: &mut [f64], b: &mut [f64], p: usize, determined: usize) -> Vec<f64> {
+    for i in 0..determined {
+        let max_idx = find_pivot(a, p, i);
+        if max_idx != i {
+            swap_rows(a, b, p, i, max_idx);
+        }
+        eliminate_below(a, b, p, i);
+    }
+    let mut coefs = vec![0.0; p];
+    for i in (0..determined).rev() {
+        let mut sum = b[i];
+        for j in (i + 1)..p {
+            sum -= a[i * p + j] * coefs[j];
+        }
+        coefs[i] = sum / a[i * p + i];
+    }
+    coefs
+}
+
 /// Solve a linear system Ax = b via Gaussian elimination with partial pivoting.
 ///
 /// Public wrapper for use by other modules (e.g., `fregre_basis_cv`).
@@ -330,13 +636,18 @@ pub(crate) fn solve_gaussian_pub(a: &mut [f64], b: &mut [f64], p: usize) -> Vec<
 /// * `kernel` - Kernel type
 ///
 /// # Returns
-/// Smoothed values at x_new
+/// Smoothed values at x_new. They do not depend on the units of `x`. Where fewer
+/// than `degree + 1` distinct `x` have weight, the degree is lower. With the Gaussian kernel every
+/// point has a value: where all weights underflow, the limit is the polynomial through the nearest
+/// observations, so far from the data the result is an extrapolation.
 ///
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `x` is empty, `x_new` is empty,
 /// or `x` and `y` have different lengths.
 /// Returns [`FdarError::InvalidParameter`] if `bandwidth` is not finite and positive or a point is
 /// NaN or infinite. NaN in `y` gives NaN.
+/// Returns [`FdarError::ComputationFailed`] with the first point of `x_new` that has no observation
+/// in the window of a compact kernel ("epanechnikov", "tricube").
 pub fn local_polynomial(
     x: &[f64],
     y: &[f64],
@@ -355,17 +666,12 @@ pub fn local_polynomial(
         return local_linear(x, y, x_new, bandwidth, kernel);
     }
 
-    let kernel_fn = get_kernel(kernel);
+    let kernel = Kernel::new(kernel);
     let p = degree + 1; // Number of coefficients
-
-    Ok(slice_maybe_parallel!(x_new)
-        .map(|&x0| {
-            let (mut xtx, mut xty) =
-                accumulate_weighted_normal_equations(x, y, x0, bandwidth, p, kernel_fn);
-            let coefs = solve_gaussian(&mut xtx, &mut xty, p);
-            coefs[0]
-        })
-        .collect())
+    let estimates = slice_maybe_parallel!(x_new)
+        .map(|&x0| local_polynomial_at(x, y, x0, bandwidth, p, kernel))
+        .collect();
+    estimates_or_error("local_polynomial", estimates, x_new, bandwidth)
 }
 
 /// k-Nearest Neighbors smoother.
@@ -519,10 +825,32 @@ fn check_smoother_data(x: &[f64], y: &[f64]) -> Result<(), FdarError> {
     check_finite_input(y, "y")
 }
 
+/// Leave-one-out prediction of observation `i` from row `i` of the smoother matrix `s` without its
+/// diagonal, scaled to sum 1. `None` if no other observation has kernel weight.
+fn loo_prediction(
+    s: &[f64],
+    i: usize,
+    x: &[f64],
+    y: &[f64],
+    bandwidth: f64,
+    kernel: Kernel,
+) -> Option<f64> {
+    let n = x.len();
+    let weight = |j: usize| if j == i { 0.0 } else { s[i + j * n] };
+    let row_sum: f64 = (0..n).map(weight).sum();
+    if row_sum > 1e-10 {
+        return Some((0..n).map(|j| weight(j) / row_sum * y[j]).sum());
+    }
+    let others = |v: &[f64]| [&v[..i], &v[i + 1..]].concat();
+    nadaraya_watson_at(&others(x), &others(y), x[i], bandwidth, kernel)
+}
+
 /// LOO-CV score for a kernel smoother (R's `CV.S`).
 ///
 /// Computes the leave-one-out CV score by zeroing the diagonal of the
 /// smoothing matrix, re-normalizing rows, and computing mean squared error.
+/// If all Gaussian weights of the other observations underflow, they are taken relative to the
+/// largest one, as in [`nadaraya_watson`].
 ///
 /// # Arguments
 /// * `x` — Predictor values
@@ -532,42 +860,10 @@ fn check_smoother_data(x: &[f64], y: &[f64]) -> Result<(), FdarError> {
 ///
 /// # Returns
 /// Mean squared LOO prediction error, or `INFINITY` if inputs are invalid, including NaN in `x` or
-/// `y`. [`try_cv_smoother`] returns an error instead.
+/// `y`, or if an observation has no other one in the window of a compact kernel and so no
+/// prediction. [`try_cv_smoother`] returns an error instead.
 pub fn cv_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
-    let n = x.len();
-    if check_smoother_data(x, y).is_err() {
-        return f64::INFINITY;
-    }
-
-    // Get the smoother matrix S
-    let mut s = match smoothing_matrix_nw(x, bandwidth, kernel) {
-        Ok(s) => s,
-        Err(_) => return f64::INFINITY,
-    };
-
-    // Zero the diagonal → S_cv (LOO smoother)
-    for i in 0..n {
-        s[i + i * n] = 0.0;
-    }
-
-    // Re-normalize each row so it sums to 1
-    for i in 0..n {
-        let row_sum: f64 = (0..n).map(|j| s[i + j * n]).sum();
-        if row_sum > 1e-10 {
-            for j in 0..n {
-                s[i + j * n] /= row_sum;
-            }
-        }
-    }
-
-    // Compute y_hat = S_cv * y, then MSE
-    let mut mse = 0.0;
-    for i in 0..n {
-        let y_hat: f64 = (0..n).map(|j| s[i + j * n] * y[j]).sum();
-        let resid = y[i] - y_hat;
-        mse += resid * resid;
-    }
-    mse / n as f64
+    try_cv_smoother(x, y, bandwidth, kernel).unwrap_or(f64::INFINITY)
 }
 
 /// Fallible counterpart of [`cv_smoother`]: same result on valid input.
@@ -576,7 +872,8 @@ pub fn cv_smoother(x: &[f64], y: &[f64], bandwidth: f64, kernel: &str) -> f64 {
 ///
 /// [`FdarError::InvalidDimension`] if there are fewer than two observations or `y` has the wrong
 /// length, and [`FdarError::InvalidParameter`] if `x` or `y` is not finite or `bandwidth` is not
-/// finite and positive.
+/// finite and positive. [`FdarError::ComputationFailed`] with the first observation that has no
+/// other one in the window of a compact kernel.
 pub fn try_cv_smoother(
     x: &[f64],
     y: &[f64],
@@ -584,8 +881,16 @@ pub fn try_cv_smoother(
     kernel: &str,
 ) -> Result<f64, FdarError> {
     check_smoother_data(x, y)?;
-    check_positive(bandwidth, "bandwidth")?;
-    Ok(cv_smoother(x, y, bandwidth, kernel))
+    let s = smoothing_matrix_nw(x, bandwidth, kernel)?;
+    let kernel = Kernel::new(kernel);
+    let mut mse = 0.0;
+    for i in 0..x.len() {
+        let y_hat = loo_prediction(&s, i, x, y, bandwidth, kernel)
+            .ok_or_else(|| no_data_in_window("cv_smoother", "x", i, x[i], bandwidth))?;
+        let resid = y[i] - y_hat;
+        mse += resid * resid;
+    }
+    Ok(mse / x.len() as f64)
 }
 
 /// GCV score for a kernel smoother (R's `GCV.S`).
@@ -851,6 +1156,11 @@ fn golden_section_log_h(f: impl Fn(f64) -> f64, mut a: f64, mut b: f64) -> (f64,
 /// `h_opt`, `value` and `h_range` are NaN and `boundary` means nothing. [`try_optim_bandwidth`]
 /// returns an error instead.
 ///
+/// If the criterion is infinite at every bandwidth of the grid, `h_opt` is NaN and `value` is
+/// infinite. This is the case for CV with a compact kernel if every bandwidth leaves an observation
+/// without a neighbour, and for AIC with too few observations. [`try_optim_bandwidth`] returns an
+/// error here too.
+///
 /// # Arguments
 /// * `x` — Predictor values
 /// * `y` — Response values
@@ -931,7 +1241,9 @@ pub fn optim_bandwidth(
         }
     }
 
-    let (boundary, h_opt, value) = if best_i == 0 {
+    let (boundary, h_opt, value) = if best_score == f64::INFINITY {
+        (BandwidthBoundary::Lower, f64::NAN, best_score)
+    } else if best_i == 0 {
         (BandwidthBoundary::Lower, h_min, best_score)
     } else if best_i == n_grid - 1 {
         (BandwidthBoundary::Upper, h_max, best_score)
@@ -959,7 +1271,8 @@ pub fn optim_bandwidth(
 ///
 /// [`FdarError::InvalidDimension`] if there are fewer than two observations or `y` has the wrong
 /// length, and [`FdarError::InvalidParameter`] if `x` or `y` is not finite, `h_range` is not finite
-/// with `0 < h_min < h_max` or `n_grid < 2`.
+/// with `0 < h_min < h_max` or `n_grid < 2`. [`FdarError::ComputationFailed`] if the criterion is
+/// infinite at every bandwidth of the grid.
 ///
 /// # Examples
 ///
@@ -997,7 +1310,17 @@ pub fn try_optim_bandwidth(
             message: format!("must be at least 2, got {n_grid}"),
         });
     }
-    Ok(optim_bandwidth(x, y, h_range, criterion, kernel, n_grid))
+    let result = optim_bandwidth(x, y, h_range, criterion, kernel, n_grid);
+    if result.h_opt.is_nan() {
+        return Err(FdarError::ComputationFailed {
+            operation: "optim_bandwidth",
+            detail: format!(
+                "{criterion:?} is infinite at every bandwidth from {} to {}",
+                result.h_range.0, result.h_range.1
+            ),
+        });
+    }
+    Ok(result)
 }
 
 // ─── kNN CV Functions ───────────────────────────────────────────────────────
@@ -1047,7 +1370,9 @@ fn knn_epan_predict(neighbors: &[(usize, f64)], y: &[f64], k: usize) -> f64 {
         .map(|&(_, d)| d)
         .find(|&d| d > d_k)
         .unwrap_or(d_k * 2.0);
-    let h = ((d_k + d_next) / 2.0).max(1e-10);
+    // 0 if the neighbours are at the point itself; then any bandwidth gives them equal weights.
+    let h = (d_k + d_next) / 2.0;
+    let h = if h > 0.0 { h } else { 1.0 };
 
     let mut num = 0.0;
     let mut den = 0.0;
