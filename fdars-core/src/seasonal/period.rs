@@ -1,9 +1,6 @@
 use super::checks::{check_any_curves, check_even_curves, check_flat};
-use super::strength::seasonal_strength_variance;
-use super::{
-    compute_mean_curve, find_peaks_1d, fit_and_subtract_sinusoid, periodogram, DetectedPeriod,
-    PeriodEstimate,
-};
+use super::tones::Tones;
+use super::{compute_mean_curve, find_peaks_1d, periodogram, DetectedPeriod, PeriodEstimate};
 use crate::basis::fourier_basis_with_period;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
@@ -26,6 +23,10 @@ fn no_period() -> PeriodEstimate {
 ///
 /// Finds the dominant frequency in the periodogram (excluding DC) and
 /// returns the corresponding period.
+///
+/// The frequencies are whole numbers of cycles over the series, so that the period can be off by half a
+/// cycle: 25 % for 2.5 cycles, 5 % for 10.5. [`detect_multiple_periods`] and
+/// [`lomb_scargle`](crate::seasonal::lomb_scargle) also find periods in between.
 ///
 /// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
 /// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
@@ -372,11 +373,20 @@ fn compute_estimate_period_regression(
 /// Detect multiple concurrent periodicities using iterative residual subtraction.
 ///
 /// This function iteratively:
-/// 1. Estimates the dominant period using FFT
-/// 2. Checks both FFT confidence and seasonal strength as stopping criteria
-/// 3. Computes the amplitude and phase of the sinusoidal component
-/// 4. Subtracts the fitted sinusoid from the signal
-/// 5. Repeats on the residual until stopping criteria are met
+/// 1. Finds the dominant FFT frequency
+/// 2. Refines the period if the sinusoid lies between two FFT frequencies
+/// 3. Checks both FFT confidence and seasonal strength as stopping criteria
+/// 4. Fits amplitude and phase by least squares and subtracts the sinusoid
+/// 5. Repeats on the residual until stopping criteria are met, or only rounding errors are left
+///
+/// # Refinement
+/// An FFT frequency is a whole number of cycles over the series (`m` steps of the grid). It is kept,
+/// with the same bits, unless the neighbouring Fourier coefficients show another one: the difference
+/// must exceed four standard errors and explain at least half of these coefficients. A trend is
+/// therefore still reported as the period of the whole series and its fractions; remove it first.
+/// Sinusoids that are at least two cycles apart are fitted jointly (up to 10), so that a later one can
+/// still change period, amplitude and phase of the earlier ones, but not their order, `confidence`
+/// and `strength`. Periods are never longer than the series.
 ///
 /// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
 /// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
@@ -398,6 +408,25 @@ fn compute_estimate_period_regression(
 ///
 /// # Returns
 /// Vector of detected periods with their properties
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::detect_multiple_periods;
+/// use std::f64::consts::PI;
+///
+/// // 5.5 cycles of one sinusoid and 14.3 of a smaller one
+/// let t: Vec<f64> = (0..200).map(f64::from).collect();
+/// let y: Vec<f64> = t
+///     .iter()
+///     .map(|t| (2.0 * PI * 5.5 * t / 200.0).sin() + 0.5 * (2.0 * PI * 14.3 * t / 200.0).cos())
+///     .collect();
+/// let found = detect_multiple_periods(&y, 1, 200, &t, 5, 0.4, 0.15);
+/// assert_eq!(found.len(), 2);
+/// assert!((found[0].period - 200.0 / 5.5).abs() < 1e-6);
+/// assert!((found[1].period - 200.0 / 14.3).abs() < 1e-6);
+/// assert!((found[1].amplitude - 0.5).abs() < 1e-6);
+/// ```
 pub fn detect_multiple_periods(
     data: &[f64],
     n: usize,
@@ -457,62 +486,11 @@ fn compute_detect_multiple_periods(
     min_confidence: f64,
     min_strength: f64,
 ) -> Vec<DetectedPeriod> {
-    // Compute mean curve
-    let m = data.ncols();
-    let mean_curve = compute_mean_curve(data);
-
-    let mut residual = mean_curve.clone();
-    let mut detected = Vec::with_capacity(max_periods);
-
-    for iteration in 1..=max_periods {
-        match evaluate_next_period(
-            &mut residual,
-            m,
-            argvals,
-            min_confidence,
-            min_strength,
-            iteration,
-        ) {
-            Some(period) => detected.push(period),
-            None => break,
+    let mut tones = Tones::new(compute_mean_curve(data), argvals);
+    for _ in 0..max_periods {
+        if !tones.next(min_confidence, min_strength) {
+            break;
         }
     }
-
-    detected
-}
-
-/// Evaluate and extract the next dominant period from the residual signal.
-///
-/// Returns `None` if no significant period is found (signals iteration should stop).
-fn evaluate_next_period(
-    residual: &mut [f64],
-    m: usize,
-    argvals: &[f64],
-    min_confidence: f64,
-    min_strength: f64,
-    iteration: usize,
-) -> Option<DetectedPeriod> {
-    let residual_mat =
-        FdMatrix::from_slice(residual, 1, m).expect("dimension invariant: data.len() == n * m");
-    let est = estimate_period_fft(&residual_mat, argvals);
-
-    if est.confidence < min_confidence || est.period.is_nan() || est.period.is_infinite() {
-        return None;
-    }
-
-    let strength = seasonal_strength_variance(&residual_mat, argvals, est.period, 3);
-    if strength < min_strength || strength.is_nan() {
-        return None;
-    }
-
-    let (_a, _b, amplitude, phase) = fit_and_subtract_sinusoid(residual, argvals, est.period);
-
-    Some(DetectedPeriod {
-        period: est.period,
-        confidence: est.confidence,
-        strength,
-        amplitude,
-        phase,
-        iteration,
-    })
+    tones.into_detected()
 }

@@ -34,6 +34,7 @@ mod period;
 mod sazed;
 mod ssa;
 mod strength;
+mod tones;
 
 #[cfg(test)]
 mod tests;

@@ -136,6 +136,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   probability of these series counts all frequencies. Grids of up to 10000 frequencies and given
   `frequencies` have the same bits. An automatic grid of more than 2^24 frequencies (8 million values, or
   a very large `oversampling`) is an error in `try_lomb_scargle` and gives a NaN peak, instead of being cut.
+- **`detect_multiple_periods` removes each sinusoid at its own period** (GH #147). It used the nearest FFT
+  frequency: of a sinusoid with 5.5 cycles more than half of the variance was left, and reported as further periods.
+  - **Changed results:** `period`, `amplitude`, `phase` and `strength` of periods between two FFT frequencies,
+    and what is found after them, usually fewer periods. The period of the FFT frequency is kept with the same bits
+    unless the data clearly show another one.
+  - An alternating series (period of two steps, even length) was reported with twice its amplitude, and again in
+    every iteration. It is now one period with the right amplitude.
+  - Rounding errors that are left after the last sinusoid are no longer reported if both thresholds are 0. A
+    constant series then has no period.
 
 ## [0.50.0] - 2026-12-24
 
