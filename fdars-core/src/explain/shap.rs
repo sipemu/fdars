@@ -3,7 +3,8 @@
 use super::helpers::{
     accumulate_kernel_shap_sample, build_coalition_scores, compute_column_means, compute_h_squared,
     compute_mean_scalar, get_obs_scalar, logistic_pdp_mean, make_grid, project_scores,
-    sample_random_coalition, shapley_kernel_weight, solve_kernel_shap_obs,
+    sample_random_coalition, shapley_kernel_weight, solve_kernel_shap_obs, LinearPredictions,
+    LogisticPredictions,
 };
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
@@ -350,7 +351,8 @@ pub fn friedman_h_statistic(
     // Mean of the predictions behind the partial dependences, which have no covariate terms. The
     // fitted values contain them.
     let f_bar = if fit.gamma.is_empty() {
-        fit.fitted_values.iter().sum::<f64>() / n as f64
+        let predictions = LinearPredictions::new(fit, &scores, None).all()?;
+        predictions.iter().sum::<f64>() / n as f64
     } else {
         (0..n)
             .map(|i| linear_predict_replaced(&scores, coefs, ncomp, i, &[]))
@@ -475,7 +477,8 @@ pub fn friedman_h_statistic_logistic(
         n_grid,
     );
 
-    let f_bar: f64 = fit.probabilities.iter().sum::<f64>() / n as f64;
+    let predictions = LogisticPredictions::new(fit, &scores, scalar_covariates);
+    let f_bar: f64 = (0..n).map(|i| predictions.get(i)).sum::<f64>() / n as f64;
     let h_squared = compute_h_squared(&pdp_2d, &pdp_j, &pdp_k, f_bar, n_grid);
 
     Ok(FriedmanHResult {

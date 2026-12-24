@@ -3,6 +3,7 @@
 use super::helpers::{
     check_logistic_input, clone_scores_matrix, compute_conditioning_bins, compute_score_variance,
     logistic_accuracy_from_scores, permute_component, project_scores, shuffle_global,
+    LinearPredictions,
 };
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
@@ -642,7 +643,12 @@ pub fn conditional_permutation_importance(
             detail: "total sum of squares is zero; all response values may be identical — check your data".into(),
         });
     }
-    let ss_res_base: f64 = fit.residuals.iter().map(|r| r * r).sum();
+    let predictions = LinearPredictions::new(fit, &scores, scalar_covariates).all()?;
+    let ss_res_base: f64 = y
+        .iter()
+        .zip(&predictions)
+        .map(|(yi, p)| (yi - p) * (yi - p))
+        .sum();
     let baseline = 1.0 - ss_res_base / ss_tot;
 
     let predict_r2 = |score_mat: &FdMatrix| -> f64 {

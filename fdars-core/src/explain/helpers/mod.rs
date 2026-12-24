@@ -9,6 +9,7 @@ mod projection;
 mod saliency;
 mod shap_helpers;
 pub(super) mod stability;
+mod training;
 
 // ===========================================================================
 // Re-exports (preserve existing pub(crate) API)
@@ -55,6 +56,12 @@ pub(crate) use ale_lime::{compute_ale, compute_lime};
 
 // --- anchor.rs ---
 pub(crate) use anchor::anchor_beam_search;
+
+// --- training.rs ---
+pub(crate) use training::{
+    check_training_curves, check_training_response, score_variance_of_curves, LinearPredictions,
+    LogisticPredictions,
+};
 
 // --- stability.rs ---
 pub(crate) use stability::build_stability_result;

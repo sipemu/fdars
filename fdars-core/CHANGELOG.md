@@ -145,6 +145,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     every iteration. It is now one period with the right amplitude.
   - Rounding errors that are left after the last sinusoid are no longer reported if both thresholds are 0. A
     constant series then has no period.
+- **Explanations of curves other than the training curves** (GH #155). Several functions in `explain` with a
+  `data` argument used the fitted values, residuals or scores of the training curves instead. Results for the
+  training curves have the same bits.
+  - **Changed results:** `functional_pdp`, `conditional_permutation_importance`, `counterfactual_regression`,
+    `counterfactual_logistic`, `anchor_explanation`, `anchor_explanation_logistic`, `friedman_h_statistic`,
+    `friedman_h_statistic_logistic` and `sobol_indices` now use the given curves and covariates. The original prediction of a
+    counterfactual was that of a training curve, and H² of a linear model was not 0. Some of them
+    panicked with more curves than in training. `functional_pdp` now takes any number of curves.
+  - **`influence_diagnostics`, `dfbetas_dffits` and `loo_cv_press` now return an error for data other than the
+    training data**, also for the training curves in another order. They combined the leverages of the given curves with
+    the residuals of the training curves, or panicked. Curves are compared by their scores, with a tolerance
+    of 1e-6 of the largest score; covariates and, in `loo_cv_press`, `y` are compared as well.
+  - `functional_pdp` and `counterfactual_regression` return an error if a model has covariates, `scalar_covariates`
+    is `None` and the curves are not the training curves. For the training curves `None` stays valid.
 
 ## [0.50.0] - 2026-12-24
 

@@ -2,7 +2,8 @@
 
 use super::helpers::{
     compute_kernel_mean, compute_witness, gaussian_kernel_matrix, greedy_prototype_selection,
-    median_bandwidth, project_scores, reconstruct_delta_function,
+    median_bandwidth, project_scores, reconstruct_delta_function, LinearPredictions,
+    LogisticPredictions,
 };
 use crate::error::FdarError;
 use crate::linalg::check_finite_input;
@@ -41,6 +42,10 @@ pub struct CounterfactualResult {
 
 /// Counterfactual explanation for a linear functional regression model (analytical).
 ///
+/// `data` are the training curves or any others. The covariates of the curve stay fixed. For a model
+/// with covariates, `scalar_covariates = None` is valid only if curve `observation` of `data` is that of
+/// the training data, whose fitted value contains them.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidParameter`] if `observation >= n` or `fit.ncomp`
@@ -49,7 +54,8 @@ pub struct CounterfactualResult {
 /// `fit.fpca.mean`.
 /// Returns [`FdarError::ComputationFailed`] if the coefficient norm is near zero.
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
-/// row per curve and one column per covariate of the fit.
+/// row per curve and one column per covariate of the fit, or is `None` for a fit with covariates
+/// and another curve than the training curve.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn counterfactual_regression(
     fit: &FregreLmResult,
@@ -88,7 +94,8 @@ pub fn counterfactual_regression(
         &fit.fpca.weights,
     );
 
-    let original_prediction = fit.fitted_values[observation];
+    let original_prediction =
+        LinearPredictions::new(fit, &scores, scalar_covariates).get(observation)?;
     let gap = target_value - original_prediction;
 
     // gamma = [coef[1], ..., coef[ncomp]]
@@ -182,7 +189,8 @@ pub fn counterfactual_logistic(
     );
 
     let original_scores: Vec<f64> = (0..ncomp).map(|k| scores[(observation, k)]).collect();
-    let original_prediction = fit.probabilities[observation];
+    let original_prediction =
+        LogisticPredictions::new(fit, &scores, scalar_covariates).get(observation);
     let original_class = usize::from(original_prediction >= 0.5);
     let target_class = 1 - original_class;
 

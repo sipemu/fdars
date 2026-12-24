@@ -2,8 +2,8 @@
 
 use super::helpers::{
     compute_column_means, compute_domain_selection, compute_mean_scalar, compute_saliency_map,
-    compute_score_variance, compute_sobol_component, generate_sobol_matrices, mean_absolute_column,
-    project_scores,
+    compute_sobol_component, generate_sobol_matrices, mean_absolute_column, project_scores,
+    score_variance_of_curves,
 };
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
@@ -32,6 +32,9 @@ pub struct SobolIndicesResult {
 /// Exact Sobol sensitivity indices for a linear functional regression model.
 ///
 /// For an additive model with orthogonal FPC predictors, first-order = total-order.
+///
+/// `data` and `y` are the training data or any others. The variances of the scores are those of the
+/// given curves. The scores of other curves can be correlated, and the indices leave this out.
 ///
 /// # Errors
 ///
@@ -80,7 +83,14 @@ pub fn sobol_indices(
         });
     }
 
-    let score_var = compute_score_variance(&fit.fpca.scores, n, ncomp);
+    let scores = project_scores(
+        data,
+        &fit.fpca.mean,
+        &fit.fpca.rotation,
+        ncomp,
+        &fit.fpca.weights,
+    );
+    let score_var = score_variance_of_curves(&fit.fpca.scores, &scores, ncomp);
 
     let component_variance: Vec<f64> = (0..ncomp)
         .map(|k| fit.coefficients[1 + k].powi(2) * score_var[k])

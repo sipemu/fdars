@@ -28,6 +28,13 @@
 //! - [`regression_depth`] / [`regression_depth_logistic`] — depth-based regression diagnostics
 //! - [`explanation_stability`] / [`explanation_stability_logistic`] — bootstrap stability analysis
 //! - [`anchor_explanation`] / [`anchor_explanation_logistic`] — beam-search anchor rules
+//!
+//! # Which curves
+//!
+//! Functions with a `data` argument explain any curves on the grid of the fit, not only the training
+//! curves. The predictions are those of the given curves; for training curves they are the
+//! fitted values. [`influence_diagnostics`], [`dfbetas_dffits`] and [`loo_cv_press`] describe the fit
+//! itself: they need the training data in the original order and return an error for other curves.
 
 // Submodules
 pub(crate) mod helpers;

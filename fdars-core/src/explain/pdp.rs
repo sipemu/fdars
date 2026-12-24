@@ -1,6 +1,6 @@
 //! PDP/ICE and beta decomposition.
 
-use super::helpers::{ice_to_pdp, logistic_eta_base, make_grid, project_scores};
+use super::helpers::{ice_to_pdp, logistic_eta_base, make_grid, project_scores, LinearPredictions};
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 use crate::new_data::check_optional_covariates;
@@ -29,16 +29,16 @@ pub struct FunctionalPdpResult {
 ///
 /// # Arguments
 /// * `fit` -- A fitted [`FregreLmResult`]
-/// * `data` -- Original functional predictor matrix (n x m)
-/// * `scalar_covariates` -- Optional scalar covariates (n x p)
+/// * `data` -- Functional predictor matrix (n x m): the training curves or any others
+/// * `scalar_covariates` -- Scalar covariates of these curves (n x p). For a model with covariates,
+///   `None` is valid only for the training curves, whose fitted values contain them.
 /// * `component` -- Which FPC component to vary (0-indexed, must be < fit.ncomp)
 /// * `n_grid` -- Number of grid points (must be >= 2)
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its column
-/// count does not match `fit.fpca.mean`, or its row count does not match
-/// `fit.fitted_values`.
+/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or its column
+/// count does not match `fit.fpca.mean`.
 /// Returns [`FdarError::InvalidParameter`] if `component >= fit.ncomp` or
 /// `n_grid < 2`.
 ///
@@ -65,7 +65,8 @@ pub struct FunctionalPdpResult {
 /// assert_eq!(pdp.ice_curves.shape(), (20, 10));
 /// ```
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
-/// row per curve and one column per covariate of the fit.
+/// row per curve and one column per covariate of the fit, or is `None` for a fit with covariates
+/// and curves other than the training curves.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn functional_pdp(
     fit: &FregreLmResult,
@@ -87,13 +88,6 @@ pub fn functional_pdp(
             parameter: "data",
             expected: format!("{} columns", fit.fpca.mean.len()),
             actual: format!("{m}"),
-        });
-    }
-    if n != fit.fitted_values.len() {
-        return Err(FdarError::InvalidDimension {
-            parameter: "data",
-            expected: format!("{} rows matching fitted_values", fit.fitted_values.len()),
-            actual: format!("{n}"),
         });
     }
     if component >= fit.ncomp {
@@ -120,10 +114,11 @@ pub fn functional_pdp(
     );
     let grid_values = make_grid(&scores, component, n_grid);
 
+    let predictions = LinearPredictions::new(fit, &scores, scalar_covariates).all()?;
     let coef_c = fit.coefficients[1 + component];
     let mut ice_curves = FdMatrix::zeros(n, n_grid);
     for i in 0..n {
-        let base = fit.fitted_values[i] - coef_c * scores[(i, component)];
+        let base = predictions[i] - coef_c * scores[(i, component)];
         for g in 0..n_grid {
             ice_curves[(i, g)] = base + coef_c * grid_values[g];
         }

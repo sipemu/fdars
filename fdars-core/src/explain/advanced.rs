@@ -4,7 +4,7 @@ use super::helpers::{
     anchor_beam_search, beta_depth_from_bootstrap, build_stability_result,
     calibration_gap_weighted, check_logistic_input, compute_score_depths,
     conformal_quantile_and_coverage, predict_from_scores, project_scores, subsample_rows,
-    validate_conformal_inputs,
+    validate_conformal_inputs, LinearPredictions, LogisticPredictions,
 };
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
@@ -978,7 +978,7 @@ pub fn anchor_explanation(
         ncomp,
         &fit.fpca.weights,
     );
-    let obs_pred = fit.fitted_values[observation];
+    let obs_pred = LinearPredictions::new(fit, &scores, scalar_covariates).get(observation)?;
     let tol = fit.residual_se;
 
     // "Same prediction" for regression: within ±1 residual_se
@@ -1070,8 +1070,8 @@ pub fn anchor_explanation_logistic(
         ncomp,
         &fit.fpca.weights,
     );
-    let obs_class = fit.predicted_classes[observation];
-    let obs_prob = fit.probabilities[observation];
+    let obs_prob = LogisticPredictions::new(fit, &scores, scalar_covariates).get(observation);
+    let obs_class = usize::from(obs_prob >= 0.5);
     let p_scalar = fit.gamma.len();
 
     // "Same prediction" = same class

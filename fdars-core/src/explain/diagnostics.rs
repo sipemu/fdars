@@ -1,6 +1,6 @@
 //! VIF, influence diagnostics, DFBETAS/DFFITS, prediction intervals, and LOO-CV.
 
-use super::helpers::project_scores;
+use super::helpers::{check_training_curves, check_training_response, project_scores};
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 use crate::new_data::check_covariates;
@@ -150,6 +150,9 @@ pub struct InfluenceDiagnostics {
 
 /// Compute leverage and Cook's distance for a linear functional regression.
 ///
+/// Both belong to the curves of the fit, so `data` has to be the training data. Curves are compared by
+/// their scores, with a tolerance of 1e-6 of the largest score.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its column
@@ -158,6 +161,8 @@ pub struct InfluenceDiagnostics {
 /// Returns [`FdarError::ComputationFailed`] if Cholesky factorization fails.
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
 /// and one column per covariate of the fit, or is `None` for a fit with covariates.
+/// Returns [`FdarError::InvalidDimension`] or [`FdarError::InvalidParameter`] if `data` and
+/// `scalar_covariates` are not those of the training curves, in the same order.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn influence_diagnostics(
     fit: &FregreLmResult,
@@ -188,6 +193,7 @@ pub fn influence_diagnostics(
         ncomp,
         &fit.fpca.weights,
     );
+    check_training_curves(fit, &scores, scalar_covariates)?;
     let design = build_design_matrix(&scores, ncomp, scalar_covariates, n);
     let p = design.ncols();
 
@@ -249,6 +255,8 @@ pub struct DfbetasDffitsResult {
 /// DFBETAS measures how much each coefficient changes when observation i is deleted.
 /// DFFITS measures how much the fitted value changes when observation i is deleted.
 ///
+/// `data` has to be the training data, as for [`influence_diagnostics`].
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its column
@@ -258,6 +266,8 @@ pub struct DfbetasDffitsResult {
 /// the residual standard error is near zero.
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
 /// and one column per covariate of the fit, or is `None` for a fit with covariates.
+/// Returns [`FdarError::InvalidDimension`] or [`FdarError::InvalidParameter`] if `data` and
+/// `scalar_covariates` are not those of the training curves, in the same order.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn dfbetas_dffits(
     fit: &FregreLmResult,
@@ -288,6 +298,7 @@ pub fn dfbetas_dffits(
         ncomp,
         &fit.fpca.weights,
     );
+    check_training_curves(fit, &scores, scalar_covariates)?;
     let design = build_design_matrix(&scores, ncomp, scalar_covariates, n);
     let p = design.ncols();
 
@@ -413,6 +424,8 @@ pub struct PredictionIntervalResult {
 ///
 /// Computes prediction intervals accounting for both estimation uncertainty
 /// (through the hat matrix) and residual variance.
+///
+/// `train_data` and `train_scalar` have to be those of the fit. This is not checked.
 ///
 /// # Errors
 ///
@@ -638,6 +651,9 @@ pub struct LooCvResult {
 ///
 /// Uses the hat-matrix shortcut: LOO residual = e_i / (1 - h_ii).
 ///
+/// `data` and `y` have to be the training data, as for [`influence_diagnostics`]. For the error for other
+/// curves, compare their responses with [`predict_fregre_lm`](crate::scalar_on_function::predict_fregre_lm).
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its column
@@ -647,6 +663,9 @@ pub struct LooCvResult {
 /// the total sum of squares is zero.
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
 /// and one column per covariate of the fit, or is `None` for a fit with covariates.
+/// Returns [`FdarError::InvalidDimension`] or [`FdarError::InvalidParameter`] if `data` and
+/// `scalar_covariates` are not those of the training curves, in the same order,
+/// or `y` is not their response.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn loo_cv_press(
     fit: &FregreLmResult,
@@ -685,6 +704,8 @@ pub fn loo_cv_press(
         ncomp,
         &fit.fpca.weights,
     );
+    check_training_curves(fit, &scores, scalar_covariates)?;
+    check_training_response(fit, y)?;
     let design = build_design_matrix(&scores, ncomp, scalar_covariates, n);
     let p = design.ncols();
     if n <= p {
