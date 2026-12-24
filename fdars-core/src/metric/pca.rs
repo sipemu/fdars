@@ -5,7 +5,7 @@
 
 use crate::dim::Dim;
 use crate::error::FdarError;
-use crate::linalg::svd_checked;
+use crate::linalg::{check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 
 use super::{cross_distance_matrix, self_distance_matrix};
@@ -32,6 +32,8 @@ fn center_data(data: &FdMatrix) -> (nalgebra::DMatrix<f64>, Vec<f64>) {
 }
 
 /// Project rows of `data` onto the first `ncomp` right-singular vectors of `v_t`.
+///
+/// The caller has checked that `data` is finite and on the grid of `means`.
 ///
 /// Returns an `n x ncomp` score matrix stored as `Vec<Vec<f64>>`.
 fn project_scores(
@@ -78,6 +80,8 @@ fn score_distance(a: &[f64], b: &[f64]) -> f64 {
 /// Returns [`FdarError::InvalidParameter`] if `ncomp` is zero or exceeds
 /// `min(n, m)`.
 ///
+/// Returns [`FdarError::InvalidParameter`] if `data` has NaN or infinite values.
+///
 /// Returns [`FdarError::InvalidDimension`] if data has fewer than 2 rows.
 ///
 /// Returns [`FdarError::ComputationFailed`] if the SVD fails to produce
@@ -114,6 +118,8 @@ pub(crate) fn pca_self_1d(data: &FdMatrix, ncomp: usize) -> Result<FdMatrix, Fda
             message: format!("must be in 1..={}, got {ncomp}", n.min(m)),
         });
     }
+
+    check_finite_input(data.as_slice(), "data")?;
 
     let (centered, _means) = center_data(data);
     let svd = svd_checked(centered, true, true, "PCA semimetric SVD")?;
@@ -156,7 +162,7 @@ pub(crate) fn pca_self_1d(data: &FdMatrix, ncomp: usize) -> Result<FdMatrix, Fda
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidParameter`] if `ncomp` is zero or exceeds
-/// `min(n1, m)`.
+/// `min(n1, m)`, or if a data set has NaN or infinite values.
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data1` has fewer than 2 rows,
 /// or if the two datasets have different numbers of columns.
@@ -209,6 +215,9 @@ pub(crate) fn pca_cross_1d(
         });
     }
 
+    check_finite_input(data1.as_slice(), "data1")?;
+    check_finite_input(data2.as_slice(), "data2")?;
+
     let (centered, means) = center_data(data1);
     let svd = svd_checked(centered, true, true, "PCA semimetric SVD")?;
     let v_t = svd
@@ -232,6 +241,11 @@ pub(crate) fn pca_cross_1d(
 /// PCA-score self-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `pca_self_1d`; `dim` makes intent explicit.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `data` has fewer than 2 rows, and
+/// [`FdarError::InvalidParameter`] if `ncomp` is not in `1..=min(n, m)` or `data` is not finite.
 pub fn pca_self(data: &FdMatrix, ncomp: usize, dim: Dim) -> Result<FdMatrix, FdarError> {
     match dim {
         Dim::One | Dim::Two => pca_self_1d(data, ncomp),
@@ -241,6 +255,12 @@ pub fn pca_self(data: &FdMatrix, ncomp: usize, dim: Dim) -> Result<FdMatrix, Fda
 /// PCA-score cross-distance matrix via a unified [`Dim`] dispatch.
 ///
 /// Both [`Dim`] arms forward to `pca_cross_1d`; `dim` makes intent explicit.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `data1` has fewer than 2 rows or the data sets have different
+/// numbers of columns, and [`FdarError::InvalidParameter`] if `ncomp` is not in `1..=min(n1, m)` or a
+/// data set is not finite.
 pub fn pca_cross(
     data1: &FdMatrix,
     data2: &FdMatrix,

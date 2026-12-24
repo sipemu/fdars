@@ -7,8 +7,9 @@ use crate::elastic_regression::{
 };
 use crate::error::FdarError;
 use crate::explain::subsample_rows;
-use crate::grid::{uneven_cell_widths, weighted_point_sum};
+use crate::grid::{uneven_cell_widths, validate_argvals, weighted_point_sum};
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::warp_grid::gradient_on_grid;
 use crate::warping::sqrt_or_zero;
@@ -17,6 +18,18 @@ use super::{
     build_regression_result, conformal_split, validate_split_inputs, ConformalConfig,
     ConformalMethod, ConformalRegressionResult,
 };
+
+/// Require finite curves on a strictly increasing grid. The refit sees only the proper-training
+/// curves, and the alignment of the others would skip NaN.
+pub(super) fn check_elastic_input(
+    data: &FdMatrix,
+    test_data: &FdMatrix,
+    argvals: &[f64],
+) -> Result<(), FdarError> {
+    validate_argvals(argvals, data.ncols())?;
+    check_finite_input(data.as_slice(), "data")?;
+    check_finite_input(test_data.as_slice(), "test_data")
+}
 
 /// Split-conformal prediction intervals for elastic regression.
 ///
@@ -27,8 +40,9 @@ use super::{
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
 /// `test_data` is empty, `y` length differs from the number of rows in `data`,
-/// or `data` and `test_data` have different numbers of columns.
-/// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1).
+/// `data` and `test_data` have different numbers of columns, or `argvals` does not match them.
+/// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1), a value of
+/// `data`, `y` or `test_data` is not finite, or `argvals` is not finite and strictly increasing.
 /// Returns [`FdarError::ComputationFailed`] if the internal `elastic_regression` fitting fails.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conformal_elastic_regression(
@@ -58,6 +72,8 @@ pub fn conformal_elastic_regression(
             actual: format!("{} columns", test_data.ncols()),
         });
     }
+    check_elastic_input(data, test_data, argvals)?;
+    check_finite_input(y, "y")?;
 
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
 
@@ -102,8 +118,9 @@ pub fn conformal_elastic_regression(
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
 /// `test_data` is empty, `y` length differs from the number of rows in `data`,
-/// or `data` and `test_data` have different numbers of columns.
-/// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1).
+/// `data` and `test_data` have different numbers of columns, or `argvals` does not match them.
+/// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1), a value of
+/// `data`, `y` or `test_data` is not finite, or `argvals` is not finite and strictly increasing.
 /// Returns [`FdarError::ComputationFailed`] if `elastic_pcr` fitting or prediction fails.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conformal_elastic_pcr(
@@ -134,6 +151,8 @@ pub fn conformal_elastic_pcr(
             actual: format!("{} columns", test_data.ncols()),
         });
     }
+    check_elastic_input(data, test_data, argvals)?;
+    check_finite_input(y, "y")?;
 
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
 

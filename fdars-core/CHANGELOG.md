@@ -15,6 +15,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **`try_add_error_pointwise`, `try_add_error_curve` and `RollingReference::try_new`** (GH #127). They
+  return `FdarError` for empty or non-finite data, a standard deviation that is not finite and >= 0, and
+  a window without capacity or points. For valid input they return what the existing functions return.
 - **`*_with_argvals` versions of the FPC-based models** (GH #116). `fregre_lm` and the functions
   below take no evaluation grid and assume a uniform grid on `[0, 1]`. On `[0, 10]` that made
   `beta_t` 10 times too large; on a non-uniform grid the principal components were wrong as well,
@@ -119,6 +122,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **More functions check their input** (GH #127). Results for valid input do not change, bit for bit.
+  The calls below returned a plausible value, NaN with `Ok`, or panicked.
+  - `depth_based_median` and `trim_mean` give an error for data with NaN. Every depth was then NaN, so the
+    median was the last curve and the curves to trim were arbitrary. `trim_mean` also gives an error for
+    curves without points, where it panicked. Infinite values are still valid: only ranks count.
+  - `lp_self`, `lp_cross` and `norm_lp` give NaN for a grid that is not finite and increasing, and their
+    `try_*` versions an error; for surfaces it names the grid. On a decreasing grid distances with `p = 1`
+    were negative, and the `try_*` versions returned `Ok` with NaN. For `p = f64::INFINITY` the
+    values of the grid do not matter, and only its length is checked.
+  - These functions and `functional_spatial` and `kernel_functional_spatial` also reject a grid that repeats
+    a point so that Simpson's rule has no finite weights. `kernel_functional_spatial` gave every curve
+    depth 0 there.
+  - `gradient` and `gradient_nonuniform` give NaN at a repeated point; they gave 0, or values such as 1e15
+    or infinity at the ends. Steps below 1e-15 are no longer taken for repeated points in
+    `gradient_nonuniform`. `Lfd::apply` and `principal_differential_analysis`, which take derivatives with
+    `gradient`, give an error if `argvals` is not finite and strictly increasing, as documented.
+  - `add_error_pointwise` and `add_error_curve` give NaN if `sd` is not finite and >= 0. NaN and infinity
+    panicked, and a negative `sd` was used without its sign.
+  - `RollingReference::new` no longer panics for capacity 0: such a window stays empty and its depths are
+    NaN. Nor does it for a very large capacity; memory is now allocated as the window grows.
+  - Scalar-on-function models give an error that names the parameter if the curves, `y` or the scalar
+    covariates have NaN or infinite values: `fregre_l1`, `fregre_huber` (also for a NaN `k`),
+    `functional_logistic`, `functional_glm`, `fregre_pls`, `fregre_lm_multi`, `fregre_np_mixed`,
+    `fregre_np_from_distances`, `fregre_np_cv`, `fregre_basis_cv`, `fam`, `fregre_gsam`, `fregre_gkam`,
+    `variable_selection`, `history_index` and `model_selection_ncomp`. Most returned `Ok` with NaN, the
+    gamma family all zeros, and `fregre_gkam` R² = 1.
+  - Those that take a grid also give an error if it is not finite and increasing. `fregre_np_mixed`,
+    `fregre_np_cv`, `fregre_gkam`, `history_index`, `fregre_basis_cv` and `fregre_lm_multi_cv` returned a
+    result.
+  - `functional_logistic`, the nonparametric fits and `variable_selection` give an error for covariates
+    with the wrong number of rows, and `fregre_lm_multi_cv` for a short `y`; they panicked.
+    `fregre_np_from_distances` gives an error for a NaN distance; infinite distances are still valid.
+    `fregre_np_mixed` and `fregre_np_from_distances` reject a NaN bandwidth.
+  - `fregre_lm_multi_cv` needs at least 3 curves, as `fregre_lm_multi` does. `model_selection_ncomp` now
+    gives `InvalidDimension` or `InvalidParameter` for bad input instead of `ComputationFailed`.
+  - `conformal_elastic_pcr`, `conformal_elastic_regression` and `conformal_elastic_logistic` check all
+    curves and responses. A test curve with NaN had an ordinary interval, because the alignment skips NaN,
+    and one in the calibration part changed all intervals.
+  - `elastic_regression` and `scalar_on_shape` name a grid that does not increase; they suggested a larger
+    `lambda`. The elastic predictions give NaN, `usize::MAX` for labels, or an error for such a grid.
+    `predict_elastic_multinomial` gives a curve with NaN the label `usize::MAX` instead of the first class.
+  - `pca_self` and `pca_cross` give `InvalidParameter` for NaN and infinite values and name the data set.
+    `pca_cross` returned `Ok` with NaN distances for `data2`.
 - **PLS results were wrong: `fdata_to_pls`, `fregre_pls`, `fplsr` and `wcr` with `WcrMethod::Pls`**
   (GH #145). **All PLS weights, scores, loadings, coefficients and `beta_t` change**, on even grids too.
   There were three errors:

@@ -28,7 +28,7 @@
 
 use crate::autodiff::Scalar;
 use crate::error::FdarError;
-use crate::grid::{fpca_weights, validate_weight_grid};
+use crate::grid::{fpca_weights, validate_norm_grid};
 #[cfg(test)]
 use crate::helpers::simpsons_weights;
 #[cfg(not(feature = "linalg"))]
@@ -903,7 +903,7 @@ pub fn fdata_to_pls(
             actual: format!("length {}", y.len()),
         });
     }
-    validate_weight_grid(argvals, m)?;
+    validate_norm_grid(argvals, m, "argvals")?;
     if ncomp < 1 {
         return Err(FdarError::InvalidParameter {
             parameter: "ncomp",
@@ -915,12 +915,6 @@ pub fn fdata_to_pls(
 
     // Compute integration weights
     let int_w = fpca_weights(argvals);
-    if !int_w.iter().all(|&d| d.is_finite() && d >= 0.0) {
-        return Err(FdarError::InvalidParameter {
-            parameter: "argvals",
-            message: "repeated points give no valid integration weights".to_string(),
-        });
-    }
 
     // Center X and y
     let x_means: Vec<f64> = (0..m)

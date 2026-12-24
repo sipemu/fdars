@@ -17,7 +17,7 @@ use crate::alignment::{
     compose_warps_unchecked, dp_alignment_core, sqrt_mean_inverse, srsf_transform,
 };
 use crate::basis::fourier_basis;
-use crate::grid::fpca_weights;
+use crate::grid::{fpca_weights, validate_argvals};
 #[cfg(test)]
 use crate::helpers::simpsons_weights;
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
@@ -97,7 +97,7 @@ fn subtract_fitted(y: &[f64], fitted: &[f64]) -> Vec<f64> {
 /// Returns [`FdarError::InvalidDimension`] if dimensions are inconsistent
 /// (`n < 2`, `m < 2`, length mismatches, or `nbasis < 3`).
 /// Returns [`FdarError::InvalidParameter`] if `data`, `y` or `argvals` have NaN or
-/// infinite values.
+/// infinite values or `argvals` is not strictly increasing.
 /// Returns [`FdarError::ComputationFailed`] if the penalized regression
 /// system is singular.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -113,7 +113,7 @@ pub fn scalar_on_shape(
     validate_inputs(n, m, y, argvals, config)?;
     check_finite_input(data.as_slice(), "data")?;
     check_finite_input(y, "y")?;
-    check_finite_input(argvals, "argvals")?;
+    validate_argvals(argvals, m)?;
 
     let weights = fpca_weights(argvals);
     let q_all = srsf_transform(data, argvals);
@@ -264,7 +264,8 @@ pub fn scalar_on_shape(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `new_data` columns or
-/// `argvals` length does not match the fitted beta length.
+/// `argvals` length does not match the fitted beta length, and [`FdarError::InvalidParameter`] if
+/// `argvals` is not finite and strictly increasing.
 pub fn predict_scalar_on_shape(
     fit: &ScalarOnShapeResult,
     new_data: &FdMatrix,
@@ -287,6 +288,7 @@ pub fn predict_scalar_on_shape(
             actual: format!("length {}", argvals.len()),
         });
     }
+    validate_argvals(argvals, m)?;
 
     let weights = fpca_weights(argvals);
     let q_new = srsf_transform(new_data, argvals);

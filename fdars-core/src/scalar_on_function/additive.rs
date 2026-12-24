@@ -52,7 +52,10 @@
 
 use super::nonparametric::{compute_pairwise_distances, gaussian_kernel, select_bandwidth_loo};
 use crate::error::FdarError;
+use crate::grid::{validate_norm_grid, validate_weight_grid};
+use crate::linalg::{check_finite_input, check_finite_regression};
 use crate::matrix::FdMatrix;
+use crate::new_data::check_covariate_rows;
 use crate::regression::{fdata_to_pc, FpcaResult};
 use crate::smoothing::{nadaraya_watson, optim_bandwidth, CvCriterion};
 
@@ -405,7 +408,8 @@ fn fpc_additive_smooth(
 /// - `scalar_covariates.nrows() != n`.
 ///
 /// Returns [`FdarError::InvalidParameter`] if an explicitly-provided
-/// `config.ncomp` exceeds `min(n, m)`.
+/// `config.ncomp` exceeds `min(n, m)`, a value is not finite, or `argvals` is not increasing or has no
+/// valid integration weights.
 ///
 /// # Examples
 ///
@@ -474,6 +478,8 @@ pub fn fam(
             });
         }
     }
+    check_finite_regression(data, y, scalar_covariates)?;
+    validate_norm_grid(argvals, m, "argvals")?;
 
     // Resolve ncomp
     let ncomp = resolve_ncomp_additive(
@@ -524,6 +530,31 @@ pub fn fam(
 // ---------------------------------------------------------------------------
 // Private helpers for fregre_gkam
 // ---------------------------------------------------------------------------
+
+/// Require finite predictors with at least one column, on grids with valid integration weights.
+fn check_predictors(predictors: &[&FdMatrix], argvals_list: &[&[f64]]) -> Result<(), FdarError> {
+    for (p, (pred, argvals)) in predictors.iter().zip(argvals_list).enumerate() {
+        if pred.ncols() == 0 {
+            return Err(FdarError::InvalidDimension {
+                parameter: "predictors",
+                expected: format!("at least 1 column for predictor {p}"),
+                actual: "0".to_string(),
+            });
+        }
+        check_finite_input(pred.as_slice(), "predictors")?;
+        validate_norm_grid(argvals, pred.ncols(), "argvals_list")?;
+    }
+    Ok(())
+}
+
+/// Require a finite response and finite covariates.
+fn check_response(y: &[f64], scalar_covariates: Option<&FdMatrix>) -> Result<(), FdarError> {
+    check_finite_input(y, "y")?;
+    match scalar_covariates {
+        Some(z) => check_finite_input(z.as_slice(), "scalar_covariates"),
+        None => Ok(()),
+    }
+}
 
 /// Validate per-predictor shapes for fregre_gkam.
 fn gkam_validate_predictors(
@@ -589,6 +620,8 @@ fn gkam_validate(
             });
         }
     }
+    check_predictors(predictors, argvals_list)?;
+    check_response(y, scalar_covariates)?;
     let q = predictors.len();
     let p_scalar = scalar_covariates.map_or(0, FdMatrix::ncols);
     let total_comp = q + p_scalar;
@@ -712,6 +745,9 @@ fn gkam_backfit_sweep(
 /// - `predictors.len() != argvals_list.len()`,
 /// - any `predictors[k].nrows() != y.len()`, or
 /// - any `argvals_list[k].len() != predictors[k].ncols()`.
+///
+/// Returns [`FdarError::InvalidParameter`] if a value is not finite, or a grid is not increasing or has
+/// no valid integration weights.
 ///
 /// # Examples
 ///
@@ -919,6 +955,8 @@ pub fn fregre_gsam(
             });
         }
     }
+    check_finite_regression(data, y, scalar_covariates)?;
+    validate_norm_grid(argvals, m, "argvals")?;
 
     // Resolve ncomp (same logic as fam, including InvalidParameter for ncomp > min(n,m))
     let ncomp = resolve_ncomp_additive(
@@ -1192,7 +1230,12 @@ pub struct HistoryIndexResult {
 /// Returns [`FdarError::InvalidDimension`] if:
 /// - `predictors` is empty,
 /// - `predictors.len() != argvals_list.len()`, or
-/// - any `predictors[p].nrows() != y.len()`.
+/// - any `predictors[p].nrows() != y.len()`,
+/// - a predictor has no columns or does not match its grid, or
+/// - `scalar_covariates` does not have `y.len()` rows.
+///
+/// Returns [`FdarError::InvalidParameter`] if a value is not finite, or a grid is not increasing or has
+/// no valid integration weights.
 ///
 /// Returns [`FdarError::ComputationFailed`] if the OLS sub-step encounters a
 /// singular group design matrix.
@@ -1263,6 +1306,10 @@ pub fn variable_selection(
             });
         }
     }
+
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
+    check_predictors(predictors, argvals_list)?;
+    check_response(y, scalar_covariates)?;
 
     let big_p = predictors.len();
     let mu_y = y.iter().sum::<f64>() / n as f64;
@@ -2050,7 +2097,8 @@ fn extract_perm_stat(fit: &FamResult, stat: PermTestStatistic) -> f64 {
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidParameter`] if `config.window > argvals range`.
+/// Returns [`FdarError::InvalidParameter`] if `config.window` is not in `(0, argvals range]`, a value
+/// is not finite, or `argvals` is not increasing.
 ///
 /// Returns [`FdarError::InvalidDimension`] for shape mismatches.
 ///
@@ -2115,11 +2163,14 @@ pub fn history_index(
         });
     }
 
+    check_finite_regression(data, y, None)?;
+    validate_weight_grid(argvals, m)?;
+
     let argvals_min = argvals.first().copied().unwrap_or(0.0);
     let argvals_max = argvals.last().copied().unwrap_or(0.0);
     let argvals_range = argvals_max - argvals_min;
 
-    if config.window <= 0.0 || config.window > argvals_range {
+    if config.window.is_nan() || config.window <= 0.0 || config.window > argvals_range {
         return Err(FdarError::InvalidParameter {
             parameter: "config.window",
             message: format!(

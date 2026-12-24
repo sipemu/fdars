@@ -352,8 +352,9 @@ pub fn conformal_logistic_with_argvals(
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
 /// `test_data` is empty, `y` length differs from the number of rows in `data`,
-/// or `data` and `test_data` have different numbers of columns.
-/// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1).
+/// `data` and `test_data` have different numbers of columns, or `argvals` does not match them.
+/// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1), a value of
+/// `data` or `test_data` is not finite, or `argvals` is not finite and strictly increasing.
 /// Returns [`FdarError::ComputationFailed`] if the `elastic_logistic` fitting fails.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conformal_elastic_logistic(
@@ -383,6 +384,8 @@ pub fn conformal_elastic_logistic(
             actual: format!("{} columns", test_data.ncols()),
         });
     }
+
+    super::elastic::check_elastic_input(data, test_data, argvals)?;
 
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
 

@@ -96,15 +96,51 @@ pub(crate) fn validate_weight_grid(argvals: &[f64], m: usize) -> Result<(), Fdar
             actual: format!("{} elements", argvals.len()),
         });
     }
-    crate::linalg::check_finite_input(argvals, "argvals")?;
-    let decreasing = argvals.windows(2).any(|w| w[1] < w[0]);
-    if decreasing || (m > 1 && argvals[m - 1] <= argvals[0]) {
+    check_not_decreasing(argvals, "argvals")
+}
+
+/// The value checks of [`validate_weight_grid`] for a grid passed under any name.
+fn check_not_decreasing(points: &[f64], parameter: &'static str) -> Result<(), FdarError> {
+    crate::linalg::check_finite_input(points, parameter)?;
+    let m = points.len();
+    let decreasing = points.windows(2).any(|w| w[1] < w[0]);
+    if decreasing || (m > 1 && points[m - 1] <= points[0]) {
         return Err(FdarError::InvalidParameter {
-            parameter: "argvals",
+            parameter,
             message: "must be increasing".to_string(),
         });
     }
     Ok(())
+}
+
+/// Require a grid whose [`fpca_weights`] are finite and not negative (GH #127).
+///
+/// This holds for every strictly increasing grid. Simpson's rule for uneven steps divides by the
+/// step, so a repeated point is valid only where the trapezoidal rule closes an even number of
+/// points. Elsewhere its weight is infinite or NaN.
+pub(crate) fn validate_norm_grid(
+    points: &[f64],
+    m: usize,
+    parameter: &'static str,
+) -> Result<(), FdarError> {
+    if points.len() != m {
+        return Err(FdarError::InvalidDimension {
+            parameter,
+            expected: format!("{m} elements"),
+            actual: format!("{} elements", points.len()),
+        });
+    }
+    check_not_decreasing(points, parameter)?;
+    if fpca_weights(points)
+        .iter()
+        .all(|&w| w.is_finite() && w >= 0.0)
+    {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter,
+        message: "repeated points give no valid integration weights".to_string(),
+    })
 }
 
 /// Positive integration weights, for FPCA (which needs `sqrt(w)`) and norms: Simpson weights, or

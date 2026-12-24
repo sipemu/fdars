@@ -43,6 +43,7 @@
 //! ```
 
 use crate::error::FdarError;
+use crate::grid::validate_argvals;
 use crate::matrix::FdMatrix;
 use nalgebra::DMatrix;
 
@@ -153,7 +154,7 @@ impl Lfd {
     /// # Arguments
     ///
     /// * `data`    — Functional data matrix `(n × n_pts)`; each row is one curve.
-    /// * `argvals` — Evaluation points (length `n_pts`, must be sorted ascending).
+    /// * `argvals` — Evaluation points (length `n_pts`, strictly increasing).
     ///
     /// # Errors
     ///
@@ -161,6 +162,7 @@ impl Lfd {
     ///   `coefs = vec![vec![0.0]]` for a pure first-derivative operator.
     /// * [`FdarError::InvalidDimension`] if `n_pts < 2` (single-point grid cannot produce derivatives).
     /// * [`FdarError::InvalidDimension`] if `argvals.len() != data.ncols()`.
+    /// * [`FdarError::InvalidParameter`] if `argvals` is not finite and strictly increasing.
     /// * [`FdarError::InvalidDimension`] if any `coefs[k]` has a length other than
     ///   `1` or `n_pts`.
     ///
@@ -211,6 +213,8 @@ impl Lfd {
                 actual: argvals.len().to_string(),
             });
         }
+
+        validate_argvals(argvals, n_pts)?;
 
         // Validate coefs[k] lengths: each must be 1 (constant) or n_pts (grid-sampled).
         for (k, coef) in self.coefs.iter().enumerate() {
@@ -311,12 +315,13 @@ pub struct PdaResult {
 /// # Arguments
 ///
 /// * `data`    — Functional data matrix `(n × n_pts)`; each row is one solution curve.
-/// * `argvals` — Evaluation grid (length `n_pts`, must be sorted ascending).
+/// * `argvals` — Evaluation grid (length `n_pts`, strictly increasing).
 /// * `order`   — ODE order *m* (`≥ 1`).
 ///
 /// # Errors
 ///
 /// * [`FdarError::InvalidDimension`] if `argvals.len() != data.ncols()`.
+/// * [`FdarError::InvalidParameter`] if `argvals` is not finite and strictly increasing.
 /// * [`FdarError::InvalidDimension`] if `n_pts < 2` (single-point grid cannot produce derivatives).
 /// * [`FdarError::InvalidParameter`] if `order == 0`.
 /// * [`FdarError::InvalidDimension`] if `n_curves < order + 1` (underdetermined system).
@@ -363,6 +368,8 @@ pub fn principal_differential_analysis(
             actual: n_pts.to_string(),
         });
     }
+
+    validate_argvals(argvals, n_pts)?;
 
     // Guard: Pitfall 4 — too few curves for a well-posed pointwise regression.
     if n < order + 1 {

@@ -492,7 +492,9 @@ pub fn fregre_cv_with_argvals(
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidParameter`] if `max_ncomp` is zero.
+/// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 3 rows or no columns, or `y` or
+/// `scalar_covariates` does not match it.
+/// Returns [`FdarError::InvalidParameter`] if `max_ncomp` is zero or a value is not finite.
 /// Returns [`FdarError::ComputationFailed`] if no candidate ncomp produces a
 /// valid fitted model (all calls to [`fregre_lm`] fail).
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -541,7 +543,11 @@ pub fn model_selection_ncomp_with_argvals(
         });
     }
 
-    validate_argvals(argvals, data.ncols())?;
+    // Failed fits are skipped, so bad input must be caught here.
+    let (n, m) = data.shape();
+    validate_fregre_inputs(n, m, y, scalar_covariates)?;
+    check_finite_regression(data, y, scalar_covariates)?;
+    validate_argvals(argvals, m)?;
 
     let mut criteria = Vec::with_capacity(max_ncomp);
 

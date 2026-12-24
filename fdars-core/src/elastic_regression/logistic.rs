@@ -182,7 +182,8 @@ pub fn elastic_logistic_with_config(
 ///
 /// # Invalid input
 ///
-/// If `new_data` or `argvals` does not have the training grid length, every prediction is NaN.
+/// If `new_data` or `argvals` does not have the training grid length, or `argvals` is not finite and
+/// strictly increasing, every prediction is NaN.
 /// Use [`try_predict_elastic_logistic`] to get an error instead.
 pub fn predict_elastic_logistic(
     fit: &ElasticLogisticResult,
@@ -200,7 +201,9 @@ pub fn predict_elastic_logistic(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data` or
-/// `argvals` does not have the training grid length.
+/// `argvals` does not have the training grid length, and
+/// [`FdarError::InvalidParameter`](crate::FdarError::InvalidParameter) if `argvals` is not finite and
+/// strictly increasing.
 #[must_use = "prediction result should not be discarded"]
 pub fn try_predict_elastic_logistic(
     fit: &ElasticLogisticResult,
@@ -209,6 +212,7 @@ pub fn try_predict_elastic_logistic(
 ) -> Result<Vec<f64>, crate::FdarError> {
     check_grid_length(new_data, fit.beta.len(), "new_data")?;
     check_curve_length(argvals.len(), fit.beta.len(), "argvals")?;
+    validate_argvals(argvals, fit.beta.len())?;
     let weights = fpca_weights(argvals);
     let q_new = srsf_transform(new_data, argvals);
     let eta = srsf_fitted_values(&q_new, &fit.beta, &weights, fit.alpha);
@@ -227,7 +231,9 @@ impl ElasticLogisticResult {
     /// # Errors
     ///
     /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data`
-    /// or `argvals` does not have the training grid length.
+    /// or `argvals` does not have the training grid length, and
+    /// [`FdarError::InvalidParameter`](crate::FdarError::InvalidParameter) if `argvals` is not finite
+    /// and strictly increasing.
     pub fn try_predict(
         &self,
         new_data: &FdMatrix,
@@ -414,7 +420,9 @@ pub fn elastic_multinomial(
 ///
 /// # Invalid input
 ///
-/// If `new_data` or `argvals` does not have the training grid length, every label is `usize::MAX`.
+/// If `new_data` or `argvals` does not have the training grid length, or `argvals` is not finite and
+/// strictly increasing, every label is `usize::MAX`. A curve with NaN or infinite values also gets the
+/// label `usize::MAX`.
 /// Use [`try_predict_elastic_multinomial`] to get an error instead.
 pub fn predict_elastic_multinomial(
     fit: &ElasticMultinomialResult,
@@ -432,7 +440,9 @@ pub fn predict_elastic_multinomial(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data` or
-/// `argvals` does not have the training grid length.
+/// `argvals` does not have the training grid length, and
+/// [`FdarError::InvalidParameter`](crate::FdarError::InvalidParameter) if `argvals` is not finite and
+/// strictly increasing. A curve with NaN or infinite values gets the label `usize::MAX`.
 #[must_use = "prediction result should not be discarded"]
 pub fn try_predict_elastic_multinomial(
     fit: &ElasticMultinomialResult,
@@ -467,7 +477,9 @@ impl ElasticMultinomialResult {
     /// # Errors
     ///
     /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data`
-    /// or `argvals` does not have the training grid length.
+    /// or `argvals` does not have the training grid length, and
+    /// [`FdarError::InvalidParameter`](crate::FdarError::InvalidParameter) if `argvals` is not finite
+    /// and strictly increasing.
     pub fn try_predict(
         &self,
         new_data: &FdMatrix,
@@ -498,10 +510,13 @@ fn row_normalise(prob: &mut FdMatrix, n: usize, k: usize) {
     }
 }
 
-/// Find per-row argmax and map to class labels.
+/// Find per-row argmax and map to class labels. A row with NaN has no class ([`NO_LABEL`]).
 fn row_argmax_classes(prob: &FdMatrix, classes: &[usize], n: usize, k: usize) -> Vec<usize> {
     (0..n)
         .map(|row_i| {
+            if (0..k).any(|col| prob[(row_i, col)].is_nan()) {
+                return NO_LABEL;
+            }
             let mut best_k = 0;
             let mut best_p = prob[(row_i, 0)];
             for col in 1..k {

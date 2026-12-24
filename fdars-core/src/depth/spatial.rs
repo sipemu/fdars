@@ -3,7 +3,7 @@
 use super::checks::{check_bandwidth, DepthInput, Values};
 use crate::dim::Dim;
 use crate::error::FdarError;
-use crate::grid::{fpca_weights, validate_weight_grid};
+use crate::grid::{fpca_weights, validate_norm_grid};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
@@ -26,7 +26,8 @@ use rayon::iter::ParallelIterator;
 /// # Invalid input
 ///
 /// Curves on a different grid than the reference, `argvals` that are not an increasing grid of
-/// this length, or a NaN in the reference make every depth NaN.
+/// this length or repeat a point so that it has no valid integration weights, or a NaN in the
+/// reference make every depth NaN.
 /// A NaN in an object makes its own depth NaN. [`try_functional_spatial`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn functional_spatial(
@@ -58,7 +59,7 @@ fn spatial_input<'a>(
         ori,
         min_ref: 1,
         values: Values::Finite,
-        params: argvals.map_or(Ok(()), |t| validate_weight_grid(t, obj.ncols())),
+        params: argvals.map_or(Ok(()), |t| validate_norm_grid(t, obj.ncols(), "argvals")),
     }
 }
 
@@ -70,7 +71,7 @@ fn spatial_input<'a>(
 /// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
 ///   or there are too few reference curves.
 /// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not
-///   increasing.
+///   increasing or has no valid integration weights.
 ///
 /// # Examples
 ///
@@ -292,7 +293,8 @@ fn kfsd_weighted(data_obj: &FdMatrix, data_ori: &FdMatrix, h: f64, weights: &[f6
 /// # Invalid input
 ///
 /// Curves on a different grid than the reference, `argvals` that are not an increasing grid of
-/// this length, a bandwidth that is not finite and > 0, or a NaN in the reference make every depth NaN.
+/// this length or repeat a point so that it has no valid integration weights, a bandwidth that is not
+/// finite and > 0, or a NaN in the reference make every depth NaN.
 /// A NaN in an object makes its own depth NaN. [`try_kernel_functional_spatial`] returns an error instead.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn kernel_functional_spatial(
@@ -325,7 +327,7 @@ fn kfsd_input<'a>(
 /// * [`FdarError::InvalidDimension`] if objects and reference have different numbers of columns
 ///   or there are too few reference curves.
 /// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not
-///   increasing, or `h` is not finite and > 0.
+///   increasing or has no valid integration weights, or `h` is not finite and > 0.
 ///
 /// # Examples
 ///

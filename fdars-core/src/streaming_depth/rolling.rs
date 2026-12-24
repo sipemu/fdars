@@ -5,7 +5,7 @@ use std::collections::VecDeque;
 use super::sorted_ref::SortedReferenceState;
 use super::{c2, check_no_nan};
 use crate::error::FdarError;
-use crate::utility::check_length;
+use crate::utility::{check_length, check_not_zero};
 
 /// Remove one occurrence of `old_val` from the ascending-sorted `col`.
 ///
@@ -54,6 +54,10 @@ pub struct RollingReference {
     nan_curves: usize,
 }
 
+/// Curves to allocate memory for up front. A larger window grows when it is needed, since its
+/// capacity can be too large to allocate.
+const MAX_PREALLOCATED: usize = 1024;
+
 fn has_nan(curve: &[f64]) -> bool {
     curve.iter().any(|v| v.is_nan())
 }
@@ -61,19 +65,42 @@ fn has_nan(curve: &[f64]) -> bool {
 impl RollingReference {
     /// Create an empty rolling window.
     ///
-    /// * `capacity` -- maximum number of curves in the window (must be >= 1).
+    /// * `capacity` -- maximum number of curves in the window (should be >= 1).
     /// * `n_points` -- number of evaluation points per curve.
+    ///
+    /// A window with capacity 0 stays empty: [`push`](Self::push) returns the new curve as evicted,
+    /// and all depths are NaN. [`RollingReference::try_new`] returns an error instead.
     pub fn new(capacity: usize, n_points: usize) -> Self {
-        assert!(capacity >= 1, "capacity must be at least 1");
+        let preallocated = capacity.min(MAX_PREALLOCATED);
         Self {
-            curves: VecDeque::with_capacity(capacity),
+            curves: VecDeque::with_capacity(preallocated),
             capacity,
             n_points,
             sorted_columns: (0..n_points)
-                .map(|_| Vec::with_capacity(capacity))
+                .map(|_| Vec::with_capacity(preallocated))
                 .collect(),
             nan_curves: 0,
         }
+    }
+
+    /// Fallible counterpart of [`RollingReference::new`]: same result on valid input.
+    ///
+    /// # Errors
+    ///
+    /// [`FdarError::InvalidDimension`] if `capacity` or `n_points` is 0.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::streaming_depth::RollingReference;
+    ///
+    /// assert_eq!(RollingReference::try_new(3, 2).unwrap().capacity(), 3);
+    /// assert!(RollingReference::try_new(0, 2).is_err());
+    /// ```
+    pub fn try_new(capacity: usize, n_points: usize) -> Result<Self, FdarError> {
+        check_not_zero(capacity, "capacity")?;
+        check_not_zero(n_points, "n_points")?;
+        Ok(Self::new(capacity, n_points))
     }
 
     /// Push a new curve into the window.
@@ -95,6 +122,10 @@ impl RollingReference {
             curve.len(),
             self.n_points
         );
+
+        if self.capacity == 0 {
+            return Some(curve.to_vec());
+        }
 
         let evicted = if self.curves.len() == self.capacity {
             let old = self
@@ -161,7 +192,7 @@ impl RollingReference {
             sorted_columns: self.sorted_columns.clone(),
             nori: self.curves.len(),
             n_points: self.n_points,
-            has_nan: self.nan_curves > 0,
+            has_nan: self.nan_curves > 0 || self.capacity == 0,
         }
     }
 
@@ -169,10 +200,14 @@ impl RollingReference {
     ///
     /// Avoids the overhead of cloning sorted columns into a snapshot.
     ///
-    /// NaN if `curve` does not have `n_points` values or it or a curve in the window has a NaN; 0 with
-    /// fewer than two curves in the window. [`RollingReference::try_mbd_one`] returns an error instead.
+    /// NaN if `curve` does not have `n_points` values, it or a curve in the window has a NaN, or the
+    /// window has capacity 0; 0 with fewer than two curves in the window.
+    /// [`RollingReference::try_mbd_one`] returns an error instead.
     pub fn mbd_one(&self, curve: &[f64]) -> f64 {
         let n = self.curves.len();
+        if self.capacity == 0 {
+            return f64::NAN;
+        }
         if n < 2 || self.n_points == 0 {
             return 0.0;
         }

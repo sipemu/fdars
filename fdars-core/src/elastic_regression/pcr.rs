@@ -4,6 +4,7 @@ use crate::alignment::{try_karcher_mean, KarcherMeanResult};
 use crate::elastic_fpca::{
     horiz_fpca, joint_fpca, vert_fpca, HorizFpcaResult, JointFpcaResult, VertFpcaResult,
 };
+use crate::grid::validate_argvals;
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use nalgebra::{DMatrix, DVector};
@@ -55,8 +56,10 @@ pub struct ElasticPcrResult {
 ///
 /// # Errors
 ///
-/// Returns [`crate::FdarError::InvalidDimension`] if `n < 2`, `y.len() != n`, or
-/// `ncomp < 1`.
+/// Returns [`crate::FdarError::InvalidDimension`] if `n < 2`, `y.len() != n`,
+/// `argvals.len() != m`, or `ncomp < 1`.
+/// Returns [`crate::FdarError::InvalidParameter`] if a value is not finite or `argvals` is not strictly
+/// increasing.
 /// Returns [`crate::FdarError::ComputationFailed`] if the elastic FPCA step or OLS
 /// on PC scores fails.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -70,7 +73,7 @@ pub fn elastic_pcr(
     max_iter: usize,
     tol: f64,
 ) -> Result<ElasticPcrResult, crate::FdarError> {
-    let (n, _m) = data.shape();
+    let (n, m) = data.shape();
     if n < 2 || y.len() != n || ncomp < 1 {
         return Err(crate::FdarError::InvalidDimension {
             parameter: "data/y",
@@ -82,7 +85,7 @@ pub fn elastic_pcr(
     // The Karcher alignment can return finite curves for non-finite data.
     check_finite_input(data.as_slice(), "data")?;
     check_finite_input(y, "y")?;
-    check_finite_input(argvals, "argvals")?;
+    validate_argvals(argvals, m)?;
 
     // Karcher mean alignment
     let km = try_karcher_mean(data, argvals, max_iter, tol, lambda)?;

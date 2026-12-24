@@ -2,7 +2,7 @@
 
 use crate::alignment::{dp_alignment_core, reparameterize_curve_unchecked, sqrt_mean_inverse};
 use crate::basis::bspline_basis;
-use crate::grid::fpca_weights;
+use crate::grid::{fpca_weights, validate_argvals};
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_curve_length, check_grid_length};
@@ -62,7 +62,7 @@ pub struct ElasticRegressionResult {
 /// Returns [`crate::FdarError::InvalidDimension`] if `n < 2`, `m < 2`,
 /// `y.len() != n`, `argvals.len() != m`, or `ncomp_beta < 2`.
 /// Returns [`crate::FdarError::InvalidParameter`] if `data`, `y` or `argvals` have NaN
-/// or infinite values.
+/// or infinite values or `argvals` is not strictly increasing.
 /// Returns [`crate::FdarError::ComputationFailed`] if a regression iteration fails
 /// to converge (e.g., singular penalized system).
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -94,7 +94,7 @@ pub fn elastic_regression(
 
     check_finite_input(data.as_slice(), "data")?;
     check_finite_input(y, "y")?;
-    check_finite_input(argvals, "argvals")?;
+    validate_argvals(argvals, m)?;
 
     let weights = fpca_weights(argvals);
     let q_all = srsf_transform(data, argvals);
@@ -197,7 +197,8 @@ pub fn elastic_regression_with_config(
 ///
 /// # Invalid input
 ///
-/// If `new_data` or `argvals` does not have the training grid length, every prediction is NaN.
+/// If `new_data` or `argvals` does not have the training grid length, or `argvals` is not finite and
+/// strictly increasing, every prediction is NaN.
 /// Use [`try_predict_elastic_regression`] to get an error instead.
 pub fn predict_elastic_regression(
     fit: &ElasticRegressionResult,
@@ -215,7 +216,9 @@ pub fn predict_elastic_regression(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data` or
-/// `argvals` does not have the training grid length.
+/// `argvals` does not have the training grid length, and
+/// [`FdarError::InvalidParameter`](crate::FdarError::InvalidParameter) if `argvals` is not finite and
+/// strictly increasing.
 #[must_use = "prediction result should not be discarded"]
 pub fn try_predict_elastic_regression(
     fit: &ElasticRegressionResult,
@@ -224,6 +227,7 @@ pub fn try_predict_elastic_regression(
 ) -> Result<Vec<f64>, crate::FdarError> {
     check_grid_length(new_data, fit.beta.len(), "new_data")?;
     check_curve_length(argvals.len(), fit.beta.len(), "argvals")?;
+    validate_argvals(argvals, fit.beta.len())?;
     let weights = fpca_weights(argvals);
     let q_new = srsf_transform(new_data, argvals);
     Ok(srsf_fitted_values(&q_new, &fit.beta, &weights, fit.alpha))
@@ -241,7 +245,9 @@ impl ElasticRegressionResult {
     /// # Errors
     ///
     /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data`
-    /// or `argvals` does not have the training grid length.
+    /// or `argvals` does not have the training grid length, and
+    /// [`FdarError::InvalidParameter`](crate::FdarError::InvalidParameter) if `argvals` is not finite
+    /// and strictly increasing.
     pub fn try_predict(
         &self,
         new_data: &FdMatrix,

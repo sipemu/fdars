@@ -46,6 +46,7 @@ use super::{
 };
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
+use crate::linalg::check_finite_regression;
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_covariates, check_grid_length};
 use crate::regression::{fdata_to_pc, FpcaResult};
@@ -491,7 +492,7 @@ fn build_glm_result(
 ///
 /// Returns [`FdarError::InvalidParameter`] if any response value violates the
 /// family's domain constraint (Binomial y ∉ {0,1}; Poisson y < 0 or non-integer;
-/// Gamma y ≤ 0).
+/// Gamma y ≤ 0), or if `data`, `y` or `scalar_covariates` has NaN or infinite values.
 ///
 /// Returns [`FdarError::ComputationFailed`] if the SVD inside FPCA fails.
 ///
@@ -594,6 +595,7 @@ pub fn functional_glm_with_argvals(
 
     // --- Response-domain guard (fires before FPCA) ---
     validate_response(y, family)?;
+    check_finite_regression(data, y, scalar_covariates)?;
 
     validate_argvals(argvals, m)?;
 

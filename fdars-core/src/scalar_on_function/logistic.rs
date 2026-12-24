@@ -4,8 +4,9 @@ use super::{
 };
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
+use crate::linalg::check_finite_regression;
 use crate::matrix::FdMatrix;
-use crate::new_data::{check_covariates, check_grid_length};
+use crate::new_data::{check_covariate_rows, check_covariates, check_grid_length};
 use crate::regression::{fdata_to_pc, FpcaResult};
 
 // ---------------------------------------------------------------------------
@@ -180,9 +181,9 @@ fn build_logistic_result(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 3 rows,
-/// zero columns, or `y.len() != n`.
+/// zero columns, `y.len() != n`, or `scalar_covariates` row count differs from `n`.
 /// Returns [`FdarError::InvalidParameter`] if any element of `y` is not `0.0`
-/// or `1.0`.
+/// or `1.0`, or `data` or `scalar_covariates` has NaN or infinite values.
 /// Returns [`FdarError::ComputationFailed`] if the SVD inside FPCA fails to
 /// extract components.
 ///
@@ -273,6 +274,8 @@ pub fn functional_logistic_with_argvals(
         });
     }
 
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
+    check_finite_regression(data, y, scalar_covariates)?;
     validate_argvals(argvals, m)?;
 
     let ncomp = ncomp.min(n - 1).min(m);

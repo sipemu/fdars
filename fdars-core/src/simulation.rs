@@ -25,7 +25,7 @@ use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::maybe_par_chunks_mut_enumerate;
 use crate::new_data::nan_matrix;
-use crate::utility::check_not_zero;
+use crate::utility::{check_curves, check_not_negative, check_not_zero};
 use rand::prelude::*;
 use rand_distr::Normal;
 use std::f64::consts::PI;
@@ -563,14 +563,18 @@ pub fn try_sim_fundata(
 /// * `seed` - Optional random seed
 ///
 /// # Returns
-/// Noisy data `FdMatrix` (n × m)
+/// Noisy data `FdMatrix` (n × m); NaN if `sd` is not finite and >= 0. [`try_add_error_pointwise`]
+/// returns an error instead.
 pub fn add_error_pointwise(data: &FdMatrix, sd: f64, seed: Option<u64>) -> FdMatrix {
+    if check_not_negative(sd, "sd").is_err() {
+        return nan_matrix(data.nrows(), data.ncols());
+    }
     let mut rng = match seed {
         Some(s) => StdRng::seed_from_u64(s),
         None => StdRng::from_entropy(),
     };
 
-    let normal = Normal::new(0.0, sd).expect("valid distribution parameters: sd > 0");
+    let normal = Normal::new(0.0, sd).expect("sd is finite and >= 0");
 
     let noisy: Vec<f64> = data
         .as_slice()
@@ -580,6 +584,34 @@ pub fn add_error_pointwise(data: &FdMatrix, sd: f64, seed: Option<u64>) -> FdMat
 
     FdMatrix::from_column_major(noisy, data.nrows(), data.ncols())
         .expect("dimension invariant: data.len() == n * m")
+}
+
+/// Fallible counterpart of [`add_error_pointwise`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `data` is empty, and [`FdarError::InvalidParameter`] if a value
+/// of `data` is not finite or `sd` is not finite and >= 0.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::simulation::{add_error_pointwise, try_add_error_pointwise};
+///
+/// let data = FdMatrix::zeros(3, 10);
+/// let noisy = try_add_error_pointwise(&data, 0.1, Some(1)).unwrap();
+/// assert_eq!(noisy, add_error_pointwise(&data, 0.1, Some(1)));
+/// assert!(try_add_error_pointwise(&data, -0.1, Some(1)).is_err());
+/// ```
+pub fn try_add_error_pointwise(
+    data: &FdMatrix,
+    sd: f64,
+    seed: Option<u64>,
+) -> Result<FdMatrix, FdarError> {
+    check_curves(data, 1, "data")?;
+    check_not_negative(sd, "sd")?;
+    Ok(add_error_pointwise(data, sd, seed))
 }
 
 /// Add curve-level Gaussian noise to functional data.
@@ -593,17 +625,21 @@ pub fn add_error_pointwise(data: &FdMatrix, sd: f64, seed: Option<u64>) -> FdMat
 /// * `seed` - Optional random seed
 ///
 /// # Returns
-/// Noisy data `FdMatrix` (n × m)
+/// Noisy data `FdMatrix` (n × m); NaN if `sd` is not finite and >= 0. [`try_add_error_curve`] returns
+/// an error instead.
 pub fn add_error_curve(data: &FdMatrix, sd: f64, seed: Option<u64>) -> FdMatrix {
     let n = data.nrows();
     let m = data.ncols();
+    if check_not_negative(sd, "sd").is_err() {
+        return nan_matrix(n, m);
+    }
 
     let mut rng = match seed {
         Some(s) => StdRng::seed_from_u64(s),
         None => StdRng::from_entropy(),
     };
 
-    let normal = Normal::new(0.0, sd).expect("valid distribution parameters: sd > 0");
+    let normal = Normal::new(0.0, sd).expect("sd is finite and >= 0");
 
     // Generate one noise value per curve
     let curve_noise: Vec<f64> = (0..n).map(|_| rng.sample::<f64, _>(normal)).collect();
@@ -616,6 +652,34 @@ pub fn add_error_curve(data: &FdMatrix, sd: f64, seed: Option<u64>) -> FdMatrix 
         }
     }
     FdMatrix::from_column_major(result, n, m).expect("dimension invariant: data.len() == n * m")
+}
+
+/// Fallible counterpart of [`add_error_curve`]: same result on valid input.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if `data` is empty, and [`FdarError::InvalidParameter`] if a value
+/// of `data` is not finite or `sd` is not finite and >= 0.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::simulation::{add_error_curve, try_add_error_curve};
+///
+/// let data = FdMatrix::zeros(3, 10);
+/// let noisy = try_add_error_curve(&data, 0.1, Some(1)).unwrap();
+/// assert_eq!(noisy, add_error_curve(&data, 0.1, Some(1)));
+/// assert!(try_add_error_curve(&data, -0.1, Some(1)).is_err());
+/// ```
+pub fn try_add_error_curve(
+    data: &FdMatrix,
+    sd: f64,
+    seed: Option<u64>,
+) -> Result<FdMatrix, FdarError> {
+    check_curves(data, 1, "data")?;
+    check_not_negative(sd, "sd")?;
+    Ok(add_error_curve(data, sd, seed))
 }
 
 // ─── Functional VAR/VMA + FARMA simulators (FTS-03-04/05, plan 41-02) ─────────

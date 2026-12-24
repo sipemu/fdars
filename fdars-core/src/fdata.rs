@@ -2,7 +2,9 @@
 
 use crate::dim::Dim;
 use crate::error::FdarError;
-use crate::grid::{fpca_weights, fpca_weights_2d, validate_argvals, validate_weight_grid};
+use crate::grid::{
+    fpca_weights, fpca_weights_2d, validate_argvals, validate_norm_grid, validate_weight_grid,
+};
 #[cfg(test)]
 use crate::helpers::simpsons_weights;
 use crate::helpers::{lp_order_is_valid, max_abs_nan, validate_lp_order, NUMERICAL_EPS};
@@ -441,8 +443,9 @@ pub fn functional_covariance(data: &FdMatrix) -> Result<FdMatrix, FdarError> {
 /// Index of the deepest curve.
 ///
 /// # Errors
-/// Returns [`FdarError::InvalidDimension`] if `n == 0`, or
-/// [`FdarError::ComputationFailed`] if the depth vector is empty (should not occur with n >= 1).
+/// Returns [`FdarError::InvalidDimension`] if `data` is empty, and
+/// [`FdarError::InvalidParameter`] if it contains a NaN. Infinite values are valid, because the depth
+/// only ranks the values.
 ///
 /// # Examples
 ///
@@ -467,6 +470,7 @@ pub fn depth_based_median(data: &FdMatrix) -> Result<usize, FdarError> {
             actual: "0".to_string(),
         });
     }
+    check_rankable(data)?;
     let depths = crate::depth::fraiman_muniz_1d(data, data, true);
     depths
         .iter()
@@ -477,6 +481,12 @@ pub fn depth_based_median(data: &FdMatrix) -> Result<usize, FdarError> {
             operation: "depth_based_median",
             detail: "depth vector is empty".to_string(),
         })
+}
+
+/// Require at least one point and no NaN, which has no rank and makes every depth NaN.
+fn check_rankable(data: &FdMatrix) -> Result<(), FdarError> {
+    check_not_zero(data.ncols(), "data")?;
+    crate::depth::checks::check_no_nan(data, "data")
 }
 
 /// Compute the depth-trimmed mean of functional data.
@@ -495,7 +505,8 @@ pub fn depth_based_median(data: &FdMatrix) -> Result<usize, FdarError> {
 ///
 /// # Errors
 /// Returns [`FdarError::InvalidParameter`] if `alpha` is not in `[0, 1)`,
-/// or [`FdarError::InvalidDimension`] if `n == 0`.
+/// or `data` contains a NaN, and [`FdarError::InvalidDimension`] if `data` is empty.
+/// Infinite values are valid, because the depth only ranks the values.
 ///
 /// # Examples
 ///
@@ -529,6 +540,8 @@ pub fn trim_mean(data: &FdMatrix, alpha: f64) -> Result<Vec<f64>, FdarError> {
             actual: "0".to_string(),
         });
     }
+
+    check_rankable(data)?;
 
     // Compute self-depth for all curves
     let depths = crate::depth::fraiman_muniz_1d(data, data, true);
@@ -881,7 +894,9 @@ pub(crate) fn norm_lp_1d(data: &FdMatrix, argvals: &[f64], p: f64) -> Vec<f64> {
 /// * `p ≤ 0`, `-∞` or NaN — invalid: every returned norm is NaN. Use
 ///   [`try_norm_lp`] to get an [`FdarError::InvalidParameter`] instead.
 ///
-/// Inconsistent dimensions give an empty vector ([`try_norm_lp`] errors).
+/// Inconsistent dimensions give an empty vector, and an `argvals` that is not finite and increasing, or
+/// repeats a point so that it has no valid integration weights, gives NaN ([`try_norm_lp`] errors in
+/// both cases). The sup norm does not use the values of `argvals`.
 ///
 /// # Arguments
 /// * `data` - Functional data matrix (n x m)
@@ -901,9 +916,20 @@ pub(crate) fn norm_lp_1d(data: &FdMatrix, argvals: &[f64], p: f64) -> Vec<f64> {
 /// assert!(norm_lp(&data, &t, 0.0, Dim::One).iter().all(|v| v.is_nan()));
 /// ```
 pub fn norm_lp(data: &FdMatrix, argvals: &[f64], p: f64, dim: Dim) -> Vec<f64> {
+    if argvals.len() == data.ncols() && check_norm_grid(argvals, data.ncols(), p).is_err() {
+        return vec![f64::NAN; data.nrows()];
+    }
     match dim {
         Dim::One | Dim::Two => norm_lp_1d(data, argvals, p),
     }
+}
+
+/// The grid enters every norm but the sup norm.
+fn check_norm_grid(argvals: &[f64], m: usize, p: f64) -> Result<(), FdarError> {
+    if m == 0 || p == f64::INFINITY {
+        return Ok(());
+    }
+    validate_norm_grid(argvals, m, "argvals")
 }
 
 /// Fallible counterpart of [`norm_lp`].
@@ -913,7 +939,9 @@ pub fn norm_lp(data: &FdMatrix, argvals: &[f64], p: f64, dim: Dim) -> Vec<f64> {
 /// `0 < p < 1` = quasi-norm).
 ///
 /// # Errors
-/// * [`FdarError::InvalidParameter`] — `p ≤ 0`, `p = -∞` or `p` is NaN.
+/// * [`FdarError::InvalidParameter`] — `p ≤ 0`, `p = -∞` or `p` is NaN; or, except for the sup norm,
+///   `argvals` is not finite and increasing, or repeats a point so that it has no valid integration
+///   weights.
 /// * [`FdarError::InvalidDimension`] — `argvals.len() != data.ncols()`.
 ///
 /// # Examples
@@ -943,6 +971,7 @@ pub fn try_norm_lp(
             actual: argvals.len().to_string(),
         });
     }
+    check_norm_grid(argvals, data.ncols(), p)?;
     Ok(norm_lp(data, argvals, p, dim))
 }
 

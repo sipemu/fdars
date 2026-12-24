@@ -14,6 +14,7 @@
 //!   Software*, 51(4), 1--28.
 
 use crate::error::FdarError;
+use crate::grid::validate_norm_grid;
 use crate::linalg::{check_finite_input, check_finite_regression};
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_covariate_rows, check_covariates, check_grid_length};
@@ -25,7 +26,7 @@ use super::{compute_fitted, compute_r_squared, ols_solve, MultiFregreLmResult};
 // Private helpers for fregre_lm_multi
 // ---------------------------------------------------------------------------
 
-/// Validate inputs for `fregre_lm_multi`.
+/// Validate the shapes and the grids for `fregre_lm_multi` and its cross-validation.
 fn validate_multi_inputs(
     predictors: &[(&FdMatrix, &[f64], usize)],
     y: &[f64],
@@ -47,6 +48,13 @@ fn validate_multi_inputs(
                 actual: format!("{} rows", data_k.nrows()),
             });
         }
+        if data_k.ncols() == 0 {
+            return Err(FdarError::InvalidDimension {
+                parameter: "predictors",
+                expected: format!("at least 1 column for predictor {k}"),
+                actual: "0".to_string(),
+            });
+        }
         if argvals_k.len() != data_k.ncols() {
             return Err(FdarError::InvalidDimension {
                 parameter: "argvals",
@@ -54,17 +62,9 @@ fn validate_multi_inputs(
                 actual: format!("{} elements", argvals_k.len()),
             });
         }
+        validate_norm_grid(argvals_k, data_k.ncols(), "argvals")?;
     }
-    if let Some(sc) = scalar_covariates {
-        if sc.nrows() != n {
-            return Err(FdarError::InvalidDimension {
-                parameter: "scalar_covariates",
-                expected: format!("{n} rows"),
-                actual: format!("{} rows", sc.nrows()),
-            });
-        }
-    }
-    Ok(())
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")
 }
 
 /// Run FPCA on each predictor and collect ncomp values.
@@ -328,6 +328,13 @@ pub fn fregre_lm_multi(
     }
 
     validate_multi_inputs(predictors, y, scalar_covariates, n)?;
+    for (data, _, _) in predictors {
+        check_finite_input(data.as_slice(), "predictors")?;
+    }
+    check_finite_input(y, "y")?;
+    if let Some(z) = scalar_covariates {
+        check_finite_input(z.as_slice(), "scalar_covariates")?;
+    }
 
     let (fpcas, ncomp_vec) = run_fpca_per_predictor(predictors, n)?;
 
@@ -516,19 +523,20 @@ pub fn fregre_lm_multi_cv(
         });
     }
     let n = predictors[0].0.nrows();
-    if n < n_folds {
+    if n < n_folds.max(3) {
         return Err(FdarError::InvalidDimension {
             parameter: "data",
-            expected: format!("at least {n_folds} rows"),
+            expected: format!("at least {} rows", n_folds.max(3)),
             actual: format!("{n}"),
         });
     }
 
-    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
+    let shapes: Vec<(&FdMatrix, &[f64], usize)> =
+        predictors.iter().map(|&(data, t)| (data, t, 1)).collect();
+    validate_multi_inputs(&shapes, y, scalar_covariates, n)?;
     // Failed folds are skipped, so non-finite input must be caught here.
-    for (data, argvals) in predictors {
+    for (data, _) in predictors {
         check_finite_regression(data, y, scalar_covariates)?;
-        check_finite_input(argvals, "argvals")?;
     }
 
     let folds = crate::cv::create_folds(n, n_folds, seed);

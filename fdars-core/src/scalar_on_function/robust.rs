@@ -4,6 +4,7 @@ use super::{
 };
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
+use crate::linalg::check_finite_regression;
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_covariates, check_grid_length};
 use crate::regression::fdata_to_pc;
@@ -101,6 +102,8 @@ fn relative_change(beta_new: &[f64], beta_old: &[f64]) -> f64 {
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 3 rows,
 /// zero columns, `y.len() != n`, or `scalar_covariates` row count differs from `n`.
+/// Returns [`FdarError::InvalidParameter`] if `data`, `y` or `scalar_covariates` has NaN or infinite
+/// values.
 /// Returns [`FdarError::InvalidParameter`] if auto-selected `ncomp` via CV fails.
 /// Returns [`FdarError::ComputationFailed`] if FPCA fails or the normal equations
 /// are singular.
@@ -185,7 +188,9 @@ pub fn fregre_l1_with_argvals(
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 3 rows,
 /// zero columns, `y.len() != n`, or `scalar_covariates` row count differs from `n`.
-/// Returns [`FdarError::InvalidParameter`] if `k <= 0` or auto-selected `ncomp`
+/// Returns [`FdarError::InvalidParameter`] if `data`, `y` or `scalar_covariates` has NaN or infinite
+/// values.
+/// Returns [`FdarError::InvalidParameter`] if `k <= 0`, `k` is NaN, or auto-selected `ncomp`
 /// via CV fails.
 /// Returns [`FdarError::ComputationFailed`] if FPCA fails or the normal equations
 /// are singular.
@@ -250,7 +255,7 @@ pub fn fregre_huber_with_argvals(
     ncomp: usize,
     k: f64,
 ) -> Result<FregreRobustResult, FdarError> {
-    if k <= 0.0 {
+    if k.is_nan() || k <= 0.0 {
         return Err(FdarError::InvalidParameter {
             parameter: "k",
             message: format!("Huber tuning constant must be positive, got {k}"),
@@ -308,6 +313,7 @@ fn fregre_robust_irls(
 ) -> Result<FregreRobustResult, FdarError> {
     let (n, m) = data.shape();
     validate_fregre_inputs(n, m, y, scalar_covariates)?;
+    check_finite_regression(data, y, scalar_covariates)?;
     validate_argvals(argvals, m)?;
 
     let ncomp = resolve_ncomp(ncomp, data, y, argvals, scalar_covariates, n, m)?;

@@ -1,6 +1,7 @@
 //! PLS-based scalar-on-function regression.
 
 use crate::error::FdarError;
+use crate::linalg::check_finite_regression;
 use crate::matrix::FdMatrix;
 use crate::new_data::check_covariates;
 use crate::regression::fdata_to_pls;
@@ -30,6 +31,12 @@ use super::{
 /// * `argvals` - Evaluation grid points (length m)
 /// * `ncomp` - Number of PLS components to extract
 /// * `scalar_covariates` - Optional scalar covariates (n x p)
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if `data` is empty or `y`, `argvals` or
+/// `scalar_covariates` do not match it, and [`FdarError::InvalidParameter`] if `ncomp` is 0, a value is
+/// not finite, or `argvals` is not increasing or has no valid integration weights.
 ///
 /// # Examples
 ///
@@ -95,6 +102,8 @@ pub fn fregre_pls(
             });
         }
     }
+
+    check_finite_regression(data, y, scalar_covariates)?;
 
     let ncomp = ncomp.min(n).min(m);
     let pls = fdata_to_pls(data, y, ncomp, argvals)?;

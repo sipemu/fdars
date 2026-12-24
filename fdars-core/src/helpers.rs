@@ -1361,10 +1361,12 @@ pub fn gradient_uniform(y: &[f64], h: f64) -> Vec<f64> {
 ///   `g[i] = y[i-1]*h_r/(-h_l*(h_l+h_r)) + y[i]*(h_r-h_l)/(h_l*h_r) + y[i+1]*h_l/(h_r*(h_l+h_r))`
 /// where `h_l = t[i]-t[i-1]` and `h_r = t[i+1]-t[i]`.
 ///
-/// Boundary points use forward/backward 3-point formulas.
+/// Boundary points use forward/backward 3-point formulas, or the slope of the last interval if the
+/// one next to it has length 0.
 ///
-/// If the lengths differ all values are NaN; a single point has the gradient 0. That `t` increases is
-/// not checked, because this runs in inner loops; [`try_gradient_nonuniform`] checks it and returns an error.
+/// If the lengths differ all values are NaN; a single point has the gradient 0. Where a point of `t` is
+/// repeated there is no derivative, and the values there are NaN. That `t` increases is not checked,
+/// because this runs in inner loops; [`try_gradient_nonuniform`] checks it and returns an error.
 pub fn gradient_nonuniform(y: &[f64], t: &[f64]) -> Vec<f64> {
     let n = y.len();
     if t.len() != n {
@@ -1375,11 +1377,7 @@ pub fn gradient_nonuniform(y: &[f64], t: &[f64]) -> Vec<f64> {
         return g;
     }
     if n == 2 {
-        let h = t[1] - t[0];
-        if h.abs() < 1e-15 {
-            return g;
-        }
-        g[0] = (y[1] - y[0]) / h;
+        g[0] = slope(y[1] - y[0], t[1] - t[0]);
         g[1] = g[0];
         return g;
     }
@@ -1387,11 +1385,11 @@ pub fn gradient_nonuniform(y: &[f64], t: &[f64]) -> Vec<f64> {
     // Left boundary: 3-point forward Lagrange derivative
     let h0 = t[1] - t[0];
     let h1 = t[2] - t[0];
-    if h0.abs() > 1e-15 && h1.abs() > 1e-15 && (h1 - h0).abs() > 1e-15 {
+    if h0 != 0.0 && h1 != 0.0 && h1 != h0 {
         g[0] = y[0] * (-h1 - h0) / (h0 * h1) + y[1] * h1 / (h0 * (h1 - h0))
             - y[2] * h0 / (h1 * (h1 - h0));
     } else {
-        g[0] = (y[1] - y[0]) / h0.max(1e-15);
+        g[0] = slope(y[1] - y[0], h0);
     }
 
     // Interior: 3-point Lagrange central formula
@@ -1401,14 +1399,23 @@ pub fn gradient_nonuniform(y: &[f64], t: &[f64]) -> Vec<f64> {
     let h_last = t[n - 1] - t[n - 2];
     let h_prev = t[n - 1] - t[n - 3];
     let h_mid = t[n - 2] - t[n - 3];
-    if h_last.abs() > 1e-15 && h_prev.abs() > 1e-15 && h_mid.abs() > 1e-15 {
+    if h_last != 0.0 && h_prev != 0.0 && h_mid != 0.0 {
         g[n - 1] = y[n - 3] * h_last / (h_mid * h_prev) - y[n - 2] * h_prev / (h_mid * h_last)
             + y[n - 1] * (h_prev + h_last) / (h_prev * h_last);
     } else {
-        g[n - 1] = (y[n - 1] - y[n - 2]) / h_last.max(1e-15);
+        g[n - 1] = slope(y[n - 1] - y[n - 2], h_last);
     }
 
     g
+}
+
+/// `dy / dt`, or NaN for an interval of length 0.
+fn slope(dy: f64, dt: f64) -> f64 {
+    if dt == 0.0 {
+        f64::NAN
+    } else {
+        dy / dt
+    }
 }
 
 /// Fallible counterpart of [`gradient_nonuniform`]: same result on valid input.
@@ -1435,15 +1442,15 @@ pub fn try_gradient_nonuniform(y: &[f64], t: &[f64]) -> Result<Vec<f64>, FdarErr
 ///
 /// Fills `g[1..n-1]` using:
 ///   `g[i] = -y[i-1]*h_r/(h_l*h_sum) + y[i]*(h_r-h_l)/(h_l*h_r) + y[i+1]*h_l/(h_r*h_sum)`
-/// Degenerate intervals (h_l, h_r, or h_sum near zero) get `g[i] = 0`.
+/// An interval of length 0 (h_l, h_r or h_sum) gives `g[i] = NaN`.
 /// FP-accumulation order verbatim.
 fn gradient_nonuniform_interior(y: &[f64], t: &[f64], n: usize, g: &mut [f64]) {
     for i in 1..n - 1 {
         let h_l = t[i] - t[i - 1];
         let h_r = t[i + 1] - t[i];
         let h_sum = h_l + h_r;
-        if h_l.abs() < 1e-15 || h_r.abs() < 1e-15 || h_sum.abs() < 1e-15 {
-            g[i] = 0.0;
+        if h_l == 0.0 || h_r == 0.0 || h_sum == 0.0 {
+            g[i] = f64::NAN;
             continue;
         }
         g[i] = -y[i - 1] * h_r / (h_l * h_sum)
@@ -1458,8 +1465,9 @@ fn gradient_nonuniform_interior(y: &[f64], t: &[f64], n: usize, g: &mut [f64]) {
 /// [`gradient_uniform`] for optimal accuracy. Otherwise falls back to
 /// [`gradient_nonuniform`].
 ///
-/// If the lengths differ all values are NaN; a single point has the gradient 0. That `t` increases is
-/// not checked, because this runs in inner loops; [`try_gradient`] checks it and returns an error.
+/// If the lengths differ all values are NaN; a single point has the gradient 0. Where a point of `t` is
+/// repeated there is no derivative, and the values there are NaN. That `t` increases is not checked,
+/// because this runs in inner loops; [`try_gradient`] checks it and returns an error.
 pub fn gradient(y: &[f64], t: &[f64]) -> Vec<f64> {
     let n = t.len();
     if y.len() != n {
@@ -1474,7 +1482,7 @@ pub fn gradient(y: &[f64], t: &[f64]) -> Vec<f64> {
         .windows(2)
         .all(|w| ((w[1] - w[0]) - h0).abs() < 1e-12 * h0.abs().max(1.0));
 
-    if is_uniform {
+    if is_uniform && h0 != 0.0 {
         gradient_uniform(y, h0)
     } else {
         gradient_nonuniform(y, t)

@@ -1,7 +1,11 @@
 use super::{compute_r_squared, FregreNpResult};
 use crate::error::FdarError;
+use crate::grid::validate_norm_grid;
+use crate::linalg::{check_finite_input, check_finite_regression};
 use crate::matrix::FdMatrix;
-use crate::new_data::{check_covariate_pair, check_curve_length, check_grid_length};
+use crate::new_data::{
+    check_covariate_pair, check_covariate_rows, check_curve_length, check_grid_length,
+};
 
 // ---------------------------------------------------------------------------
 // Nonparametric kernel regression
@@ -217,7 +221,9 @@ pub(super) fn select_bandwidth_loo(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 3 rows,
-/// zero columns, `y.len() != n`, or `argvals.len() != m`.
+/// zero columns, `y.len() != n`, `argvals.len() != m`, or `scalar_covariates` row count differs from
+/// `n`, and [`FdarError::InvalidParameter`] if a value is not finite, `argvals` is not increasing or has
+/// no valid integration weights, or a bandwidth is NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fregre_np_mixed(
     data: &FdMatrix,
@@ -256,6 +262,12 @@ pub fn fregre_np_mixed(
             actual: format!("{}", argvals.len()),
         });
     }
+
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
+    check_finite_regression(data, y, scalar_covariates)?;
+    validate_norm_grid(argvals, data.ncols(), "argvals")?;
+    check_not_nan(h_func, "h_func")?;
+    check_not_nan(h_scalar, "h_scalar")?;
 
     let func_dists = compute_pairwise_distances(data, argvals);
     let has_scalar = scalar_covariates.is_some();
@@ -322,7 +334,10 @@ pub fn fregre_np_mixed(
 /// * `h_scalar` — Bandwidth for scalar kernel (0 for automatic)
 ///
 /// # Errors
-/// Returns [`FdarError::InvalidDimension`] if `n < 3` or dimensions mismatch.
+/// Returns [`FdarError::InvalidDimension`] if `n < 3` or dimensions mismatch, and
+/// [`FdarError::InvalidParameter`] if `y` or `scalar_covariates` has NaN or infinite values, or a
+/// distance between two observations or a bandwidth is NaN. An infinite distance is valid and gives
+/// the weight 0.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fregre_np_from_distances(
     func_dists: &[f64],
@@ -346,6 +361,20 @@ pub fn fregre_np_from_distances(
             actual: format!("{} elements", func_dists.len()),
         });
     }
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
+    check_finite_input(y, "y")?;
+    if let Some(z) = scalar_covariates {
+        check_finite_input(z.as_slice(), "scalar_covariates")?;
+    }
+    // The diagonal does not enter leave-one-out predictions.
+    if let Some(k) = (0..n * n).find(|&k| k / n != k % n && func_dists[k].is_nan()) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "func_dists",
+            message: format!("must not contain NaN, found one at ({}, {})", k / n, k % n),
+        });
+    }
+    check_not_nan(h_func, "h_func")?;
+    check_not_nan(h_scalar, "h_scalar")?;
 
     let has_scalar = scalar_covariates.is_some();
     let scalar_dists = scalar_covariates
@@ -461,6 +490,17 @@ fn check_n_train(n_train: usize, parameter: &'static str) -> Result<(), FdarErro
             parameter,
             expected: "at least 1 training observation".to_string(),
             actual: "0".to_string(),
+        });
+    }
+    Ok(())
+}
+
+/// Reject a NaN bandwidth; 0 and below select it automatically.
+fn check_not_nan(h: f64, parameter: &'static str) -> Result<(), FdarError> {
+    if h.is_nan() {
+        return Err(FdarError::InvalidParameter {
+            parameter,
+            message: "bandwidth must not be NaN".to_string(),
         });
     }
     Ok(())

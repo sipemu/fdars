@@ -4,7 +4,10 @@ use super::nonparametric::{
 };
 use super::{FregreBasisCvResult, FregreNpCvResult};
 use crate::error::FdarError;
+use crate::grid::{validate_norm_grid, validate_weight_grid};
+use crate::linalg::check_finite_regression;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_covariate_rows;
 
 // ---------------------------------------------------------------------------
 // Basis regression CV (R's fregre.basis.cv)
@@ -111,6 +114,8 @@ fn validate_basis_cv_inputs(
             ),
         });
     }
+    check_finite_regression(data, y, None)?;
+    validate_weight_grid(argvals, m)?;
     if nbasis < 2 {
         return Err(FdarError::InvalidParameter {
             parameter: "nbasis",
@@ -140,6 +145,12 @@ fn validate_basis_cv_inputs(
 
 /// K-fold CV for selecting the regularization parameter lambda
 /// in basis-regression (R's `fregre.basis.cv`).
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if there are fewer curves than folds or `y` or `argvals`
+/// does not match `data`, and [`FdarError::InvalidParameter`] if a value is not finite, `argvals` is not
+/// increasing, `nbasis < 2` or `lambda_range` is empty.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fregre_basis_cv(
     data: &FdMatrix,
@@ -328,6 +339,10 @@ fn validate_np_cv_inputs(
         });
     }
 
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
+    check_finite_regression(data, y, scalar_covariates)?;
+    validate_norm_grid(argvals, m, "argvals")?;
+
     let func_dists = compute_pairwise_distances(data, argvals);
     let has_scalar = scalar_covariates.is_some();
     let scalar_dists = scalar_covariates
@@ -351,6 +366,13 @@ fn validate_np_cv_inputs(
 
 /// K-fold CV for selecting the bandwidth in functional nonparametric
 /// regression (R's `fregre.np.cv`).
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if there are fewer than 3 curves or fewer than folds, or `y`,
+/// `argvals` or `scalar_covariates` does not match `data`, and [`FdarError::InvalidParameter`] if a
+/// value is not finite, `argvals` is not increasing or has no valid integration weights, or `h_range`
+/// is empty.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fregre_np_cv(
     data: &FdMatrix,
