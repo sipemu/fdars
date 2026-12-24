@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-24T08:06:51.225Z"
+last_updated: "2026-12-24T10:18:01.154Z"
 last_activity: 2026-12-24
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 88a17396f8baad633ac6a5047278269dde7af5d2
+state_head: e3a2800eb393bfb14e0a5058395b9ae524065e71
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-24 - Completed quick task 261224-9zq: GH #142, positive integration weights for norms, distances and densities
+Last activity: 2026-12-24 - Completed quick task 261224-dqs: GH #145, PLS removes its components and beta(t) uses the rotation
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -257,6 +257,7 @@ Decisions relevant to current work (v0.47.0):
 | 261224-5td | Landmarks on grid points, registration without landmarks, decreasing warps (GH #140) | 2026-12-24 | ee0d19d9 | [261224-5td-gh-140-landmark-detection-and-warp-fixes](./quick/261224-5td-gh-140-landmark-detection-and-warp-fixes/) |
 | 261224-9bm | horiz_fpns removes a component before it computes the next one (GH #141) | 2026-12-24 | 58a2597e | [261224-9bm-gh-141-horiz-fpns-removes-components](./quick/261224-9bm-gh-141-horiz-fpns-removes-components/) |
 | 261224-9zq | Positive integration weights for norms, distances and densities (GH #142) | 2026-12-24 | 88a17396 | [261224-9zq-gh-142-positive-integration-weights](./quick/261224-9zq-gh-142-positive-integration-weights/) |
+| 261224-dqs | PLS for the L2 inner product, components removed, beta(t) from the rotation (GH #145) | 2026-12-24 | e3a2800e | [261224-dqs-gh-145-pls-removes-its-components-and-be](./quick/261224-dqs-gh-145-pls-removes-its-components-and-be/) |
 
 ## Deferred Items
 
