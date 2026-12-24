@@ -68,9 +68,13 @@ fn undecomposed(values: &[f64], window_length: usize) -> SsaResult {
 /// * `values` - Time series values
 /// * `window_length` - Embedding window length (L). If None, uses L = min(n/2, 50).
 ///   Larger values capture longer-term patterns but need longer series.
-/// * `n_components` - Number of components to extract. If None, uses 10.
-/// * `trend_components` - Indices of components for trend (0-based). If None, auto-detect.
-/// * `seasonal_components` - Indices of components for seasonal. If None, auto-detect.
+/// * `n_components` - Number of components to report and to search for groups. If None, uses 10. It does
+///   not limit the indices in `trend_components` and `seasonal_components`.
+/// * `trend_components` - Indices of components for trend (0-based).
+/// * `seasonal_components` - Indices of components for seasonal.
+///
+/// The groups are detected only if both are None. If one is given, the other group is empty (zeros)
+/// unless it is given too, and no period is detected (`detected_period` and `confidence` are 0).
 ///
 /// # Returns
 /// `SsaResult` with decomposed components and diagnostics. A series that cannot be

@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `face_trajectory` take it as 0 there, as before; the scores and bands are unchanged.
 - **`ScalarOnShapeResult::h_response`** (GH #122): the responses that the kernel index method smooths.
   Predictions for new curves need them.
+- **`StlResult::l_window`** (GH #123): the window of the LOESS step of the low-pass filter, or `None`.
 
 ### Fixed
 - **Classifiers no longer fall back to an arbitrary class** (GH #121).
@@ -82,6 +83,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - `face_covariance` and `mface_covariance` took the covariance as 0 where no curve has observations
     near both points, and smoothed these zeros into the rest of the surface. This is now a
     `ComputationFailed` error that names the first pair. `cov_irreg` gives the surface with NaN there.
+- **Options of the decompositions that had no effect** (GH #123).
+  - **Changed results:** `decompose_additive` and `decompose_multiplicative` ignored `trend_method` and always
+    used LOESS. `"spline"` is now a least-squares cubic spline, `"linear"`, `"polynomial(d)"` and `"auto"`
+    are the detrending functions of these names. **Any other name gives NaN parts, or an error from
+    the `try_*` versions.** `"loess"` gives the same bits as before.
+  - **Changed results:** STL ignored `l_window`. `Some(w)` now smooths the low-pass filter with LOESS over
+    `w` points, as R's `stl`. `None` gives the same bits as before: there is no such step, although the
+    docs named the period as the default.
+  - The docs now say that the decompositions raise `bandwidth` to 0.3 and how to get a narrower trend,
+    how STL differs from R's `stl`, that `robust` has no effect with one outer iteration, that the
+    automatic grid of `lomb_scargle` stops at 10000 frequencies, that `ssa` detects groups only if
+    none is given, and that `analyze_peak_timing` and `classify_seasonality` use the peaks of the first curve.
 
 ## [0.50.0] - 2026-12-24
 

@@ -47,7 +47,11 @@ pub(super) fn fit_polynomial_single_curve(
     (trend, detrended, coefs, rss)
 }
 
-fn check_polynomial(data: &FdMatrix, argvals: &[f64], degree: usize) -> Result<(), FdarError> {
+pub(super) fn check_polynomial(
+    data: &FdMatrix,
+    argvals: &[f64],
+    degree: usize,
+) -> Result<(), FdarError> {
     crate::utility::check_not_zero(degree, "degree")?;
     check_grid(data, argvals, degree + 1)
 }

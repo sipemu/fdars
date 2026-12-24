@@ -595,6 +595,8 @@ fn compute_detect_amplitude_modulation_wavelet(
 /// For short series (e.g., 3-5 years of yearly data), this function detects
 /// one peak per cycle and analyzes how peak timing varies between cycles.
 ///
+/// Only the peaks of the first curve are analyzed. For several curves pass their mean curve.
+///
 /// The grid must be evenly spaced (see [`detect_peaks`](crate::seasonal::detect_peaks)).
 ///
 /// Input that cannot be used (wrong lengths, NaN or infinite values, an uneven grid, an invalid
@@ -738,6 +740,8 @@ fn compute_analyze_peak_timing(
 /// - Whether seasonality is present
 /// - Whether peak timing is stable or variable
 /// - Which cycles have weak or missing seasonality
+///
+/// The strength is that of the mean curve, but the peak timing is that of the first curve.
 ///
 /// The grid must be evenly spaced (see [`detect_peaks`](crate::seasonal::detect_peaks)).
 ///

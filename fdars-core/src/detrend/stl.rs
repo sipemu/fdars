@@ -32,6 +32,8 @@ pub struct StlResult {
     pub s_window: usize,
     /// Trend smoothing window
     pub t_window: usize,
+    /// Window of the LOESS step of the low-pass filter, or `None` if there was none
+    pub l_window: Option<usize>,
     /// Number of inner loop iterations performed
     pub inner_iterations: usize,
     /// Number of outer loop iterations performed
@@ -58,9 +60,11 @@ pub struct StlConfig {
     pub s_window: Option<usize>,
     /// Trend smoothing window (default: `None` for auto).
     pub t_window: Option<usize>,
-    /// Low-pass filter window (default: `None` for auto = period).
+    /// Window of the LOESS step of the low-pass filter (default: `None` for no such step, which is not
+    /// the default of R's `stl`; see [`stl_decompose`]).
     pub l_window: Option<usize>,
-    /// Whether to use robust (bisquare) weights (default: false).
+    /// Whether to use robust (bisquare) weights (default: false). Has no effect with one outer
+    /// iteration.
     pub robust: bool,
     /// Number of inner loop iterations (default: `None` for auto = 2).
     pub inner_iterations: Option<usize>,
@@ -73,8 +77,8 @@ pub struct StlConfig {
 /// This is the config-based alternative to [`stl_decompose`]. It takes data
 /// and period directly, and reads all tuning parameters from the config.
 ///
-/// The points must be evenly spaced. `l_window` is not used: the low-pass filter is a moving average
-/// over one period.
+/// The points must be evenly spaced. See [`stl_decompose`] for the windows, robust fits and the differences
+/// from R's `stl`.
 ///
 /// Input that cannot be used (fewer than 2 periods, `period < 2`, no iterations) gives NaN parts and
 /// weights, windows and iterations 0. A NaN or infinite value in a curve makes the results of this curve
@@ -157,6 +161,7 @@ fn unusable(data: &FdMatrix, period: usize) -> StlResult {
         period,
         s_window: 0,
         t_window: 0,
+        l_window: None,
         inner_iterations: 0,
         outer_iterations: 0,
     }
@@ -164,8 +169,7 @@ fn unusable(data: &FdMatrix, period: usize) -> StlResult {
 
 /// STL Decomposition: Seasonal and Trend decomposition using LOESS.
 ///
-/// The points must be evenly spaced. `l_window` is not used: the low-pass filter is a moving average
-/// over one period.
+/// The points must be evenly spaced.
 ///
 /// Input that cannot be used (fewer than 2 periods, `period < 2`, no iterations) gives NaN parts and
 /// weights, windows and iterations 0. A NaN or infinite value in a curve makes the results of this curve
@@ -176,10 +180,23 @@ fn unusable(data: &FdMatrix, period: usize) -> StlResult {
 /// * `period` - Seasonal period length
 /// * `s_window` - Seasonal smoothing window (None for auto)
 /// * `t_window` - Trend smoothing window (None for auto)
-/// * `l_window` - Low-pass filter window (None for auto)
-/// * `robust` - Whether to use robust weights
+/// * `l_window` - Window of the LOESS step (degree 1) of the low-pass filter, raised to an odd number of at
+///   least 3. `None` leaves this step out, as does 3
+/// * `robust` - Whether to use robust weights. They are computed after each outer iteration but the
+///   last, so they have no effect with `outer_iterations = Some(1)`
 /// * `inner_iterations` - Number of inner loop iterations (None for auto)
 /// * `outer_iterations` - Number of outer loop iterations (None for auto)
+///
+/// # Differences from R's `stl`
+///
+/// - R smooths the low-pass filter with `l.window = nextodd(period)` by default. Here this needs
+///   `l_window = Some(period)`.
+/// - The moving averages of the low-pass filter have an odd number of points: for an even period
+///   `period + 1`, so that a small part of the season remains in them. A LOESS step reduces it.
+/// - R extends each cycle-subseries by one period at both ends and fits near the ends with full
+///   windows. Here the windows are cut off at the ends, so results differ most in the first and last
+///   periods.
+/// - The seasonal smoothing is locally linear (`s.degree = 1` in R).
 ///
 /// # Examples
 ///
@@ -200,6 +217,11 @@ fn unusable(data: &FdMatrix, period: usize) -> StlResult {
 /// assert_eq!(result.trend.shape(), (n, m));
 /// assert_eq!(result.seasonal.shape(), (n, m));
 /// assert_eq!(result.remainder.shape(), (n, m));
+/// assert_eq!(result.l_window, None);
+///
+/// // With the LOESS step of the low-pass filter, as in R:
+/// let result = stl_decompose(&data, 10, None, None, Some(10), false, None, None);
+/// assert_eq!(result.l_window, Some(11));
 /// ```
 pub fn stl_decompose(
     data: &FdMatrix,
@@ -274,7 +296,7 @@ fn compute_stl_decompose(
         let val = ratio.ceil() as usize;
         val.max(3) | 1
     });
-    let l_win = l_window.unwrap_or(period) | 1;
+    let l_win = l_window.map(|w| w.max(3) | 1);
     let n_inner = inner_iterations.unwrap_or(2);
     let n_outer = outer_iterations.unwrap_or(if robust { 15 } else { 1 });
     let results: Vec<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> = iter_maybe_parallel!(0..n)
@@ -311,6 +333,7 @@ fn compute_stl_decompose(
         period,
         s_window: s_win,
         t_window: t_win,
+        l_window: l_win,
         inner_iterations: n_inner,
         outer_iterations: n_outer,
     }
@@ -321,7 +344,7 @@ fn stl_single_series(
     period: usize,
     s_window: usize,
     t_window: usize,
-    l_window: usize,
+    l_window: Option<usize>,
     robust: bool,
     n_inner: usize,
     n_outer: usize,
@@ -402,10 +425,17 @@ fn smooth_cycle_subseries(
     result
 }
 
-fn stl_lowpass_filter(data: &[f64], period: usize, _l_window: usize) -> Vec<f64> {
+/// Low-pass filter of the smoothed cycle-subseries: moving averages of `period`, `period` and 3 points
+/// (an even `period` averages `period + 1` points), then LOESS over `l_window` points if one is set.
+/// As in R's `stl`, the LOESS step does not use the robustness weights.
+fn stl_lowpass_filter(data: &[f64], period: usize, l_window: Option<usize>) -> Vec<f64> {
     let ma1 = moving_average(data, period);
     let ma2 = moving_average(&ma1, period);
-    moving_average(&ma2, 3)
+    let low_pass = moving_average(&ma2, 3);
+    match l_window {
+        Some(window) => weighted_loess(&low_pass, window, &vec![1.0; low_pass.len()]),
+        None => low_pass,
+    }
 }
 
 fn moving_average(data: &[f64], window: usize) -> Vec<f64> {
@@ -499,7 +529,8 @@ fn compute_robustness_weights(residuals: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Wrapper function for functional data STL decomposition.
+/// Wrapper function for functional data STL decomposition, without the LOESS step of the low-pass filter
+/// (`l_window = None` in [`stl_decompose`]).
 ///
 /// `period` is a number of points. `argvals` is only used to check that the grid is evenly spaced.
 ///

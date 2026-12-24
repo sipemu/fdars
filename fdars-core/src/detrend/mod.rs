@@ -3,11 +3,12 @@
 //! This module provides methods for removing trends from functional data
 //! to enable more accurate seasonal analysis. It includes:
 //! - Linear detrending (least squares)
-//! - Polynomial detrending (QR decomposition)
+//! - Polynomial detrending (least squares by SVD)
 //! - Differencing (first and second order)
 //! - LOESS detrending (local polynomial regression)
-//! - Spline detrending (P-splines)
 //! - Automatic method selection via AIC
+//!
+//! The seasonal decompositions can also use a cubic spline as the trend.
 //!
 //! Each function has a `try_*` counterpart that returns an error for input it cannot use.
 

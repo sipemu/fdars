@@ -63,7 +63,9 @@ fn no_peak() -> LombScargleResult {
 /// * `times` - Observation times (not necessarily evenly spaced)
 /// * `values` - Observed values at each time
 /// * `frequencies` - Optional frequencies to evaluate (cycles per unit time).
-///   If None, automatically generates a frequency grid.
+///   If None, automatically generates a frequency grid. **It has at most 10000 frequencies from the
+///   lowest one up.** With the default factors a series of more than about 5000 values
+///   is therefore not searched up to `nyquist_factor`: give `frequencies` or a smaller `oversampling`.
 /// * `oversampling` - Oversampling factor for auto-generated frequency grid.
 ///   Default: 4.0. Higher values give finer frequency resolution.
 /// * `nyquist_factor` - Maximum frequency as multiple of pseudo-Nyquist.
@@ -357,6 +359,8 @@ pub(super) fn lomb_scargle_fap(power: f64, n_indep: usize, _n_data: usize) -> f6
 /// * `argvals` - Time points of length m
 /// * `oversampling` - Oversampling factor. Default: 4.0
 /// * `nyquist_factor` - Maximum frequency multiplier. Default: 1.0
+///
+/// The frequency grid has at most 10000 frequencies (see [`lomb_scargle`]).
 ///
 /// # Returns
 /// `LombScargleResult` computed from the mean curve.
