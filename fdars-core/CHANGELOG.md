@@ -119,6 +119,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`horiz_fpns` returned nearly the same component every time** (GH #141). Only about `1/(m - 1)` of a
+  component was removed before the next one was computed, because components had length 1 as a sum
+  over grid points while scores were integrals. Direction, length, scores and removal now use the
+  sum over grid points, as `horiz_fpca` does.
+  - Components are orthogonal, and no variance is left along a component that was removed.
+  - The first component and the first mean do not change, bit for bit, with one exception: if the first
+    curve lies near the mean, the search could stop at a direction with less variance, or
+    return zeros. It now finds the direction with the most variance.
+  - **All scores are about `m - 1` times larger and all variances about `(m - 1)²` times larger.** They now have
+    the scale of `horiz_fpca`, and a score times its component is the part of the curve along it.
+  - Components, scores and variances agree with `horiz_fpca` up to the sign of a component. The docs
+    say why, and how the function differs from the Principal Nested Spheres of Jung et al. (2012).
 - **`detect_landmarks` finds zero crossings and inflections that fall on a grid point** (GH #140). A
   curve with the values -1, 0, 1 had no zero crossing, and `x³` on a symmetric grid no inflection. Now a
   curve that is exactly 0 between opposite signs has one crossing: at the point that is 0, or in the

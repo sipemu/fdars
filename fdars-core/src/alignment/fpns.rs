@@ -1,31 +1,72 @@
 //! Horizontal Functional Principal Nested Spheres (FPNS).
 //!
-//! Performs principal nested spheres analysis on warping functions
-//! after elastic alignment. This provides a hierarchical decomposition
-//! of phase variability by sequentially projecting onto great subspheres.
+//! Decomposes the phase variability of aligned curves one direction at a time: find the direction of
+//! largest variance on the Hilbert sphere of `ψ = √γ'`, remove it, continue on the great subsphere
+//! that is left.
+//!
+//! # Inner product and scale
+//!
+//! Direction, length, scores and removal use one inner product, the one of
+//! [`horiz_fpca`](crate::elastic_fpca::horiz_fpca): the sum over the grid points, `Σ_j u_j v_j`, on an
+//! even grid and `Σ_j w_j u_j v_j` on an uneven one, with `w_j` the width of the cell of point `j`
+//! relative to the mean spacing. Components have length 1 in it, `Σ_j w_j e_j² = 1`, and a score is
+//! `Σ_j w_j v_j e_j`. For a component of (nearly) unit L2 length and a score in radians, multiply
+//! the component by `√(m − 1)` and divide the score by it.
+//!
+//! # What is exact
+//!
+//! The shooting vectors at the Karcher mean sum to 0. Without their part along the component they
+//! still do, so the mean stays the Karcher mean of the projected data and the next shooting vectors
+//! are the old ones without this part. Up to rounding and the tolerance of the iterations
+//! (`1e-8` for the mean),
+//!
+//! * components are orthogonal,
+//! * no variance is left along a removed component,
+//! * all `subsphere_means` are equal,
+//! * the variances decrease, and components, variances and scores are those of `horiz_fpca`, up to the
+//!   sign of a component.
+//!
+//! The power iteration stops when a step turns the direction by less than about `1e-5`. Two directions
+//! with nearly the same variance can therefore be mixed, and the second variance can exceed the first
+//! by the small difference between them. Orthogonality is not affected.
+//!
+//! # Difference from Principal Nested Spheres
+//!
+//! This is an approximation in the tangent space, not the method of Jung, Dryden and Marron (2012,
+//! *Biometrika* 99:551-568; `fastpns` in fdasrsf). Principal Nested Spheres
+//!
+//! * goes from the full sphere down and removes the direction with the *least* variance first; here
+//!   the direction with the most variance is removed first,
+//! * fits subspheres of any radius ("small spheres"), which follow curved variation; here every
+//!   subsphere is a great sphere through the mean,
+//! * moves each point to the subsphere along the shortest path, and its score is the signed length of
+//!   this path; here a coordinate is removed in the tangent space at the mean, and it is the score.
 
 use super::checks::check_alignment_grid;
 use crate::elastic_fpca::{sphere_karcher_mean, warps_to_normalized_psi};
 use crate::error::FdarError;
-use crate::grid::{scale_columns, sqrt_cell_widths};
+use crate::grid::{scale_columns, uneven_cell_widths, weighted_point_sum};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::warp_grid::WarpGrid;
-use crate::warping::{exp_map_sphere, inner_product_l2, inv_exp_map_sphere, l2_norm_l2};
+use crate::warping::{exp_map_sphere, inv_exp_map_sphere, l2_norm_l2};
 
 use super::KarcherMeanResult;
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
 /// Result of horizontal Functional Principal Nested Spheres (FPNS) analysis.
+///
+/// The scale is that of [`HorizFpcaResult`](crate::elastic_fpca::HorizFpcaResult); see [`horiz_fpns`].
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct FpnsResult {
-    /// Principal direction components (ncomp x m_psi).
+    /// Principal direction components (ncomp x m_psi), orthogonal and with `Σ_j w_j e_j² = 1`
+    /// (`w_j = 1` on an even grid).
     pub components: FdMatrix,
-    /// Scores for each observation and component (n x ncomp).
+    /// Scores for each observation and component (n x ncomp): `Σ_j w_j v_ij e_j`.
     pub scores: FdMatrix,
-    /// Explained variance for each component.
+    /// Explained variance for each component: sum of the squared scores over `n - 1`.
     pub explained_variance: Vec<f64>,
     /// Karcher mean on the subsphere at each level (ncomp vectors of length m_psi).
     pub subsphere_means: Vec<Vec<f64>>,
@@ -73,13 +114,9 @@ fn power_iteration_step(mat: &FdMatrix, u: &[f64], n: usize, p: usize) -> (Vec<f
     (u_new, converged)
 }
 
-/// Find the top right singular vector of an (n x p) matrix via power iteration.
-///
-/// Computes the top eigenvector of V^T V without forming the full matrix.
-/// Returns the unit vector (length p).
-fn top_singular_vector(mat: &FdMatrix, n: usize, p: usize) -> Vec<f64> {
-    // Initialize with the first row (or a constant if degenerate)
-    let mut u: Vec<f64> = if n > 0 { mat.row(0) } else { vec![1.0; p] };
+/// Power iteration from `start` (length p): `u <- V^T (V u) / ||...||`.
+fn power_iteration(mat: &FdMatrix, start: Vec<f64>, n: usize, p: usize) -> Vec<f64> {
+    let mut u = start;
 
     // Normalize initial vector
     let norm = u.iter().map(|&v| v * v).sum::<f64>().sqrt().max(1e-15);
@@ -87,7 +124,6 @@ fn top_singular_vector(mat: &FdMatrix, n: usize, p: usize) -> Vec<f64> {
         *v /= norm;
     }
 
-    // Power iteration: u <- V^T (V u) / ||...||
     for _ in 0..200 {
         let (u_new, converged) = power_iteration_step(mat, &u, n, p);
         u = u_new;
@@ -97,6 +133,45 @@ fn top_singular_vector(mat: &FdMatrix, n: usize, p: usize) -> Vec<f64> {
     }
 
     u
+}
+
+/// `||V u||²`: sum of squares of the rows of `mat` along `u`.
+fn sum_of_squares_along(mat: &FdMatrix, u: &[f64]) -> f64 {
+    (0..mat.nrows())
+        .map(|i| weighted_point_sum(u.len(), None, |j| mat[(i, j)] * u[j]).powi(2))
+        .sum()
+}
+
+/// Longest row of `mat` after its part along the unit vector `u` is removed.
+fn longest_remainder(mat: &FdMatrix, u: &[f64]) -> Vec<f64> {
+    let mut longest = (vec![0.0; u.len()], 0.0);
+    for mut row in mat.iter_rows() {
+        let along: f64 = row.iter().zip(u).map(|(r, u)| r * u).sum();
+        row.iter_mut().zip(u).for_each(|(r, u)| *r -= along * u);
+        let length: f64 = row.iter().map(|r| r * r).sum();
+        if length > longest.1 {
+            longest = (row, length);
+        }
+    }
+    longest.0
+}
+
+/// Find the top right singular vector of an (n x p) matrix via power iteration.
+///
+/// Computes the top eigenvector of V^T V without forming the full matrix.
+/// Returns the unit vector (length p).
+///
+/// The iteration starts at the first row. If that row has (nearly) no part along the top vector, for
+/// example because the first curve is at the mean, it stops at a lesser one. A second run from
+/// the longest row orthogonal to the result detects this; otherwise the first result is returned.
+fn top_singular_vector(mat: &FdMatrix, n: usize, p: usize) -> Vec<f64> {
+    let first = power_iteration(mat, mat.row(0), n, p);
+    let second = power_iteration(mat, longest_remainder(mat, &first), n, p);
+    if sum_of_squares_along(mat, &second) > (1.0 + 1e-6) * sum_of_squares_along(mat, &first) {
+        second
+    } else {
+        first
+    }
 }
 
 // ─── FPNS Subsphere Projection ───────────────────────────────────────────────
@@ -117,7 +192,8 @@ fn project_to_subsphere(
     let mut new_psis = Vec::with_capacity(n);
     for i in 0..n {
         let v_i: Vec<f64> = (0..m).map(|j| shooting[(i, j)]).collect();
-        // Remove component along e_k: v_perp = v_i - <v_i, e_k> * e_k
+        // Remove component along e_k: v_perp = v_i - <v_i, e_k> * e_k. The scores are taken in the
+        // inner product in which e_k has length 1.
         let s = score_vec[i];
         let v_perp: Vec<f64> = v_i
             .iter()
@@ -150,6 +226,18 @@ fn project_to_subsphere(
 /// Hilbert sphere. Each component captures the dominant mode of variation
 /// on the current subsphere, after which data is projected to a lower-dimensional
 /// subsphere for subsequent components.
+///
+/// The components are orthogonal and nothing is left along one that was removed. Direction, length,
+/// scores and removal use the inner product of [`horiz_fpca`](crate::elastic_fpca::horiz_fpca): the
+/// sum over grid points. Because the removal happens in the tangent space at the Karcher mean, which it
+/// does not move, components, scores and variances also equal those of `horiz_fpca` up to sign,
+/// rounding and the tolerance of the iterations.
+///
+/// This is not the backward method of Jung, Dryden and Marron (2012), which removes the direction with the
+/// least variance first and can fit small spheres; use `horiz_fpns` as a sequential phase FPCA.
+///
+/// If no variation is left, the variances of the remaining components are 0 up to rounding, and the
+/// components have no meaning.
 ///
 /// # Arguments
 /// * `karcher` — Pre-computed Karcher mean result (with gammas)
@@ -184,7 +272,9 @@ pub fn horiz_fpns(
     let ncomp = ncomp.min(n - 1).min(m);
 
     let time = WarpGrid::new(argvals).time;
-    let sqrt_widths = sqrt_cell_widths(argvals);
+    let widths = uneven_cell_widths(argvals);
+    let sqrt_widths: Option<Vec<f64>> =
+        (widths.as_ref()).map(|w| w.iter().map(|w| w.sqrt()).collect());
 
     // Step 1: Convert warps to psi on Hilbert sphere
     let psis = warps_to_normalized_psi(&karcher.gammas, argvals);
@@ -226,11 +316,10 @@ pub fn horiz_fpns(
             components[(k, j)] = e_k[j];
         }
 
-        // Step 4d: Compute scores: score_ik = <v_i, e_k>_L2
+        // Step 4d: Compute scores: score_ik = <v_i, e_k>, in the inner product that found e_k
         let mut score_vec = vec![0.0; n];
         for i in 0..n {
-            let v_i: Vec<f64> = (0..m).map(|j| shooting[(i, j)]).collect();
-            let s = inner_product_l2(&v_i, &e_k, &time);
+            let s = weighted_point_sum(m, widths.as_deref(), |j| shooting[(i, j)] * e_k[j]);
             scores[(i, k)] = s;
             score_vec[i] = s;
         }

@@ -146,7 +146,7 @@ This document maps each public function in the `alignment` and `elastic_*` modul
 
 | Function | Method | Reference |
 |----------|--------|-----------|
-| `horiz_fpns` | Functional Principal Nested Spheres for warps | Jung et al. (2012) |
+| `horiz_fpns` | Sequential phase FPCA on nested great spheres (tangent-space approximation, largest variance first) | after Jung et al. (2012), who remove the smallest variance first and also fit small spheres |
 
 ## Warping Statistics
 
