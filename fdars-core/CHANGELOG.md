@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.50.0] - 2026-12-24
+
+This release fixes wrong results. **Some results change for valid input**, and some calls that returned
+numbers for invalid input now return NaN or an error. Check these first when you upgrade:
+
+- **PLS** (`fdata_to_pls`, `fregre_pls`, `fplsr`, `wcr` with `WcrMethod::Pls`): all results change (GH #145).
+- **`horiz_fpns`**: components, scores and variances change (GH #141).
+- **Elastic methods on unevenly spaced grids**: results change; even grids do not (GH #139).
+- **FPCA-based models on other grids than an even one on `[0, 1]`**: use the new `*_with_argvals`
+  functions. The old ones still assume that grid (GH #116).
+- **(Nearly) rank-deficient data**: SVD-based results that were wrong are corrected (GH #120).
+- **NaN or infinite values** no longer hang FPCA and the models built on it; they give an error (GH #115).
+- **Invalid input** gives NaN of the usual shape (labels: `usize::MAX`) or an error. The new `try_*`
+  functions return the reason (GH #117, #118, #127).
+- **The `linalg` feature needs Rust 1.87**, not 1.84 as documented. Default features still need 1.81.
+
 ### Minimum Rust version
 
 - The `linalg` feature needs Rust 1.87, not 1.84 as documented: `argmin` 0.11, a dependency of
