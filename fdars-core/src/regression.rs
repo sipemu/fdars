@@ -1358,14 +1358,14 @@ mod tests {
 
         let pls = fdata_to_pls(&x, &y, ncomp, &t).unwrap();
 
-        // Weight vectors should be approximately unit norm
+        // Weight functions have L2 norm 1: the integral of w_k^2, not the sum over grid points
         for k in 0..ncomp {
             let norm: f64 = (0..m)
-                .map(|j| pls.weights[(j, k)].powi(2))
+                .map(|j| pls.integration_weights[j] * pls.weights[(j, k)].powi(2))
                 .sum::<f64>()
                 .sqrt();
             assert!(
-                (norm - 1.0).abs() < 0.1,
+                (norm - 1.0).abs() < 1e-12,
                 "Weight vector {} should be unit norm, got {}",
                 k,
                 norm
