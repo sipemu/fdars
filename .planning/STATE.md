@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-24T12:24:16.119Z"
+last_updated: "2026-12-24T13:53:54.208Z"
 last_activity: 2026-12-24
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 9064c6044136dcd4c67aa2f586b741f11f646b86
+state_head: 47581b925bfe57e005bce3cfe42730ae36b8e1c7
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-24 - Completed quick task 261224-gsq: GH #127, remaining input checks
+Last activity: 2026-12-24 - Completed quick task 261224-jd1: GH #121, classifiers no longer fall back to an arbitrary class
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -259,6 +259,7 @@ Decisions relevant to current work (v0.47.0):
 | 261224-9zq | Positive integration weights for norms, distances and densities (GH #142) | 2026-12-24 | 88a17396 | [261224-9zq-gh-142-positive-integration-weights](./quick/261224-9zq-gh-142-positive-integration-weights/) |
 | 261224-dqs | PLS for the L2 inner product, components removed, beta(t) from the rotation (GH #145) | 2026-12-24 | e3a2800e | [261224-dqs-gh-145-pls-removes-its-components-and-be](./quick/261224-dqs-gh-145-pls-removes-its-components-and-be/) |
 | 261224-gsq | GH #127: remaining input checks, no plausible results or panics for bad input | 2026-12-24 | 9064c604 | [261224-gsq-gh-127-remaining-input-checks](./quick/261224-gsq-gh-127-remaining-input-checks/) |
+| 261224-jd1 | GH #121: classifiers no longer fall back to an arbitrary class | 2026-12-24 | 47581b92 | [261224-jd1-classifiers-no-longer-fall-back-to-an-ar](./quick/261224-jd1-classifiers-no-longer-fall-back-to-an-ar/) |
 
 ## Deferred Items
 
