@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-24T21:35:59.782Z"
+last_updated: "2026-12-24T23:18:42.141Z"
 last_activity: 2026-12-24
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 1c1e177d36c9454e10e58ae6c9cfad06c1adbe9a
+state_head: 8890d63fa5a4a89e256beb8b051ac32213ed3f00
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-24 - Completed quick task 261224-u0o: GH #156: sampled SHAP values, VIF, generic saliency
+Last activity: 2026-12-25 - Completed quick task 261224-wvn: GH #151 and #152: scalar_on_shape predictions, unit-dependent limits
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -266,6 +266,7 @@ Decisions relevant to current work (v0.47.0):
 | 261224-rfp | GH #153, #147: lomb_scargle searches long series completely, sinusoids removed at their own period | 2026-12-24 | eda11ae6 | [261224-rfp-gh-153-147-long-series-and-periods-betwe](./quick/261224-rfp-gh-153-147-long-series-and-periods-betwe/) |
 | 261224-sb0 | GH #155: explanations use the given curves, diagnostics refuse other data | 2026-12-24 | 6acba59a | [261224-sb0-gh-155-explanations-for-other-curves-tha](./quick/261224-sb0-gh-155-explanations-for-other-curves-tha/) |
 | 261224-u0o | GH #156: SHAP values add up, VIF centred, signed saliency, checks for the data of the fit | 2026-12-24 | 1c1e177d | [261224-u0o-gh-156-sampled-shap-values-vif-and-gener](./quick/261224-u0o-gh-156-sampled-shap-values-vif-and-gener/) |
+| 261224-wvn | GH #151 and #152: scalar_on_shape predictions, unit-dependent limits | 2026-12-25 | 8890d63f | [261224-wvn-gh-151-and-152-scalar-on-shape-predictio](./quick/261224-wvn-gh-151-and-152-scalar-on-shape-predictio/) |
 
 ## Deferred Items
 
