@@ -2,6 +2,7 @@
 
 use crate::autodiff::Scalar;
 use crate::error::FdarError;
+use crate::grid::fpca_weights;
 use crate::helpers::simpsons_weights;
 use crate::iter_maybe_parallel;
 use crate::linalg::check_finite_input;
@@ -144,8 +145,10 @@ pub fn try_integrate_simpson(values: &[f64], argvals: &[f64]) -> Result<f64, Fda
 ///
 /// The body uses an explicit `T::zero()` accumulator loop instead of iterator
 /// `.sum()` because `T: Scalar` does not include `std::iter::Sum`. Weights
-/// from `simpsons_weights` stay `Vec<f64>` and are lifted once per element via
-/// `T::from_f64`.
+/// stay `Vec<f64>` and are lifted once per element via `T::from_f64`.
+///
+/// The weights are those of [`simpsons_weights`], or trapezoidal ones
+/// if one of them is not positive: the inner product of a curve with itself is never negative.
 ///
 /// # Arguments
 /// * `curve1` - First curve values
@@ -156,7 +159,7 @@ pub fn inner_product<T: Scalar>(curve1: &[T], curve2: &[T], argvals: &[f64]) -> 
         return nan_scalar(curve1) + nan_scalar(curve2);
     }
 
-    let weights = simpsons_weights(argvals); // Vec<f64> — unchanged
+    let weights = fpca_weights(argvals); // Vec<f64> — unchanged
     let mut acc = T::zero();
     for i in 0..curve1.len() {
         acc += curve1[i] * curve2[i] * T::from_f64(weights[i]);
@@ -219,7 +222,7 @@ pub fn inner_product_matrix(data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
         return nan_matrix(n, n);
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     // Compute upper triangle (parallel when feature enabled)
     let upper_triangle: Vec<(usize, usize, f64)> = iter_maybe_parallel!(0..n)

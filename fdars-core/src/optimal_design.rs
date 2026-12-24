@@ -73,6 +73,8 @@
 //! ```
 
 use crate::error::FdarError;
+use crate::grid::fpca_weights;
+#[cfg(test)]
 use crate::helpers::simpsons_weights;
 use crate::iter_maybe_parallel;
 // Import the factor/forward-back pair directly rather than `cholesky_solve`:
@@ -541,7 +543,7 @@ fn trajectory_criterion(model: &PaceFpcaResult, selected: &[usize]) -> Result<f6
     let m = model.argvals.len();
     let ncomp = model.ncomp;
     let p = selected.len();
-    let weights = simpsons_weights(&model.argvals);
+    let weights = fpca_weights(&model.argvals);
 
     // Empty-set fast path: no design points → no reduction → prior variance only.
     if p == 0 {

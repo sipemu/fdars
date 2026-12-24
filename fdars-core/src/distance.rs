@@ -7,8 +7,8 @@
 //! distance). A cross-distance helper is also included.
 
 use crate::error::FdarError;
-use crate::grid::validate_weight_grid;
-use crate::helpers::{l2_distance, simpsons_weights};
+use crate::grid::{fpca_weights, validate_weight_grid};
+use crate::helpers::l2_distance;
 use crate::iter_maybe_parallel;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
@@ -57,6 +57,8 @@ where
 /// Compute n x n pairwise L2 distance matrix for functional data.
 ///
 /// Uses Simpson's-rule integration weights derived from `argvals`.
+/// If one of them is not positive, trapezoidal weights are used, see
+/// [`simpsons_weights`](crate::helpers::simpsons_weights).
 ///
 /// # Examples
 ///
@@ -113,7 +115,7 @@ pub fn try_l2_distance_matrix(data: &FdMatrix, argvals: &[f64]) -> Result<FdMatr
 }
 
 fn l2_matrix_unchecked(data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let n = data.nrows();
     pairwise_distance_matrix(n, |i, j| l2_distance(&data.row(i), &data.row(j), &weights))
 }

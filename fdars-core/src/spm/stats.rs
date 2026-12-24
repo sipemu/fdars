@@ -21,7 +21,9 @@
 //!
 //! The Simpson's rule quadrature used for SPE integration has error
 //! O(h^4 * max|f''''|) where h is the grid spacing, giving excellent
-//! accuracy for smooth functional data.
+//! accuracy for smooth functional data. On a grid where a Simpson weight is not positive
+//! (neighbouring steps that differ by a factor of 2 or more) the trapezoidal rule is used, with
+//! error O(h^2 * max|f''|), so that the SPE is never negative.
 //!
 //! # References
 //!
@@ -40,7 +42,7 @@
 //! covariance Mahalanobis distance instead.
 
 use crate::error::FdarError;
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::matrix::FdMatrix;
 
 /// Compute Hotelling T-squared statistic for each observation.
@@ -182,7 +184,8 @@ pub fn hotelling_t2_regularized(
 ///
 /// Requires `argvals` to be sorted in ascending order with at least 3
 /// points for Simpson's rule integration. Non-uniform spacing is handled
-/// correctly by the quadrature weights.
+/// correctly by the quadrature weights; where one of them is not positive,
+/// the trapezoidal rule is used.
 ///
 /// # Quadrature accuracy
 ///
@@ -233,7 +236,7 @@ pub fn spe_univariate(
         });
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     let spe: Vec<f64> = (0..n)
         .map(|i| {
@@ -292,7 +295,7 @@ pub fn spe_multivariate(
         let argvals = argvals_list[v];
 
         let m_v = spe_mv_var_check(std_v, rec_v, argvals, n, v)?;
-        let weights = simpsons_weights(argvals);
+        let weights = fpca_weights(argvals);
         let var_contributions = spe_mv_compute_var(std_v, rec_v, &weights, n, m_v);
         for i in 0..n {
             spe[i] += var_contributions[i];

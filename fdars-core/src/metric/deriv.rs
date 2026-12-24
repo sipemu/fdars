@@ -5,8 +5,7 @@
 
 use crate::dim::Dim;
 use crate::error::FdarError;
-use crate::grid::validate_weight_grid;
-use crate::helpers::simpsons_weights;
+use crate::grid::{fpca_weights, validate_weight_grid};
 use crate::matrix::FdMatrix;
 
 use super::checks::{check_user_weights, Distances};
@@ -96,6 +95,8 @@ fn check_deriv(
 /// Each curve is differentiated `nderiv` times via finite differences,
 /// and the L2 distance between derivative curves is computed using
 /// Simpson's integration weights (optionally merged with `user_weights`).
+/// If one of them is not positive, trapezoidal weights are used, see
+/// [`simpsons_weights`](crate::helpers::simpsons_weights).
 ///
 /// # Arguments
 ///
@@ -137,7 +138,7 @@ pub(crate) fn deriv_self_1d(
         return FdMatrix::zeros(0, 0);
     }
 
-    let weights = merge_weights(simpsons_weights(&dgrid), user_weights);
+    let weights = merge_weights(fpca_weights(&dgrid), user_weights);
 
     self_distance_matrix(n, |i, j| {
         let mut sum = 0.0;
@@ -201,7 +202,7 @@ pub(crate) fn deriv_cross_1d(
         return FdMatrix::zeros(0, 0);
     }
 
-    let weights = merge_weights(simpsons_weights(&dgrid), user_weights);
+    let weights = merge_weights(fpca_weights(&dgrid), user_weights);
 
     cross_distance_matrix(n1, n2, |i, j| {
         let mut sum = 0.0;

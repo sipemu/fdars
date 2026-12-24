@@ -2,8 +2,7 @@
 
 use crate::dim::Dim;
 use crate::error::FdarError;
-use crate::grid::validate_weight_grid;
-use crate::helpers::simpsons_weights;
+use crate::grid::{fpca_weights, validate_weight_grid};
 use crate::matrix::FdMatrix;
 
 use super::checks::Distances;
@@ -52,7 +51,7 @@ pub(crate) fn hshift_self_1d(data: &FdMatrix, argvals: &[f64], max_shift: usize)
     if n == 0 || m == 0 || argvals.len() != m {
         return FdMatrix::zeros(0, 0);
     }
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let rows: Vec<Vec<f64>> = (0..n).map(|i| data.row(i)).collect();
     self_distance_matrix(n, |i, j| {
         hshift_distance(&rows[i], &rows[j], &weights, max_shift)
@@ -72,7 +71,7 @@ pub(crate) fn hshift_cross_1d(
     if n1 == 0 || n2 == 0 || m == 0 || argvals.len() != m || data2.ncols() != m {
         return FdMatrix::zeros(0, 0);
     }
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let rows1: Vec<Vec<f64>> = (0..n1).map(|i| data1.row(i)).collect();
     let rows2: Vec<Vec<f64>> = (0..n2).map(|i| data2.row(i)).collect();
     cross_distance_matrix(n1, n2, |i, j| {

@@ -44,7 +44,7 @@
 //!   and BLUP derivation).
 
 use crate::error::FdarError;
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::matrix::FdMatrix;
 
 use super::phase::SpmChart;
@@ -473,10 +473,10 @@ fn partial_projection(
 
     // Integration weights for partial domain
     let partialargvals = &argvals[..n_obs];
-    let weights = simpsons_weights(partialargvals);
+    let weights = fpca_weights(partialargvals);
 
     // Full domain weights (for normalization)
-    let full_weights = simpsons_weights(argvals);
+    let full_weights = fpca_weights(argvals);
     let full_total: f64 = full_weights.iter().sum();
     let partial_total: f64 = weights.iter().sum();
 

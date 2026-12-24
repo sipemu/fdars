@@ -11,7 +11,7 @@
 
 use crate::density_fda::{dedup_adjacent, quantile_density_from_q, wasserstein_barycenter};
 use crate::error::FdarError;
-use crate::helpers::{cumulative_trapz, linear_interp, trapz};
+use crate::helpers::{cumulative_integral_positive, linear_interp, trapz};
 use crate::matrix::FdMatrix;
 
 /// A metric space: a distance function plus a weighted-Fréchet-mean solver over
@@ -162,7 +162,7 @@ pub fn wasserstein2_distance(a: &[f64], b: &[f64], argvals: &[f64]) -> Result<f6
 /// Quantile function `Q(t)` of a density `row` on `argvals`, evaluated at `t_grid`.
 ///
 /// Normalizes the density to integrate to 1, forms its CDF via
-/// [`cumulative_trapz`], and inverts by interpolating the CDF at each probability
+/// [`cumulative_integral_positive`], and inverts by interpolating the CDF at each probability
 /// `t` — replicating the density→quantile step of
 /// [`crate::density_fda::wasserstein_barycenter`].
 #[inline]
@@ -174,7 +174,7 @@ fn density_to_quantile(row: &[f64], argvals: &[f64], t_grid: &[f64]) -> Vec<f64>
         1.0 / integral
     };
     let norm: Vec<f64> = row.iter().map(|&v| v * inv).collect();
-    let cdf = cumulative_trapz(&norm, argvals);
+    let cdf = cumulative_integral_positive(&norm, argvals);
     t_grid
         .iter()
         .map(|&t| linear_interp(&cdf, argvals, t))

@@ -15,7 +15,7 @@ pub(super) fn gaussian_kernel(d: f64, h: f64) -> f64 {
 /// Compute symmetric pairwise distance matrix (flat n×n).
 pub(super) fn compute_pairwise_distances(data: &FdMatrix, argvals: &[f64]) -> Vec<f64> {
     let n = data.nrows();
-    let weights = crate::helpers::simpsons_weights(argvals);
+    let weights = crate::grid::fpca_weights(argvals);
     let mut dists = vec![0.0; n * n];
     for i in 0..n {
         for j in (i + 1)..n {
@@ -632,7 +632,7 @@ pub fn try_predict_fregre_np(
     if new_scalar.is_some() && train_scalar.is_some() {
         check_positive_bandwidth(h_scalar, "h_scalar")?;
     }
-    let weights = crate::helpers::simpsons_weights(argvals);
+    let weights = crate::grid::fpca_weights(argvals);
     let func_dist = |new_row: &[f64], j: usize| {
         crate::helpers::l2_distance(new_row, &train_data.row(j), &weights)
     };

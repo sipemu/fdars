@@ -14,7 +14,7 @@
 //!   *Chemometrics and Intelligent Laboratory Systems*, 51(1), 95-114, Eq. 8, p. 100.
 
 use crate::error::FdarError;
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::matrix::FdMatrix;
 
 use super::chi_squared::chi2_quantile;
@@ -149,7 +149,7 @@ pub fn spe_contributions(
         let argvals = argvals_list[v];
 
         let m_v = spe_contribs_var_validate(std_v, rec_v, argvals, n, v)?;
-        let weights = simpsons_weights(argvals);
+        let weights = fpca_weights(argvals);
         let var_spe_vec = spe_contribs_compute_var(std_v, rec_v, &weights, n, m_v);
 
         for i in 0..n {

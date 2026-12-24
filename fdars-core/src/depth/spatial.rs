@@ -3,8 +3,7 @@
 use super::checks::{check_bandwidth, DepthInput, Values};
 use crate::dim::Dim;
 use crate::error::FdarError;
-use crate::grid::validate_weight_grid;
-use crate::helpers::simpsons_weights;
+use crate::grid::{fpca_weights, validate_weight_grid};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
@@ -13,6 +12,8 @@ use rayon::iter::ParallelIterator;
 /// Compute Functional Spatial Depth (FSD), dispatching on [`Dim`].
 ///
 /// Uses the L2 norm with Simpson's integration weights (matches R's `depth.FSD()`).
+/// If one of them is not positive, trapezoidal weights are used, see
+/// [`simpsons_weights`](crate::helpers::simpsons_weights).
 /// `Dim::One` uses `argvals` (or a uniform grid when `None`); `Dim::Two` treats each row as a
 /// flattened surface and always uses the uniform grid (matching the former `functional_spatial_2d`).
 ///
@@ -121,12 +122,12 @@ fn functional_spatial_impl(
     // Build integration weights from argvals
     let default_argvals: Vec<f64>;
     let weights = if let Some(av) = argvals {
-        simpsons_weights(av)
+        fpca_weights(av)
     } else {
         default_argvals = (0..n_points)
             .map(|i| i as f64 / (n_points - 1).max(1) as f64)
             .collect();
-        simpsons_weights(&default_argvals)
+        fpca_weights(&default_argvals)
     };
 
     iter_maybe_parallel!(0..nobj)
@@ -399,7 +400,7 @@ fn kernel_functional_spatial_1d_impl(
         return Vec::new();
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     kfsd_weighted(data_obj, data_ori, h, &weights)
 }
 

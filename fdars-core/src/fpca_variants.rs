@@ -19,7 +19,10 @@
 
 use crate::error::FdarError;
 use crate::fdata;
-use crate::helpers::{gaussian_kernel, simpsons_weights};
+use crate::grid::fpca_weights;
+use crate::helpers::gaussian_kernel;
+#[cfg(test)]
+use crate::helpers::simpsons_weights;
 use crate::linalg::symmetric_eigen_checked;
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
@@ -287,7 +290,7 @@ pub fn dynamical_correlation(
             message: "argvals must be increasing with positive domain length".to_string(),
         });
     }
-    let w = simpsons_weights(argvals);
+    let w = fpca_weights(argvals);
 
     // Step 1: per-curve integrated-mean centering.
     let mut xc1 = x.clone();
@@ -447,8 +450,8 @@ pub fn fsvd(
     let c = cross_covariance(x, y)?;
 
     // 2. Integration weights and their square roots on each grid.
-    let wx = simpsons_weights(argvals_x);
-    let wy = simpsons_weights(argvals_y);
+    let wx = fpca_weights(argvals_x);
+    let wy = fpca_weights(argvals_y);
     let sqrt_wx: Vec<f64> = wx.iter().map(|v| v.sqrt()).collect();
     let sqrt_wy: Vec<f64> = wy.iter().map(|v| v.sqrt()).collect();
 
@@ -915,7 +918,7 @@ pub fn ssvd(
     };
 
     // Sandwich eigendecompose: W^{1/2}·Cov·W^{1/2} (inlined pace_fpca pattern).
-    let w = simpsons_weights(argvals);
+    let w = fpca_weights(argvals);
     let (singular_values, rotation) = ssvd_eigen_and_loadings(&smooth_cov, &w, m, n, ncomp)?;
     let actual = rotation.ncols();
 

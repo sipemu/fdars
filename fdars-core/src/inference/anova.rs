@@ -8,7 +8,7 @@
 //! V = ∫ Σ_g n_g (x̄_g(t) − x̄(t))² dt
 //! ```
 //!
-//! (Simpson-weighted over the grid) and returns an asymptotic p-value via a
+//! (Simpson-weighted over the grid, trapezoidal if a Simpson weight is not positive) and returns an asymptotic p-value via a
 //! scaled-χ² (Satterthwaite/Box) approximation of the V-null. `fanova_seeded` is
 //! left completely unchanged; this function is added alongside it.
 
@@ -16,7 +16,7 @@ use super::dist::chi_square_sf_df;
 use super::TestResult;
 use crate::error::FdarError;
 use crate::function_on_scalar::compute_group_means;
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::matrix::FdMatrix;
 
 /// Between-group weighted sum of squares: V = ∫ Σ_g n_g (x̄_g(t) − x̄(t))² dt.
@@ -169,7 +169,7 @@ pub fn oneway_anova_vstat(
         counts[idx] += 1;
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     let v_stat = compute_between_ss(&weights, &group_means, &overall_mean, k, m, &counts);
     let cov_diag = compute_within_cov_diag(data, &group_means, groups, &labels, n, m, k);

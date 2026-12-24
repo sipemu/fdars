@@ -2,11 +2,10 @@
 
 use crate::dim::Dim;
 use crate::error::FdarError;
-use crate::grid::{validate_argvals, validate_weight_grid};
-use crate::helpers::{
-    lp_order_is_valid, max_abs_nan, simpsons_weights, simpsons_weights_2d, validate_lp_order,
-    NUMERICAL_EPS,
-};
+use crate::grid::{fpca_weights, fpca_weights_2d, validate_argvals, validate_weight_grid};
+#[cfg(test)]
+use crate::helpers::simpsons_weights;
+use crate::helpers::{lp_order_is_valid, max_abs_nan, validate_lp_order, NUMERICAL_EPS};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 use crate::metric::checks::check_points;
@@ -819,7 +818,7 @@ pub(crate) fn norm_lp_1d(data: &FdMatrix, argvals: &[f64], p: f64) -> Vec<f64> {
         return Vec::new();
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     if (p - 2.0).abs() < 1e-14 {
         iter_maybe_parallel!(0..n)
@@ -869,6 +868,8 @@ pub(crate) fn norm_lp_1d(data: &FdMatrix, argvals: &[f64], p: f64) -> Vec<f64> {
 /// single future seam should a real 2D specialization ever be needed.
 ///
 /// `‖f‖_p = (∫ |f|^p)^(1/p)` with Simpson integration weights on `argvals`.
+/// If one of them is not positive, trapezoidal weights are used, see
+/// [`simpsons_weights`](crate::helpers::simpsons_weights).
 ///
 /// # The order `p`
 /// * `p ≥ 1` — the Lp norm.
@@ -1303,6 +1304,8 @@ fn check_median_input(
 /// [`Dim`]: `Dim::One` uses Simpson's 1D integration weights over `argvals`; `Dim::Two`
 /// treats each row as a flattened `argvals` (s) x `argvals_t` (t) surface and uses the
 /// 2D Simpson's weights.
+/// If one of them is not positive, trapezoidal weights are used, see
+/// [`simpsons_weights`](crate::helpers::simpsons_weights).
 ///
 /// The result is empty if there are no curves or the grid size does not match, and NaN if `data` or a
 /// grid is not finite, a grid decreases, `max_iter` is zero or `tol` is negative or not finite.
@@ -1384,7 +1387,7 @@ fn geometric_median_1d_impl(
         return vec![f64::NAN; m];
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     weiszfeld_iteration(data, &weights, max_iter, tol)
 }
 
@@ -1414,7 +1417,7 @@ fn geometric_median_2d_impl(
         return vec![f64::NAN; m];
     }
 
-    let weights = simpsons_weights_2d(argvals_s, argvals_t);
+    let weights = fpca_weights_2d(argvals_s, argvals_t);
     weiszfeld_iteration(data, &weights, max_iter, tol)
 }
 

@@ -1,7 +1,8 @@
 //! Nonparametric kernel classifier with mixed predictors.
 
 use crate::error::FdarError;
-use crate::helpers::{l2_distance, simpsons_weights};
+use crate::grid::fpca_weights;
+use crate::helpers::l2_distance;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 
@@ -139,7 +140,7 @@ pub fn fclassif_kernel(
         });
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     // Compute pairwise functional distances
     let func_dists = compute_pairwise_l2(data, &weights);
@@ -335,7 +336,7 @@ pub(super) fn kernel_predict(
     g: usize,
 ) -> Vec<usize> {
     let n = labels.len();
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let h_func = select_bandwidth_loo(&compute_pairwise_l2(train.0, &weights), labels, g, n, true);
     let covariates = train.1.zip(new.1).map(|(tz, nz)| {
         let h = select_bandwidth_loo(&compute_pairwise_scalar(tz), labels, g, n, false);

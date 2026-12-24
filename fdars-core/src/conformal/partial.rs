@@ -164,7 +164,10 @@ use crate::alignment::{
     AlignmentResult, PartialMatchConfig, PartialMatchResult,
 };
 use crate::error::FdarError;
-use crate::helpers::{cumulative_trapz, gradient, simpsons_weights, trapz};
+use crate::grid::fpca_weights;
+#[cfg(test)]
+use crate::helpers::simpsons_weights;
+use crate::helpers::{cumulative_integral_positive, gradient, trapz};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
@@ -1458,7 +1461,7 @@ fn segment_distances(
     sub_t: &[f64],
     config: &PartialConformalConfig,
 ) -> Vec<f64> {
-    let w = simpsons_weights(sub_t);
+    let w = fpca_weights(sub_t);
     let reps: Vec<Vec<f64>> = match config.distance {
         PartialPredictorDistance::Srsf => prefixes.iter().map(|p| srsf_of(p, sub_t)).collect(),
         _ => prefixes.to_vec(),
@@ -1943,7 +1946,7 @@ fn phase_trials(st: &PhaseState, n_radii: usize) -> (Vec<Vec<f64>>, f64) {
 
 fn psi_to_warp(psi: &[f64], time: &[f64]) -> Vec<f64> {
     let sq: Vec<f64> = psi.iter().map(|p| p * p).collect();
-    let g = cumulative_trapz(&sq, time);
+    let g = cumulative_integral_positive(&sq, time);
     let end = g[g.len() - 1].max(1e-15);
     g.iter().map(|v| v / end).collect()
 }

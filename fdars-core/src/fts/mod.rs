@@ -197,7 +197,7 @@ pub struct FtsmResult {
     pub scores: crate::matrix::FdMatrix,
     /// Reconstructed fitted curves, shape n × m.
     pub fitted: crate::matrix::FdMatrix,
-    /// Simpson integration weights, length m.
+    /// Integration weights, length m: Simpson's, or trapezoidal ones if one of those is not positive.
     pub weights: Vec<f64>,
     /// Effective number of retained components (clamped to min(ncomp, n, m)).
     pub ncomp: usize,

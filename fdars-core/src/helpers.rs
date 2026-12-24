@@ -170,6 +170,13 @@ pub fn try_l2_distance<T: Scalar>(
 /// For even n: Simpson's 1/3 for first n-1 points, trapezoidal for last interval.
 /// For non-uniform grids: generalized Simpson's weights per sub-interval pair.
 ///
+/// # Negative weights
+/// On an uneven grid a weight can be negative: the first point of a pair of steps `h1`, `h2` gets
+/// `(2 h1 - h2)(h1 + h2) / (6 h1)` from this pair, which is negative for `h2 > 2 h1`, and likewise the last
+/// point for `h1 > 2 h2`. The integral of a smooth function is still accurate, but the "squared
+/// norm" `Σ_j w_j f_j²` can be negative. For norms, distances and `sqrt(w)` use trapezoidal
+/// weights on such grids, as the functions of this crate do.
+///
 /// # Arguments
 /// * `argvals` - Grid points (evaluation points)
 ///
@@ -264,7 +271,8 @@ fn simpsons_weights_nonuniform(weights: &mut [f64], argvals: &[f64], n: usize) {
 
 /// Compute 2D integration weights using tensor product of 1D weights.
 ///
-/// Returns a flattened vector of weights for an m1 x m2 grid.
+/// Returns a flattened vector of weights for an m1 x m2 grid. They can be negative on uneven grids, see
+/// [`simpsons_weights`].
 ///
 /// # Arguments
 /// * `argvals_s` - Grid points in s direction
@@ -347,6 +355,11 @@ pub fn try_linear_interp(x: &[f64], y: &[f64], t: f64) -> Result<f64, FdarError>
 /// For pairs of intervals uses Simpson's 1/3 rule for higher accuracy.
 /// Falls back to trapezoidal for the last interval if n is even.
 ///
+/// The integral of a nonnegative function can decrease from one point to the next: Simpson's rule for
+/// two intervals can give less than the trapezoidal rule for the first one, and where one step is
+/// more than twice the other it has a negative weight. Use [`trapz`] on growing parts of the grid
+/// if you need a distribution function that never decreases.
+///
 /// If the lengths differ, all values are NaN. That `x` increases is not checked, because this runs in inner loops;
 /// [`try_cumulative_trapz`] checks it and returns an error.
 pub fn cumulative_trapz(y: &[f64], x: &[f64]) -> Vec<f64> {
@@ -360,6 +373,26 @@ pub fn cumulative_trapz(y: &[f64], x: &[f64]) -> Vec<f64> {
 /// widths. On an even grid the result is that of [`cumulative_trapz`].
 pub(crate) fn cumulative_integral_stable(y: &[f64], x: &[f64]) -> Vec<f64> {
     cumulative_integral(y, x, 2.0)
+}
+
+/// Running integral of a function that is not negative, for distribution and quantile functions: [`cumulative_trapz`] if all Simpson weights of the grid are positive, else
+/// [`cumulative_integral_stable`].
+///
+/// The rule changes on the same grids as [`fpca_weights`](crate::grid::fpca_weights).
+/// [`psi_to_gam`](crate::warping::psi_to_gam) does not use it: it takes the running maximum, and
+/// Simpson's rule is more accurate for a smooth ψ.
+pub(crate) fn cumulative_integral_positive(y: &[f64], x: &[f64]) -> Vec<f64> {
+    let ratio_above_2 = |w: &[f64]| {
+        let (h1, h2) = (w[1] - w[0], w[2] - w[1]);
+        h1.max(h2) > 2.0 * h1.min(h2)
+    };
+    let increasing = x.windows(2).all(|w| w[1] > w[0]);
+    let uneven = increasing && x.windows(3).any(ratio_above_2);
+    if uneven && simpsons_weights(x).iter().any(|&w| w <= 0.0) {
+        cumulative_integral_stable(y, x)
+    } else {
+        cumulative_trapz(y, x)
+    }
 }
 
 /// Cumulative Simpson integration; pairs of intervals with a width ratio above `max_ratio` use the

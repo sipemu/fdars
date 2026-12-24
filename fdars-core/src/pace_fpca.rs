@@ -32,7 +32,8 @@
 //! curves. Document n_i ≤ a few hundred as the expected regime for sparse functional data.
 
 use crate::error::FdarError;
-use crate::helpers::{linear_interp, simpsons_weights};
+use crate::grid::fpca_weights;
+use crate::helpers::linear_interp;
 use crate::irreg_fdata::smoothing::cov_irreg_or;
 use crate::irreg_fdata::{mean_irreg, IrregFdata, KernelType};
 use crate::iter_maybe_parallel;
@@ -171,7 +172,7 @@ fn eigendecompose_cov(
     ncomp_requested: usize,
 ) -> Result<(Vec<f64>, FdMatrix), FdarError> {
     let m = work_grid.len();
-    let w = simpsons_weights(work_grid);
+    let w = fpca_weights(work_grid);
     let sqrt_w: Vec<f64> = w.iter().map(|&wi| wi.sqrt()).collect();
 
     // Build W^{1/2} C W^{1/2} (symmetric PSD, column-major then converted to DMatrix)

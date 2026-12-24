@@ -114,6 +114,10 @@ pub(crate) fn validate_weight_grid(argvals: &[f64], m: usize) -> Result<(), Fdar
 /// factor of 2 or more, e.g. on the grid `t_j = (j / (m - 1))^2`. Trapezoidal
 /// weights are positive on every strictly increasing grid. Other grids keep the
 /// Simpson weights, so the caller still reports a decreasing or non-finite one.
+///
+/// For anything that must not be negative: squared norms, distances, sums of squares, inner products
+/// that belong to them. [`cumulative_integral_positive`](crate::helpers::cumulative_integral_positive)
+/// is the running integral for the same grids.
 pub(crate) fn fpca_weights(argvals: &[f64]) -> Vec<f64> {
     let weights = simpsons_weights(argvals);
     let increasing = argvals.windows(2).all(|w| w[1] > w[0]);
@@ -123,6 +127,16 @@ pub(crate) fn fpca_weights(argvals: &[f64]) -> Vec<f64> {
     let m = argvals.len();
     (0..m)
         .map(|j| 0.5 * (argvals[(j + 1).min(m - 1)] - argvals[j.saturating_sub(1)]))
+        .collect()
+}
+
+/// [`fpca_weights`] of a tensor-product grid, in the layout of
+/// [`simpsons_weights_2d`](crate::helpers::simpsons_weights_2d) (`s` varies fastest).
+pub(crate) fn fpca_weights_2d(argvals_s: &[f64], argvals_t: &[f64]) -> Vec<f64> {
+    let weights_s = fpca_weights(argvals_s);
+    fpca_weights(argvals_t)
+        .iter()
+        .flat_map(|&t| weights_s.iter().map(move |&s| s * t))
         .collect()
 }
 

@@ -23,7 +23,7 @@
 
 use crate::error::FdarError;
 use crate::fpca_variants::gaussian_smooth_cov;
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::irreg_fdata::kernels::kernel_gaussian;
 use crate::irreg_fdata::smoothing::sym_cov_irreg;
 use crate::irreg_fdata::{mean_irreg, IrregFdata, KernelType};
@@ -55,7 +55,7 @@ fn validate_grid(grid: &[f64]) -> Result<(), FdarError> {
 /// negative eigenvalues (estimation noise) to zero and reconstruct.
 fn psd_project(cov: &FdMatrix, grid: &[f64]) -> Result<FdMatrix, FdarError> {
     let m = grid.len();
-    let w = simpsons_weights(grid);
+    let w = fpca_weights(grid);
     let sqrt_w: Vec<f64> = w.iter().map(|v| v.sqrt()).collect();
 
     let mut c_scaled = vec![0.0_f64; m * m];

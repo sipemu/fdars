@@ -1,6 +1,6 @@
 //! Lp distance metrics for 1D and 2D functional data.
 
-use crate::helpers::{simpsons_weights, simpsons_weights_2d};
+use crate::grid::{fpca_weights, fpca_weights_2d};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
@@ -40,6 +40,8 @@ pub enum LpDomain<'a> {
 ///
 /// The distance is `d_p(f, g) = (∫ |f − g|^p w)^(1/p)` with Simpson integration weights
 /// (times the optional `user_weights`).
+/// If one of them is not positive, trapezoidal weights are used, see
+/// [`simpsons_weights`](crate::helpers::simpsons_weights).
 ///
 /// # The order `p`
 /// * `p ≥ 1` — the Lp metric.
@@ -290,7 +292,7 @@ fn lp_cross_1d_impl(
         return FdMatrix::zeros(0, 0);
     }
 
-    let weights = merge_weights(simpsons_weights(argvals), user_weights);
+    let weights = merge_weights(fpca_weights(argvals), user_weights);
     let vals: Vec<f64> = iter_maybe_parallel!(0..n1)
         .flat_map(|i| {
             (0..n2)
@@ -336,7 +338,7 @@ fn lp_self_1d_impl(data: &FdMatrix, argvals: &[f64], p: f64, user_weights: &[f64
         return FdMatrix::zeros(0, 0);
     }
 
-    let weights = merge_weights(simpsons_weights(argvals), user_weights);
+    let weights = merge_weights(fpca_weights(argvals), user_weights);
     // Inline the self-distance loop rather than delegating to self_distance_matrix;
     // the p=2 path stays in a single tight loop without an extra function call.
     let upper_vals: Vec<f64> = iter_maybe_parallel!(0..n)
@@ -376,7 +378,7 @@ fn lp_cross_2d_impl(
         return FdMatrix::zeros(0, 0);
     }
 
-    let weights = merge_weights(simpsons_weights_2d(argvals_s, argvals_t), user_weights);
+    let weights = merge_weights(fpca_weights_2d(argvals_s, argvals_t), user_weights);
     let vals: Vec<f64> = iter_maybe_parallel!(0..n1)
         .flat_map(|i| {
             (0..n2)
@@ -407,7 +409,7 @@ fn lp_self_2d_impl(
         return FdMatrix::zeros(0, 0);
     }
 
-    let weights = merge_weights(simpsons_weights_2d(argvals_s, argvals_t), user_weights);
+    let weights = merge_weights(fpca_weights_2d(argvals_s, argvals_t), user_weights);
     let upper_vals: Vec<f64> = iter_maybe_parallel!(0..n)
         .flat_map(|i| {
             ((i + 1)..n)

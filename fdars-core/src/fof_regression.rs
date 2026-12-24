@@ -589,7 +589,7 @@ pub fn fof_cv(
 
     let folds = crate::cv::create_folds(n, n_folds, seed);
     // Integration weights for IMSE
-    let y_weights = crate::helpers::simpsons_weights(y_argvals);
+    let y_weights = crate::grid::fpca_weights(y_argvals);
 
     let mut candidates = Vec::new();
     let mut cv_errors = Vec::new();

@@ -58,7 +58,7 @@
 //!
 //! 2. **`useSplines` integration path:** `fdadensity::lqd2dens` has an optional path that
 //!    integrates `exp(spline(ψ))` analytically per panel.  This implementation always uses
-//!    `cumulative_trapz(exp(ψ), t_grid)`, trading a small accuracy difference for code
+//!    the running integral of `exp(ψ)` over `t_grid`, trading a small accuracy difference for code
 //!    simplicity and zero new dependencies.
 //!
 //! 3. **`wasserstein_barycenter` weights:** `fdadensity::getWFmean` does not support a weight
@@ -69,7 +69,7 @@
 //!    This implementation normalizes silently without a warning and documents the behaviour here.
 
 use crate::error::FdarError;
-use crate::helpers::{cumulative_trapz, linear_interp, trapz};
+use crate::helpers::{cumulative_integral_positive, linear_interp, trapz};
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 
@@ -171,7 +171,8 @@ pub fn normalize_density(vals: &[f64], argvals: &[f64]) -> Result<Vec<f64>, Fdar
 ///
 /// **Numeric chain** (matching `fdadensity::dens2lqd`):
 /// 1. Normalize density.
-/// 2. Compute CDF via `cumulative_trapz` (starts at 0).
+/// 2. Compute CDF via `cumulative_trapz` (starts at 0), with the trapezoidal rule for steps that
+///    differ by more than a factor of 2.
 /// 3. Compute `lqd_raw[i] = −log(density_norm[i])` on the physical grid.
 /// 4. Interpolate (x = CDF, y = lqd_raw) onto the uniform t-grid via `linear_interp`.
 ///
@@ -244,7 +245,7 @@ pub fn lqd_transform(
     let dens_norm: Vec<f64> = density.iter().map(|&d| d / integral).collect();
 
     // Step 2: CDF (starts at 0 by cumulative_trapz contract)
-    let cdf = cumulative_trapz(&dens_norm, argvals);
+    let cdf = cumulative_integral_positive(&dens_norm, argvals);
 
     // Step 3: lqd on physical grid: ψ_raw[i] = −log(f(x_i))
     let lqd_raw: Vec<f64> = dens_norm.iter().map(|&d| -d.ln()).collect();
@@ -353,7 +354,7 @@ pub fn inverse_lqd(
 
     // Step 1: Q_raw(t) = lb + cumtrapz(exp(ψ), t_grid)
     let exp_psi: Vec<f64> = psi.iter().map(|&p| p.exp()).collect();
-    let q_raw_cumtrapz = cumulative_trapz(&exp_psi, t_grid);
+    let q_raw_cumtrapz = cumulative_integral_positive(&exp_psi, t_grid);
     let lb = target_argvals[0];
     let q_raw: Vec<f64> = q_raw_cumtrapz.iter().map(|&v| lb + v).collect();
 
@@ -455,7 +456,7 @@ fn compute_q_bar(
             });
         }
         let norm_row: Vec<f64> = row.iter().map(|&v| v / integral).collect();
-        let cdf_i = cumulative_trapz(&norm_row, argvals);
+        let cdf_i = cumulative_integral_positive(&norm_row, argvals);
         let wi = w_vec[i];
         for j in 0..n_q {
             q_bar[j] += wi * linear_interp(&cdf_i, argvals, t_grid[j]);

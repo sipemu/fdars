@@ -12,7 +12,8 @@
 
 use super::FacfResult;
 use crate::error::FdarError;
-use crate::helpers::{simpsons_weights, trapz, NUMERICAL_EPS};
+use crate::grid::fpca_weights;
+use crate::helpers::{trapz, NUMERICAL_EPS};
 use crate::matrix::FdMatrix;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -298,7 +299,7 @@ pub fn functional_acf(
         });
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let xbar = mean_curve(data, n, m);
 
     // C_0 — needed for normalization, eigendecomposition, and the band.
@@ -560,7 +561,7 @@ pub fn stationarity_test(
         });
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let xbar = mean_curve(data, n, m);
 
     // Compute centered curves as a flat row-major buffer for efficient permutation.

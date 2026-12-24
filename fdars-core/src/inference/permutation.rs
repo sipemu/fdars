@@ -9,7 +9,7 @@
 use super::TestResult;
 use crate::error::FdarError;
 use crate::function_on_scalar::integrated_f_statistic;
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::matrix::FdMatrix;
 use rand::rngs::StdRng;
 use rand::SeedableRng;
@@ -82,7 +82,8 @@ fn pool_two_samples(
 
 /// Integrated L2 distance between two sample-mean curves.
 ///
-/// `sqrt( ∫ (mean_a(t) - mean_b(t))^2 dt )`, integrated with Simpson's weights.
+/// `sqrt( ∫ (mean_a(t) - mean_b(t))^2 dt )`, integrated with Simpson's weights
+/// (trapezoidal ones if a Simpson weight is not positive).
 fn integrated_l2_mean_diff(
     pooled: &FdMatrix,
     labels: &[usize],
@@ -164,7 +165,7 @@ pub fn t_perm_test(
         });
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let pooled = pool_two_samples(data_a, data_b, n_a, n_b, m);
 
     let mut labels: Vec<usize> = (0..(n_a + n_b)).map(|i| usize::from(i >= n_a)).collect();

@@ -20,7 +20,7 @@
 use crate::alignment::{AffineRegistrationConfig, AffineWarps, LinearWarpClass};
 use crate::distance::try_l2_distance_matrix;
 use crate::error::FdarError;
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 use rand::prelude::*;
@@ -42,6 +42,8 @@ use rayon::iter::ParallelIterator;
 ///
 /// `eps` is in the same units as `l2_distance_matrix` — that is,
 /// functional L2 distance with Simpson's-rule integration weights.
+/// If one of them is not positive, trapezoidal weights are used, see
+/// [`simpsons_weights`](crate::helpers::simpsons_weights).
 /// For a constant-1 curve on `argvals` spanning \[0, 1\], the L2 norm
 /// is ≈ 1.0. As a practical starting point, set `eps` to a fraction
 /// (e.g. 0.1–0.5) of the dataset's median pairwise L2 distance:
@@ -410,7 +412,7 @@ pub fn kcfc_cluster(
 ) -> Result<KcfcResult, FdarError> {
     let (n, m) = kcfc_validate(data, argvals, config)?;
     let k = config.k;
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     // ── k-means++ initialisation over raw row curves ──────────────────────
     let row_major = data.to_row_major(); // n * m, row-major buffer

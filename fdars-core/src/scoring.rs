@@ -2,7 +2,9 @@
 //!
 //! All metrics integrate the pointwise error function over `argvals` using
 //! Simpson's rule, producing a single scalar score per metric. Each metric
-//! averages over all curves (rows of the input matrices).
+//! averages over all curves (rows of the input matrices). On a grid where a Simpson weight is not
+//! positive the trapezoidal rule is used, so that an error is never negative, see
+//! [`simpsons_weights`](crate::helpers::simpsons_weights).
 //!
 //! # Shape Contract (all five functions)
 //!
@@ -10,7 +12,8 @@
 //! - `argvals.len() == y_true.ncols()` — else `InvalidDimension { parameter: "argvals" }`
 //! - `y_true.nrows() >= 1` and `argvals.len() >= 2` — else `InvalidDimension { parameter: "data" }`
 
-use crate::helpers::{simpsons_weights, NUMERICAL_EPS};
+use crate::grid::fpca_weights;
+use crate::helpers::NUMERICAL_EPS;
 use crate::matrix::FdMatrix;
 use crate::FdarError;
 
@@ -62,7 +65,7 @@ pub fn functional_mae(
     argvals: &[f64],
 ) -> Result<f64, FdarError> {
     let (n, m) = validate_shapes(y_true, y_pred, argvals)?;
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let mut total = 0.0_f64;
     for i in 0..n {
         for j in 0..m {
@@ -87,7 +90,7 @@ pub fn functional_mse(
     argvals: &[f64],
 ) -> Result<f64, FdarError> {
     let (n, m) = validate_shapes(y_true, y_pred, argvals)?;
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let mut total = 0.0_f64;
     for i in 0..n {
         for j in 0..m {
@@ -129,7 +132,7 @@ pub fn functional_mape(
             }
         }
     }
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let mut total = 0.0_f64;
     for i in 0..n {
         for j in 0..m {
@@ -183,7 +186,7 @@ pub fn functional_msle(
             }
         }
     }
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let mut total = 0.0_f64;
     for i in 0..n {
         for j in 0..m {
@@ -221,7 +224,7 @@ pub fn functional_explained_variance(
     argvals: &[f64],
 ) -> Result<f64, FdarError> {
     let (n, m) = validate_shapes(y_true, y_pred, argvals)?;
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let domain_len: f64 = weights.iter().sum();
 
     let mut ev_sum = 0.0_f64;

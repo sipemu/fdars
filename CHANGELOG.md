@@ -125,6 +125,29 @@ Changed below).
 
 ### Fixed
 
+- **Norms, distances and densities on uneven grids** (GH #142). Where neighbouring steps differ by a
+  factor of 2 or more (a gap in the grid, for example), Simpson's rule can give a grid point a negative
+  weight. Squared norms and distances could then be negative or NaN, decompositions that take the root
+  of the weights failed, and `elastic_spm_phase1` could stop with "SPE mean=-0.00009". Such grids now get
+  trapezoidal weights, as in `fdata_to_pc`. **Results on them change**; on even grids and wherever all
+  Simpson weights are positive they are the same bit for bit.
+  - Norms, inner products and distances: `norm_lp`, `normalize` with `CurveLp`, `geometric_median`,
+    `inner_product`, `inner_product_matrix`, `l2_distance_matrix`, `lp_self`, `lp_cross`, `hshift_*`,
+    `deriv_*`, spatial depths, and the clustering, kernel and nonparametric methods built on them.
+  - Decompositions: `fdata_to_pls`, `pace_fpca`, `fsvd`, `ssvd`, `dynamical_correlation`, `dpca`,
+    `face_covariance`, `optimal_design`.
+  - Statistics and errors: SPE and its contributions, partial-domain monitoring, scoring metrics,
+    `fof_cv`, `functional_acf`, `stationarity_test`, `t_perm_test`, `oneway_anova_vstat`, segment
+    distances in partial conformal prediction.
+  - `peer` and `lpeer`: the coefficient function belongs to the new weights. `lpeer` mixed two sets of
+    weights on such grids, so its fitted values were wrong there.
+  - Densities (`lqd_transform`, `inverse_lqd`, `wasserstein_barycenter`, `wasserstein2_distance`,
+    Fréchet regression for densities) and the warps of partial conformal prediction: the running
+    integral no longer uses Simpson's rule for steps that differ by more than a factor of 2 on these
+    grids.
+
+  `simpsons_weights`, `simpsons_weights_2d`, `cumulative_trapz` and `integrate_simpson` are unchanged;
+  the documentation of the first three describes the negative weights.
 - **`horiz_fpns` returned nearly the same component every time** (GH #141). Only about `1/(m - 1)` of a
   component was removed before the next one was computed, because components had length 1 as a sum
   over grid points while scores were integrals. Direction, length, scores and removal now use the

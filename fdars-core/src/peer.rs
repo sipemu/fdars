@@ -11,6 +11,13 @@
 //! - [`PeerPenalty::Difference`] — second-difference roughness (D'D, order 2).
 //! - [`PeerPenalty::Decree`] — caller-supplied structured penalty matrix.
 //!
+//! # Integration weights
+//!
+//! `∫ x(t) β(t) dt` is computed as `Σ_j x[j] · w[j] · β[j]` with the weights of
+//! [`simpsons_weights`](crate::helpers::simpsons_weights), or trapezoidal
+//! weights if one of them is not positive (neighbouring steps that differ by a factor of 2 or more).
+//! [`fdata_to_pc`](crate::regression::fdata_to_pc) returns the same ones in `weights`.
+//!
 //! # Quick start
 //!
 //! ```
@@ -49,6 +56,8 @@
 
 use crate::error::FdarError;
 use crate::function_on_scalar::penalty_matrix;
+use crate::grid::fpca_weights;
+#[cfg(test)]
 use crate::helpers::simpsons_weights;
 use crate::linalg::{cholesky_factor, cholesky_forward_back, cholesky_solve};
 use crate::matrix::FdMatrix;
@@ -637,7 +646,7 @@ fn lpeer_back_project_and_fit(
             detail: "non-finite beta after back-projection".into(),
         });
     }
-    let w = simpsons_weights(argvals);
+    let w = fpca_weights(argvals);
     let base = y_bar - w_bar.iter().zip(&beta).map(|(wb, b)| wb * b).sum::<f64>();
     let fitted_values: Vec<f64> = (0..n)
         .map(|i| base + (0..m).map(|j| data[(i, j)] * w[j] * beta[j]).sum::<f64>())
@@ -721,7 +730,7 @@ fn peer_build_centered_design(
     n: usize,
     m: usize,
 ) -> (FdMatrix, Vec<f64>, Vec<f64>, f64) {
-    let w = simpsons_weights(argvals);
+    let w = fpca_weights(argvals);
     // Weighted design: wmat[i,j] = data[i,j] * w[j]
     let mut wmat = FdMatrix::zeros(n, m);
     for i in 0..n {
@@ -1278,7 +1287,7 @@ fn reml_gls_null_update(
 ///
 /// Computes out-of-sample predictions via
 /// `ŷ*[i] = (intercept − w_bar·β) + Σ_j x*[i,j] · w[j] · β[j]`
-/// where `w = simpsons_weights(argvals)`.
+/// where `w` are the integration weights of the [module docs](mod@crate::peer#integration-weights).
 ///
 /// Self-consistency: re-passing the training `data` and `argvals` reproduces
 /// the training `fitted_values` to within floating-point rounding (≤ 1e-9).
@@ -1316,7 +1325,7 @@ fn peer_predict_core(
     // w_bar always has length m for a well-formed fit result; assert in debug to
     // catch a corrupted result before it silently truncates the base offset.
     debug_assert_eq!(w_bar.len(), m, "w_bar length must equal beta length");
-    let w = simpsons_weights(argvals);
+    let w = fpca_weights(argvals);
     let base: f64 = intercept - w_bar.iter().zip(beta).map(|(wb, b)| wb * b).sum::<f64>();
     let preds: Vec<f64> = (0..n_new)
         .map(|i| {
@@ -1333,7 +1342,7 @@ impl PeerResult {
     ///
     /// Applies the fitted PEER coefficient function β(t) to `new_data` via
     /// `ŷ*[i] = (intercept − w_bar·β) + Σ_j x*[i,j] · w[j] · β[j]`
-    /// where `w = simpsons_weights(argvals)`.
+    /// where `w` are the integration weights of the [module docs](mod@crate::peer#integration-weights).
     ///
     /// **Self-consistency:** re-passing the training data and training `argvals`
     /// reproduces the training [`fitted_values`](Self::fitted_values) to within

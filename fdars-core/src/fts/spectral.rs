@@ -35,7 +35,7 @@
 
 use super::{DpcaReconstruction, DpcaResult, SpectralDensityResult};
 use crate::error::FdarError;
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::matrix::FdMatrix;
 use nalgebra::DMatrix;
 use rustfft::num_complex::Complex;
@@ -361,7 +361,7 @@ pub fn dpca(
         });
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let sqrt_w: Vec<f64> = weights.iter().map(|w| w.sqrt()).collect();
     let n_freq = sd.n_curves;
 
@@ -524,7 +524,7 @@ pub fn dpca_reconstruct(
     let (n, m, n_interior) = dpca_reconstruct_validate(data, argvals, dpca)?;
     let l = dpca.filter_lag;
     let ncomp = dpca.ncomp;
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let fitted = dpca_reconstruct_fitted(dpca, n, m, l, n_interior, ncomp);
     let reconstruction_error = dpca_reconstruct_error(data, dpca, &weights, n, m, l, ncomp);
     Ok(DpcaReconstruction {

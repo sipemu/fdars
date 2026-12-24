@@ -29,6 +29,7 @@
 use crate::autodiff::Scalar;
 use crate::error::FdarError;
 use crate::grid::fpca_weights;
+#[cfg(test)]
 use crate::helpers::simpsons_weights;
 #[cfg(not(feature = "linalg"))]
 use crate::linalg::svd_checked;
@@ -860,7 +861,7 @@ pub fn fdata_to_pls(
     let ncomp = ncomp.min(n).min(m);
 
     // Compute integration weights
-    let int_w = simpsons_weights(argvals);
+    let int_w = fpca_weights(argvals);
 
     // Center X and y
     let x_means: Vec<f64> = (0..m)

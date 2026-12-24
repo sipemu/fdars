@@ -4,8 +4,8 @@
 //! for functional data.
 
 use crate::error::FdarError;
-use crate::grid::validate_weight_grid;
-use crate::helpers::{l2_distance, simpsons_weights, NUMERICAL_EPS};
+use crate::grid::{fpca_weights, validate_weight_grid};
+use crate::helpers::{l2_distance, NUMERICAL_EPS};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::{iter_maybe_parallel, maybe_par_chunks_mut_enumerate, slice_maybe_parallel};
@@ -100,6 +100,8 @@ impl KmeansResult {
     /// cluster center using Simpson's integration weights derived from
     /// `argvals`, and assigns the observation to the cluster with the
     /// minimum distance.
+    /// If one of them is not positive, trapezoidal weights are used, see
+    /// [`simpsons_weights`](crate::helpers::simpsons_weights).
     ///
     /// # Arguments
     /// * `data` - Matrix (n_new x m) of new observations
@@ -148,7 +150,7 @@ impl KmeansResult {
         }
         check_curves(data, argvals)?;
 
-        let weights = simpsons_weights(argvals);
+        let weights = fpca_weights(argvals);
         let curves = data.to_row_major();
         let centers = self.centers.to_row_major();
         Ok(assign_clusters(&curves, n, m, &centers, k, &weights))
@@ -640,7 +642,7 @@ pub fn kmeans_fd(
     }
     check_curves(data, argvals)?;
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let mut rng = StdRng::seed_from_u64(seed);
 
     // Extract curves as flat row-major buffer
@@ -743,7 +745,7 @@ impl FuzzyCmeansResult {
         }
         check_curves(data, argvals)?;
 
-        let weights = simpsons_weights(argvals);
+        let weights = fpca_weights(argvals);
         let curves = data.to_row_major();
         let centers = self.centers.to_row_major();
         let exponent = 2.0 / (self.fuzziness - 1.0);
@@ -825,7 +827,7 @@ pub fn fuzzy_cmeans_fd(
         });
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let mut rng = StdRng::seed_from_u64(seed);
 
     // Extract curves as flat row-major buffer
@@ -949,7 +951,7 @@ fn silhouette_core(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> Vec<f
     let n = data.nrows();
     let m = data.ncols();
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let curves = data.to_row_major();
 
     let k = cluster.iter().copied().max().unwrap_or(0) + 1;
@@ -1140,7 +1142,7 @@ fn ch_core(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> f64 {
     let n = data.nrows();
     let m = data.ncols();
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let curves = data.to_row_major();
 
     let k = cluster.iter().copied().max().unwrap_or(0) + 1;
