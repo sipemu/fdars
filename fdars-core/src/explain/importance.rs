@@ -1,13 +1,13 @@
 //! Permutation importance, pointwise importance, and conditional permutation importance.
 
 use super::helpers::{
-    clone_scores_matrix, compute_conditioning_bins, compute_score_variance,
+    check_logistic_input, clone_scores_matrix, compute_conditioning_bins, compute_score_variance,
     logistic_accuracy_from_scores, permute_component, project_scores, shuffle_global,
 };
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
-use crate::new_data::check_optional_covariates;
-use crate::scalar_on_function::{sigmoid, FregreLmResult, FunctionalLogisticResult};
+use crate::new_data::check_covariates;
+use crate::scalar_on_function::{FregreLmResult, FunctionalLogisticResult};
 use rand::prelude::*;
 
 // ===========================================================================
@@ -27,11 +27,17 @@ pub struct FpcPermutationImportance {
 
 /// Permutation importance for a linear functional regression (metric = R^2).
 ///
+/// For a model without scalar covariates. With covariates, use
+/// [`fpc_permutation_importance_with_covariates`]: the R^2 without the covariate terms is not that
+/// of the model, and their effect does not cancel in the difference if they are correlated with the
+/// scores.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its column
 /// count does not match `fit.fpca.mean`, or `y.len()` does not match the row
 /// count.
+/// Returns [`FdarError::InvalidDimension`] if the model was fitted with scalar covariates.
 /// Returns [`FdarError::InvalidParameter`] if `n_perm` is zero.
 /// Returns [`FdarError::ComputationFailed`] if the total sum of squares is zero.
 ///
@@ -64,108 +70,46 @@ pub fn fpc_permutation_importance(
     n_perm: usize,
     seed: u64,
 ) -> Result<FpcPermutationImportance, FdarError> {
-    let (n, m) = data.shape();
-    if n == 0 {
-        return Err(FdarError::InvalidDimension {
-            parameter: "data",
-            expected: ">0 rows".into(),
-            actual: "0".into(),
-        });
-    }
-    if n != y.len() {
-        return Err(FdarError::InvalidDimension {
-            parameter: "y",
-            expected: format!("{n} (matching data rows)"),
-            actual: format!("{}", y.len()),
-        });
-    }
-    if m != fit.fpca.mean.len() {
-        return Err(FdarError::InvalidDimension {
-            parameter: "data",
-            expected: format!("{} columns", fit.fpca.mean.len()),
-            actual: format!("{m}"),
-        });
-    }
-    if n_perm == 0 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "n_perm",
-            message: "must be > 0".into(),
-        });
-    }
-    let ncomp = fit.ncomp;
-    let scores = project_scores(
-        data,
-        &fit.fpca.mean,
-        &fit.fpca.rotation,
-        ncomp,
-        &fit.fpca.weights,
-    );
-
-    // Baseline R^2 -- compute from same FPC-only prediction used in permuted path
-    // to ensure consistent comparison (gamma terms are constant across permutations)
-    let y_mean: f64 = y.iter().sum::<f64>() / n as f64;
-    let ss_tot: f64 = y.iter().map(|&yi| (yi - y_mean).powi(2)).sum();
-    if ss_tot == 0.0 {
-        return Err(FdarError::ComputationFailed {
-            operation: "fpc_permutation_importance",
-            detail: "total sum of squares is zero; all response values may be identical — check your data".into(),
-        });
-    }
-    let identity_idx: Vec<usize> = (0..n).collect();
-    let ss_res_base = permuted_ss_res_linear(
-        &scores,
-        &fit.coefficients,
-        y,
-        n,
-        ncomp,
-        ncomp,
-        &identity_idx,
-    );
-    let baseline = 1.0 - ss_res_base / ss_tot;
-
-    // NOT migrated to permutation_test::permutation_pvalue — uses a single ADVANCING StdRng across ALL
-    // components; per-perm reseed would change the importances (Phase-49 CONS-02 Plan A). The Phase-48
-    // hand-off "fold into the already-parallel generic path" is behavior-CHANGING (generic path reseeds
-    // per-component seed+k; this advances one RNG) → DEFERRED to a future behavior-changing phase with a
-    // re-baselined golden, NOT done here.
-    let mut rng = StdRng::seed_from_u64(seed);
-    let mut importance = vec![0.0; ncomp];
-    let mut permuted_metric = vec![0.0; ncomp];
-
-    for k in 0..ncomp {
-        let mut sum_r2 = 0.0;
-        for _ in 0..n_perm {
-            let mut idx: Vec<usize> = (0..n).collect();
-            idx.shuffle(&mut rng);
-            let ss_res_perm =
-                permuted_ss_res_linear(&scores, &fit.coefficients, y, n, ncomp, k, &idx);
-            sum_r2 += 1.0 - ss_res_perm / ss_tot;
-        }
-        let mean_perm = sum_r2 / n_perm as f64;
-        permuted_metric[k] = mean_perm;
-        importance[k] = baseline - mean_perm;
-    }
-
-    Ok(FpcPermutationImportance {
-        importance,
-        baseline_metric: baseline,
-        permuted_metric,
-    })
+    fpc_permutation_importance_with_covariates(fit, data, y, None, n_perm, seed)
 }
 
-/// Permutation importance for functional logistic regression (metric = accuracy).
+/// [`fpc_permutation_importance`] for a model with scalar covariates.
+///
+/// Only the scores are permuted; each curve keeps its covariates. For a model without covariates and
+/// `scalar_covariates = None`, the result is that of [`fpc_permutation_importance`], bit for bit.
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its column
-/// count does not match `fit.fpca.mean`, or `y.len()` does not match the row
-/// count.
-/// Returns [`FdarError::InvalidParameter`] if `n_perm` is zero.
+/// The errors of [`fpc_permutation_importance`], except that a model with covariates is valid.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
+/// and one column per covariate of the fit, or is `None` for a fit with covariates.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::fpc_permutation_importance_with_covariates;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::scalar_on_function::fregre_lm;
+///
+/// let (n, m) = (20, 30);
+/// let data = FdMatrix::from_column_major(
+///     (0..n * m).map(|k| (((k % n) as f64 + 1.0) * (k / n) as f64 * 0.2).sin()).collect(),
+///     n, m,
+/// ).unwrap();
+/// let age: Vec<f64> = (0..n).map(|i| (i as f64 * 0.9).cos()).collect();
+/// let y: Vec<f64> = (0..n).map(|i| (i as f64 * 0.5).sin() + 2.0 * age[i]).collect();
+/// let z = FdMatrix::from_column_major(age, n, 1).unwrap();
+/// let fit = fregre_lm(&data, &y, Some(&z), 3).unwrap();
+///
+/// let imp = fpc_permutation_importance_with_covariates(&fit, &data, &y, Some(&z), 10, 42).unwrap();
+/// assert!((imp.baseline_metric - fit.r_squared).abs() < 1e-10);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
-pub fn fpc_permutation_importance_logistic(
-    fit: &FunctionalLogisticResult,
+pub fn fpc_permutation_importance_with_covariates(
+    fit: &FregreLmResult,
     data: &FdMatrix,
     y: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
     n_perm: usize,
     seed: u64,
 ) -> Result<FpcPermutationImportance, FdarError> {
@@ -197,6 +141,7 @@ pub fn fpc_permutation_importance_logistic(
             message: "must be > 0".into(),
         });
     }
+    check_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -206,17 +151,187 @@ pub fn fpc_permutation_importance_logistic(
         &fit.fpca.weights,
     );
 
-    let baseline: f64 = (0..n)
-        .filter(|&i| {
-            let pred = if fit.probabilities[i] >= 0.5 {
-                1.0
-            } else {
-                0.0
-            };
-            (pred - y[i]).abs() < 1e-10
-        })
-        .count() as f64
-        / n as f64;
+    // Baseline and permuted R^2 come from the same prediction function.
+    let y_mean: f64 = y.iter().sum::<f64>() / n as f64;
+    let ss_tot: f64 = y.iter().map(|&yi| (yi - y_mean).powi(2)).sum();
+    if ss_tot == 0.0 {
+        return Err(FdarError::ComputationFailed {
+            operation: "fpc_permutation_importance",
+            detail: "total sum of squares is zero; all response values may be identical — check your data".into(),
+        });
+    }
+    let identity_idx: Vec<usize> = (0..n).collect();
+    let ss_res_base = permuted_ss_res_linear(
+        &scores,
+        &fit.coefficients,
+        &fit.gamma,
+        scalar_covariates,
+        y,
+        n,
+        ncomp,
+        ncomp,
+        &identity_idx,
+    );
+    let baseline = 1.0 - ss_res_base / ss_tot;
+
+    // NOT migrated to permutation_test::permutation_pvalue — uses a single ADVANCING StdRng across ALL
+    // components; per-perm reseed would change the importances (Phase-49 CONS-02 Plan A). The Phase-48
+    // hand-off "fold into the already-parallel generic path" is behavior-CHANGING (generic path reseeds
+    // per-component seed+k; this advances one RNG) → DEFERRED to a future behavior-changing phase with a
+    // re-baselined golden, NOT done here.
+    let mut rng = StdRng::seed_from_u64(seed);
+    let mut importance = vec![0.0; ncomp];
+    let mut permuted_metric = vec![0.0; ncomp];
+
+    for k in 0..ncomp {
+        let mut sum_r2 = 0.0;
+        for _ in 0..n_perm {
+            let mut idx: Vec<usize> = (0..n).collect();
+            idx.shuffle(&mut rng);
+            let ss_res_perm = permuted_ss_res_linear(
+                &scores,
+                &fit.coefficients,
+                &fit.gamma,
+                scalar_covariates,
+                y,
+                n,
+                ncomp,
+                k,
+                &idx,
+            );
+            sum_r2 += 1.0 - ss_res_perm / ss_tot;
+        }
+        let mean_perm = sum_r2 / n_perm as f64;
+        permuted_metric[k] = mean_perm;
+        importance[k] = baseline - mean_perm;
+    }
+
+    Ok(FpcPermutationImportance {
+        importance,
+        baseline_metric: baseline,
+        permuted_metric,
+    })
+}
+
+/// Permutation importance for functional logistic regression (metric = accuracy).
+///
+/// For a model without scalar covariates. With covariates, use
+/// [`fpc_permutation_importance_logistic_with_covariates`].
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its column
+/// count does not match `fit.fpca.mean`, or `y.len()` does not match the row
+/// count.
+/// Returns [`FdarError::InvalidDimension`] if the model was fitted with scalar covariates.
+/// Returns [`FdarError::InvalidParameter`] if `n_perm` is zero or `data` has NaN or infinite values.
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fpc_permutation_importance_logistic(
+    fit: &FunctionalLogisticResult,
+    data: &FdMatrix,
+    y: &[f64],
+    n_perm: usize,
+    seed: u64,
+) -> Result<FpcPermutationImportance, FdarError> {
+    fpc_permutation_importance_logistic_with_covariates(fit, data, y, None, n_perm, seed)
+}
+
+/// [`fpc_permutation_importance_logistic`] for a model with scalar covariates.
+///
+/// Only the scores are permuted; each curve keeps its covariates. For a model without covariates and
+/// `scalar_covariates = None`, the result is that of [`fpc_permutation_importance_logistic`].
+///
+/// # Errors
+///
+/// The errors of [`fpc_permutation_importance_logistic`], except that a model with covariates is
+/// valid.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
+/// and one column per covariate of the fit, or is `None` for a fit with covariates.
+/// Returns [`FdarError::InvalidParameter`] if `scalar_covariates` has NaN or infinite values.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::fpc_permutation_importance_logistic_with_covariates;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::scalar_on_function::functional_logistic;
+///
+/// let (n, m) = (20, 30);
+/// let data = FdMatrix::from_column_major(
+///     (0..n * m).map(|k| (((k % n) as f64 + 1.0) * (k / n) as f64 * 0.2).sin()).collect(),
+///     n, m,
+/// ).unwrap();
+/// let z = FdMatrix::from_column_major((0..n).map(|i| (i as f64 * 0.9).cos()).collect(), n, 1)
+///     .unwrap();
+/// let y: Vec<f64> = (0..n).map(|i| f64::from(i % 3 == 0)).collect();
+/// let fit = functional_logistic(&data, &y, Some(&z), 2, 25, 1e-6).unwrap();
+///
+/// let imp =
+///     fpc_permutation_importance_logistic_with_covariates(&fit, &data, &y, Some(&z), 10, 42)
+///         .unwrap();
+/// assert_eq!(imp.baseline_metric, fit.accuracy);
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fpc_permutation_importance_logistic_with_covariates(
+    fit: &FunctionalLogisticResult,
+    data: &FdMatrix,
+    y: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
+    n_perm: usize,
+    seed: u64,
+) -> Result<FpcPermutationImportance, FdarError> {
+    let (n, m) = data.shape();
+    if n == 0 {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data",
+            expected: ">0 rows".into(),
+            actual: "0".into(),
+        });
+    }
+    if n != y.len() {
+        return Err(FdarError::InvalidDimension {
+            parameter: "y",
+            expected: format!("{n} (matching data rows)"),
+            actual: format!("{}", y.len()),
+        });
+    }
+    if m != fit.fpca.mean.len() {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data",
+            expected: format!("{} columns", fit.fpca.mean.len()),
+            actual: format!("{m}"),
+        });
+    }
+    if n_perm == 0 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "n_perm",
+            message: "must be > 0".into(),
+        });
+    }
+    check_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
+    check_logistic_input(data, scalar_covariates)?;
+    let ncomp = fit.ncomp;
+    let scores = project_scores(
+        data,
+        &fit.fpca.mean,
+        &fit.fpca.rotation,
+        ncomp,
+        &fit.fpca.weights,
+    );
+
+    let predict_acc = |score_mat: &FdMatrix| -> f64 {
+        logistic_accuracy_from_scores(
+            score_mat,
+            fit.intercept,
+            &fit.coefficients,
+            &fit.gamma,
+            scalar_covariates,
+            y,
+            n,
+            ncomp,
+        )
+    };
+    let baseline = predict_acc(&scores);
 
     // NOT migrated to permutation_test::permutation_pvalue — uses a single ADVANCING StdRng across ALL
     // components; per-perm reseed would change the importances (Phase-49 CONS-02 Plan A). The Phase-48
@@ -232,14 +347,7 @@ pub fn fpc_permutation_importance_logistic(
         for _ in 0..n_perm {
             let mut perm_scores = clone_scores_matrix(&scores, n, ncomp);
             shuffle_global(&mut perm_scores, &scores, k, n, &mut rng);
-            sum_acc += logistic_accuracy_from_scores(
-                &perm_scores,
-                fit.intercept,
-                &fit.coefficients,
-                y,
-                n,
-                ncomp,
-            );
+            sum_acc += predict_acc(&perm_scores);
         }
         let mean_acc = sum_acc / n_perm as f64;
         permuted_metric[k] = mean_acc;
@@ -257,6 +365,8 @@ pub fn fpc_permutation_importance_logistic(
 fn permuted_ss_res_linear(
     scores: &FdMatrix,
     coefficients: &[f64],
+    gamma: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
     y: &[f64],
     n: usize,
     ncomp: usize,
@@ -273,6 +383,11 @@ fn permuted_ss_res_linear(
                     scores[(i, c)]
                 };
                 yhat += coefficients[1 + c] * s;
+            }
+            if let Some(z) = scalar_covariates {
+                for (j, g) in gamma.iter().enumerate() {
+                    yhat += g * z[(i, j)];
+                }
             }
             (y[i] - yhat).powi(2)
         })
@@ -463,8 +578,8 @@ pub struct ConditionalPermutationImportanceResult {
 /// count.
 /// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero.
 /// Returns [`FdarError::ComputationFailed`] if the total sum of squares is zero.
-/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
-/// row per curve and one column per covariate of the fit.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
+/// and one column per covariate of the fit, or is `None` for a fit with covariates.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conditional_permutation_importance(
     fit: &FregreLmResult,
@@ -509,7 +624,7 @@ pub fn conditional_permutation_importance(
             message: "must be > 0".into(),
         });
     }
-    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
+    check_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -582,9 +697,10 @@ pub fn conditional_permutation_importance(
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its column
 /// count does not match `fit.fpca.mean`, or `y.len()` does not match the row
 /// count.
-/// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero.
-/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
-/// row per curve and one column per covariate of the fit.
+/// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero, or `data` or
+/// `scalar_covariates` has NaN or infinite values.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
+/// and one column per covariate of the fit, or is `None` for a fit with covariates.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conditional_permutation_importance_logistic(
     fit: &FunctionalLogisticResult,
@@ -629,7 +745,8 @@ pub fn conditional_permutation_importance_logistic(
             message: "must be > 0".into(),
         });
     }
-    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
+    check_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
+    check_logistic_input(data, scalar_covariates)?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -639,36 +756,19 @@ pub fn conditional_permutation_importance_logistic(
         &fit.fpca.weights,
     );
 
-    let baseline: f64 = (0..n)
-        .filter(|&i| {
-            let pred = if fit.probabilities[i] >= 0.5 {
-                1.0
-            } else {
-                0.0
-            };
-            (pred - y[i]).abs() < 1e-10
-        })
-        .count() as f64
-        / n as f64;
-
     let predict_acc = |score_mat: &FdMatrix| -> f64 {
-        let correct: usize = (0..n)
-            .filter(|&i| {
-                let mut eta = fit.intercept;
-                for c in 0..ncomp {
-                    eta += fit.coefficients[1 + c] * score_mat[(i, c)];
-                }
-                if let Some(z) = scalar_covariates {
-                    for (j, g) in fit.gamma.iter().enumerate() {
-                        eta += g * z[(i, j)];
-                    }
-                }
-                let pred = if sigmoid(eta) >= 0.5 { 1.0 } else { 0.0 };
-                (pred - y[i]).abs() < 1e-10
-            })
-            .count();
-        correct as f64 / n as f64
+        logistic_accuracy_from_scores(
+            score_mat,
+            fit.intercept,
+            &fit.coefficients,
+            &fit.gamma,
+            scalar_covariates,
+            y,
+            n,
+            ncomp,
+        )
     };
+    let baseline = predict_acc(&scores);
 
     // NOT migrated to permutation_test::permutation_pvalue — uses a single ADVANCING StdRng across ALL
     // components; per-perm reseed would change the importances (Phase-49 CONS-02 Plan A). The Phase-48

@@ -5,8 +5,9 @@ use super::helpers::{
     median_bandwidth, project_scores, reconstruct_delta_function,
 };
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
-use crate::new_data::check_optional_covariates;
+use crate::new_data::{check_covariates, check_optional_covariates};
 use crate::regression::FpcaResult;
 use crate::scalar_on_function::{sigmoid, FregreLmResult, FunctionalLogisticResult};
 
@@ -130,12 +131,12 @@ pub fn counterfactual_regression(
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidParameter`] if `observation >= n` or `fit.ncomp`
-/// is zero.
+/// Returns [`FdarError::InvalidParameter`] if `observation >= n`, `fit.ncomp`
+/// is zero, or the curve or its covariates have NaN or infinite values.
 /// Returns [`FdarError::InvalidDimension`] if `data` column count does not match
 /// `fit.fpca.mean`.
-/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
-/// row per curve and one column per covariate of the fit.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
+/// and one column per covariate of the fit, or is `None` for a fit with covariates.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn counterfactual_logistic(
     fit: &FunctionalLogisticResult,
@@ -159,7 +160,12 @@ pub fn counterfactual_logistic(
             actual: format!("{m}"),
         });
     }
-    check_optional_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
+    check_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
+    // A NaN prediction would count as class 0.
+    check_finite_input(&data.row(observation), "data")?;
+    if let Some(z) = scalar_covariates {
+        check_finite_input(&z.row(observation), "scalar_covariates")?;
+    }
     let ncomp = fit.ncomp;
     if ncomp == 0 {
         return Err(FdarError::InvalidParameter {

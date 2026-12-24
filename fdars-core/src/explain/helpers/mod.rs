@@ -61,6 +61,7 @@ pub(crate) use stability::build_stability_result;
 
 // --- logistic.rs ---
 pub(crate) use logistic::{
-    calibration_gap_weighted, conformal_quantile_and_coverage, logistic_accuracy_from_scores,
-    logistic_eta_base, logistic_pdp_mean, predict_from_scores, validate_conformal_inputs,
+    calibration_gap_weighted, check_logistic_input, conformal_quantile_and_coverage,
+    logistic_accuracy_from_scores, logistic_eta_base, logistic_pdp_mean, predict_from_scores,
+    validate_conformal_inputs,
 };

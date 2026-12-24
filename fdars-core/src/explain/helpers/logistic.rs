@@ -1,5 +1,7 @@
 //! Logistic model, prediction, conformal, and calibration helpers.
 
+use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::scalar_on_function::sigmoid;
 
@@ -30,11 +32,25 @@ pub(crate) fn logistic_eta_base(
     eta
 }
 
-/// Compute logistic accuracy from a score matrix.
+/// Require finite input for a logistic model. A NaN prediction would count as class 0.
+pub(crate) fn check_logistic_input(
+    data: &FdMatrix,
+    scalar_covariates: Option<&FdMatrix>,
+) -> Result<(), FdarError> {
+    check_finite_input(data.as_slice(), "data")?;
+    scalar_covariates.map_or(Ok(()), |z| {
+        check_finite_input(z.as_slice(), "scalar_covariates")
+    })
+}
+
+/// Compute logistic accuracy from a score matrix and the covariates of the model. The input must
+/// be finite: a NaN prediction would count as class 0.
 pub(crate) fn logistic_accuracy_from_scores(
     score_mat: &FdMatrix,
     fit_intercept: f64,
     coefficients: &[f64],
+    gamma: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
     y: &[f64],
     n: usize,
     ncomp: usize,
@@ -44,6 +60,11 @@ pub(crate) fn logistic_accuracy_from_scores(
             let mut eta = fit_intercept;
             for c in 0..ncomp {
                 eta += coefficients[1 + c] * score_mat[(i, c)];
+            }
+            if let Some(z) = scalar_covariates {
+                for (j, g) in gamma.iter().enumerate() {
+                    eta += g * z[(i, j)];
+                }
             }
             let pred = if sigmoid(eta) >= 0.5 { 1.0 } else { 0.0 };
             (pred - y[i]).abs() < 1e-10

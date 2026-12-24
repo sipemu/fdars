@@ -34,12 +34,15 @@ pub use ale::generic_ale;
 pub use anchor::generic_anchor;
 pub use counterfactual::generic_counterfactual;
 pub use friedman::generic_friedman_h;
-pub use importance::{generic_conditional_permutation_importance, generic_permutation_importance};
+pub use importance::{
+    generic_conditional_permutation_importance, generic_permutation_importance,
+    generic_permutation_importance_with_covariates,
+};
 pub use lime::generic_lime;
 pub use pdp::generic_pdp;
 pub use prototype::generic_prototype_criticism;
 pub use saliency::{generic_domain_selection, generic_saliency};
-pub use shap::generic_shap_values;
+pub use shap::{generic_exact_shap_values, generic_shap_values, ExactShapValues};
 pub use sobol::generic_sobol_indices;
 pub use stability::{generic_stability, generic_stability_with_argvals, generic_vif};
 
@@ -216,6 +219,19 @@ fn check_prediction_covariates(
         return check_covariates(None, n, p, "scalar_covariates");
     }
     check_model_covariates(model, scalar_covariates, n)
+}
+
+/// Check covariates for functions that compare predictions with responses: they need all covariates
+/// the model is known to have.
+fn check_metric_covariates(
+    model: &dyn FpcPredictor,
+    scalar_covariates: Option<&FdMatrix>,
+    n: usize,
+) -> Result<(), FdarError> {
+    match model.n_scalar_covariates() {
+        Some(p) => check_covariates(scalar_covariates, n, p, "scalar_covariates"),
+        None => check_prediction_covariates(model, scalar_covariates, n),
+    }
 }
 
 /// Require finite input for a function that turns predictions into classes. A NaN prediction would

@@ -4,6 +4,8 @@
 //! - [`beta_decomposition`] / [`beta_decomposition_logistic`] — per-FPC β(t) decomposition
 //! - [`significant_regions`] / [`significant_regions_from_se`] — CI-based significant intervals
 //! - [`fpc_permutation_importance`] / [`fpc_permutation_importance_logistic`] — permutation importance
+//!   (with scalar covariates: [`fpc_permutation_importance_with_covariates`] /
+//!   [`fpc_permutation_importance_logistic_with_covariates`])
 //! - [`influence_diagnostics`] — Cook's distance and leverage
 //! - [`friedman_h_statistic`] / [`friedman_h_statistic_logistic`] — FPC interaction detection
 //! - [`pointwise_importance`] / [`pointwise_importance_logistic`] — pointwise variable importance
@@ -53,7 +55,9 @@ pub use pdp::{
 // --- importance.rs ---
 pub use importance::{
     conditional_permutation_importance, conditional_permutation_importance_logistic,
-    fpc_permutation_importance, fpc_permutation_importance_logistic, pointwise_importance,
+    fpc_permutation_importance, fpc_permutation_importance_logistic,
+    fpc_permutation_importance_logistic_with_covariates,
+    fpc_permutation_importance_with_covariates, pointwise_importance,
     pointwise_importance_logistic, ConditionalPermutationImportanceResult,
     FpcPermutationImportance, PointwiseImportanceResult,
 };

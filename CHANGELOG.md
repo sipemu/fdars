@@ -24,6 +24,13 @@ Changed below).
 - **`ScalarOnShapeResult::h_response`** (GH #122): the responses that the kernel index method smooths.
   Predictions for new curves need them.
 - **`StlResult::l_window`** (GH #123): the window of the LOESS step of the low-pass filter, or `None`.
+- **`fpc_permutation_importance_with_covariates`, `fpc_permutation_importance_logistic_with_covariates` and
+  `generic_permutation_importance_with_covariates`** (GH #124): permutation importance for models with
+  scalar covariates. Only the scores are permuted; each curve keeps its covariates.
+- **`generic_exact_shap_values`** (GH #124): exact Shapley values of the FPC scores for any model with up to 20
+  components, without sampling. `ExactShapValues` has one base value per curve, so that
+  `base_values[i]` plus the values of curve `i` is its prediction, also for nonlinear models and models
+  with covariates.
 
 ### Fixed
 - **Classifiers no longer fall back to an arbitrary class** (GH #121).
@@ -37,7 +44,7 @@ Changed below).
     `conformal_classif` use them. For a classifier with covariates, `predict_from_scores` without
     them gives NaN and explanations without them give an error, as does
     `generic_permutation_importance`, which takes none (use
-    `generic_conditional_permutation_importance`). `conformal_classif` needs covariates for both data
+    `generic_permutation_importance_with_covariates`). `conformal_classif` needs covariates for both data
     sets or for neither. Results without covariates have the same bits.
   - `fclassif_kernel` and `kernel_classify_from_distances` chose the last class if all kernel weights
     underflowed, also while they selected a bandwidth. They now compare the weights relative to the
@@ -101,6 +108,33 @@ Changed below).
     how STL differs from R's `stl`, that `robust` has no effect with one outer iteration, that the
     automatic grid of `lomb_scargle` stops at 10000 frequencies, that `ssa` detects groups only if
     none is given, and that `analyze_peak_timing` and `classify_seasonality` use the peaks of the first curve.
+- **Explanations of models with scalar covariates** (GH #124). Results of models without covariates have the
+  same bits unless stated.
+  - `fpc_permutation_importance`, `fpc_permutation_importance_logistic` and `generic_permutation_importance`
+    left the covariates out, the logistic one only after permuting. The R² was not that of the model,
+    and the importances were wrong as well if the covariates are correlated with the scores (0.70 instead
+    of 0.41 in one example). **For a model with covariates they now return an error; use the
+    `*_with_covariates` versions.**
+  - **Changed results:** `friedman_h_statistic` returned an H² between 0.1 and 1.1 instead of 0 for models with
+    covariates. The partial dependences left them out, but were centred with a mean that included them.
+  - **`scalar_covariates = None` is now an error for a model with covariates** in functions that compared
+    fitted values with covariates to predictions, leverages or refits without them, or computed a metric
+    without them: `conditional_permutation_importance`, `conditional_permutation_importance_logistic`,
+    `generic_conditional_permutation_importance`, `influence_diagnostics`, `dfbetas_dffits`,
+    `loo_cv_press`, `regression_depth`, `regression_depth_logistic`, `anchor_explanation`,
+    `anchor_explanation_logistic` and `counterfactual_logistic`.
+  - The logistic functions counted a NaN prediction as class 0. `fpc_permutation_importance_logistic`,
+    `conditional_permutation_importance_logistic`, `anchor_explanation_logistic` and
+    `counterfactual_logistic` now return an error for NaN or infinite values, the last one only if they
+    are in the curve it explains.
+  - **Changed results:** the baseline of the two logistic permutation importances was the accuracy for the
+    training curves, even if other curves were given.
+  - `generic_stability` panicked if `scalar_covariates` had fewer rows than `data` and ignored
+    additional rows. Both are now an error.
+  - The docs of `fpc_shap_values` said that `base_value` plus the values of a curve is its fitted value. With
+    covariates this only holds on average. The docs of `generic_shap_values` said that the values
+    converge to the exact ones, which is true only for linear models. The values are unchanged; use
+    `generic_exact_shap_values`.
 
 ## [0.50.0] - 2026-12-24
 

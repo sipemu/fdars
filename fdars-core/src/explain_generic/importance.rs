@@ -8,23 +8,23 @@ use crate::matrix::FdMatrix;
 use rand::prelude::*;
 
 use super::{
-    check_class_input, check_prediction_covariates, compute_baseline_metric,
+    check_class_input, check_metric_covariates, compute_baseline_metric,
     compute_metric_from_score_matrix, FpcPredictor,
 };
 
 /// Generic permutation importance for any FPC-based model.
 ///
-/// Uses R² for regression, accuracy for classification. The metric is computed without scalar
-/// covariates. Classifiers fitted with covariates have no prediction without them, so they give an
-/// error; for them and for other models with covariates, use [`generic_conditional_permutation_importance`],
-/// whose `unconditional_importance` takes them into account.
+/// Uses R² for regression, accuracy for classification. For a model without scalar covariates. With
+/// covariates, use [`generic_permutation_importance_with_covariates`].
+///
+/// If [`n_scalar_covariates`](FpcPredictor::n_scalar_covariates) is `None`, the model does not say
+/// whether it has covariates, and it is evaluated without them.
 ///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its
 /// column count does not match the model, or `y.len() != n`.
-/// Returns [`FdarError::InvalidDimension`] if the model
-/// [needs its covariates](FpcPredictor::requires_scalar_covariates).
+/// Returns [`FdarError::InvalidDimension`] if the model has scalar covariates.
 /// Returns [`FdarError::InvalidParameter`] if `n_perm` is zero, or `data` has NaN or infinite values
 /// and the model is a classifier.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -32,6 +32,53 @@ pub fn generic_permutation_importance(
     model: &dyn FpcPredictor,
     data: &FdMatrix,
     y: &[f64],
+    n_perm: usize,
+    seed: u64,
+) -> Result<FpcPermutationImportance, FdarError> {
+    generic_permutation_importance_with_covariates(model, data, y, None, n_perm, seed)
+}
+
+/// [`generic_permutation_importance`] for a model with scalar covariates.
+///
+/// Only the scores are permuted; each curve keeps its covariates. For a model without covariates and
+/// `scalar_covariates = None`, the result is that of [`generic_permutation_importance`], bit for bit.
+///
+/// # Errors
+///
+/// The errors of [`generic_permutation_importance`], except that a model with covariates is valid.
+/// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
+/// and the columns of the model, or is `None` for a model with covariates.
+/// Returns [`FdarError::InvalidParameter`] if `scalar_covariates` has NaN or infinite values and the
+/// model is a classifier.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::classification::fclassif_lda_fit;
+/// use fdars_core::explain_generic::generic_permutation_importance_with_covariates;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let (n, m) = (20, 30);
+/// let data = FdMatrix::from_column_major(
+///     (0..n * m).map(|k| (((k % n) as f64 + 1.0) * (k / n) as f64 * 0.2).sin()).collect(),
+///     n, m,
+/// ).unwrap();
+/// let z = FdMatrix::from_column_major((0..n).map(|i| (i as f64 * 0.9).cos()).collect(), n, 1)
+///     .unwrap();
+/// let labels: Vec<usize> = (0..n).map(|i| usize::from(z[(i, 0)] > 0.0)).collect();
+/// let y: Vec<f64> = labels.iter().map(|&c| c as f64).collect();
+/// let fit = fclassif_lda_fit(&data, &labels, Some(&z), 2).unwrap();
+///
+/// let imp = generic_permutation_importance_with_covariates(&fit, &data, &y, Some(&z), 10, 42)
+///     .unwrap();
+/// assert_eq!(imp.baseline_metric, fit.result.accuracy);
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn generic_permutation_importance_with_covariates(
+    model: &dyn FpcPredictor,
+    data: &FdMatrix,
+    y: &[f64],
+    scalar_covariates: Option<&FdMatrix>,
     n_perm: usize,
     seed: u64,
 ) -> Result<FpcPermutationImportance, FdarError> {
@@ -66,11 +113,11 @@ pub fn generic_permutation_importance(
             message: "n_perm must be > 0".into(),
         });
     }
-    check_prediction_covariates(model, None, n)?;
-    check_class_input(model, data, None)?;
+    check_metric_covariates(model, scalar_covariates, n)?;
+    check_class_input(model, data, scalar_covariates)?;
     let ncomp = model.ncomp();
     let scores = model.project(data);
-    let baseline = compute_baseline_metric(model, &scores, None, y, n);
+    let baseline = compute_baseline_metric(model, &scores, scalar_covariates, y, n);
 
     let results: Vec<(f64, f64)> = iter_maybe_parallel!(0..ncomp)
         .map(|k| {
@@ -83,7 +130,8 @@ pub fn generic_permutation_importance(
                 for i in 0..n {
                     perm_scores[(i, k)] = scores[(idx[i], k)];
                 }
-                sum_metric += compute_metric_from_score_matrix(model, &perm_scores, None, y, n);
+                sum_metric +=
+                    compute_metric_from_score_matrix(model, &perm_scores, scalar_covariates, y, n);
             }
             let mean_perm = sum_metric / n_perm as f64;
             (baseline - mean_perm, mean_perm)
@@ -102,15 +150,14 @@ pub fn generic_permutation_importance(
 
 /// Generic conditional permutation importance for any FPC-based model.
 ///
-/// Only the scores are permuted; each curve keeps its scalar covariates. Without
-/// `scalar_covariates` the covariate terms are left out of the predictions.
+/// Only the scores are permuted; each curve keeps its scalar covariates.
 ///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its
 /// column count does not match the model, `y.len() != n`, or
 /// `scalar_covariates` does not have one row per curve and the columns of
-/// the model.
+/// the model, or is `None` for a model with covariates.
 /// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero, or `data` or
 /// `scalar_covariates` has NaN or infinite values and the model is a classifier.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -157,7 +204,7 @@ pub fn generic_conditional_permutation_importance(
             message: "n_bins must be > 0".into(),
         });
     }
-    check_prediction_covariates(model, scalar_covariates, n)?;
+    check_metric_covariates(model, scalar_covariates, n)?;
     check_class_input(model, data, scalar_covariates)?;
     let ncomp = model.ncomp();
     let scores = model.project(data);

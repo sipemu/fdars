@@ -518,10 +518,11 @@ pub use scalar_on_function::{
 // Re-export generic explainability types
 pub use explain_generic::{
     generic_ale, generic_anchor, generic_conditional_permutation_importance,
-    generic_counterfactual, generic_domain_selection, generic_friedman_h, generic_lime,
-    generic_pdp, generic_permutation_importance, generic_prototype_criticism, generic_saliency,
+    generic_counterfactual, generic_domain_selection, generic_exact_shap_values,
+    generic_friedman_h, generic_lime, generic_pdp, generic_permutation_importance,
+    generic_permutation_importance_with_covariates, generic_prototype_criticism, generic_saliency,
     generic_shap_values, generic_sobol_indices, generic_stability, generic_stability_with_argvals,
-    generic_vif, FpcPredictor, TaskType,
+    generic_vif, ExactShapValues, FpcPredictor, TaskType,
 };
 
 // Re-export explainability types
@@ -534,7 +535,8 @@ pub use explain::{
     domain_selection_logistic, expected_calibration_error, explanation_stability,
     explanation_stability_logistic, explanation_stability_logistic_with_argvals,
     explanation_stability_with_argvals, fpc_ale, fpc_ale_logistic, fpc_permutation_importance,
-    fpc_permutation_importance_logistic, fpc_shap_values, fpc_shap_values_logistic, fpc_vif,
+    fpc_permutation_importance_logistic, fpc_permutation_importance_logistic_with_covariates,
+    fpc_permutation_importance_with_covariates, fpc_shap_values, fpc_shap_values_logistic, fpc_vif,
     fpc_vif_logistic, friedman_h_statistic, friedman_h_statistic_logistic, functional_pdp,
     functional_pdp_logistic, functional_saliency, functional_saliency_logistic,
     influence_diagnostics, lime_explanation, lime_explanation_logistic, loo_cv_press,

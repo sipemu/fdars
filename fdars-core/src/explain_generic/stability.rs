@@ -5,6 +5,7 @@ use crate::explain::{
 };
 use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
+use crate::new_data::check_covariate_rows;
 use crate::scalar_on_function::{fregre_lm_with_argvals, functional_logistic_with_argvals};
 use rand::prelude::*;
 
@@ -100,7 +101,7 @@ fn boot_logistic(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 rows,
-/// zero columns, or `y.len() != n`.
+/// zero columns, `y.len() != n`, or `scalar_covariates` does not have one row per curve.
 /// Returns [`FdarError::InvalidParameter`] if `n_boot < 2`, `ncomp` is
 /// zero, or `task_type` is `MulticlassClassification`.
 /// Returns [`FdarError::ComputationFailed`] if not enough bootstrap refits
@@ -185,6 +186,7 @@ pub fn generic_stability_with_argvals(
         });
     }
 
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
     validate_argvals(argvals, m)?;
 

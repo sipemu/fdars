@@ -20,7 +20,11 @@ use rand::prelude::*;
 pub struct FpcShapValues {
     /// SHAP values (n x ncomp).
     pub values: FdMatrix,
-    /// Base value (mean prediction).
+    /// Prediction at the mean scores and, if the model has scalar covariates, at their means.
+    ///
+    /// The predictions behind the SHAP values of a curve use its own covariates, so `base_value` is
+    /// not the base value of single curves of a model with covariates. See
+    /// [`generic_exact_shap_values`](crate::explain_generic::generic_exact_shap_values) for these.
     pub base_value: f64,
     /// Mean FPC scores (length ncomp).
     pub mean_scores: Vec<f64>,
@@ -29,8 +33,12 @@ pub struct FpcShapValues {
 /// Exact SHAP values for a linear functional regression model.
 ///
 /// For linear models, SHAP values are exact: `values[(i,k)] = coef[1+k] * (score_i_k - mean_k)`.
-/// The efficiency property holds: `base_value + sum_k values[(i,k)] ~ fitted_values[i]`
-/// (with scalar covariate effects absorbed into the base value).
+/// Without scalar covariates, `base_value + sum_k values[(i,k)] = fitted_values[i]` up to rounding.
+/// With covariates `z`, `base_value` contains their mean effect, and the sum is
+/// `fitted_values[i] - sum_j gamma[j] * (z_i_j - mean_j)`. Use
+/// [`generic_exact_shap_values`](crate::explain_generic::generic_exact_shap_values) for values that
+/// add up to the prediction of each curve. If `scalar_covariates` is `None` for such a model, their
+/// terms are left out of `base_value`.
 ///
 /// # Errors
 ///
@@ -125,7 +133,10 @@ pub fn fpc_shap_values(
 
 /// Kernel SHAP values for a functional logistic regression model.
 ///
-/// Uses sampling-based Kernel SHAP approximation since the logistic link is nonlinear.
+/// Uses sampling-based Kernel SHAP approximation since the logistic link is nonlinear. As for
+/// [`generic_shap_values`](crate::explain_generic::generic_shap_values), `base_value` plus the values
+/// of a curve is not exactly its probability. Use
+/// [`generic_exact_shap_values`](crate::explain_generic::generic_exact_shap_values) if it has to be.
 ///
 /// # Errors
 ///
@@ -255,6 +266,10 @@ pub struct FriedmanHResult {
 
 /// Friedman H-statistic for interaction between two FPC components (linear model).
 ///
+/// Zero up to rounding, since a linear model has no interactions. If the model has scalar covariates,
+/// `pdp_2d` leaves their terms out; use
+/// [`generic_friedman_h`](crate::explain_generic::generic_friedman_h) to include them.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidParameter`] if `component_j == component_k`,
@@ -332,7 +347,16 @@ pub fn friedman_h_statistic(
         n_grid,
     );
 
-    let f_bar: f64 = fit.fitted_values.iter().sum::<f64>() / n as f64;
+    // Mean of the predictions behind the partial dependences, which have no covariate terms. The
+    // fitted values contain them.
+    let f_bar = if fit.gamma.is_empty() {
+        fit.fitted_values.iter().sum::<f64>() / n as f64
+    } else {
+        (0..n)
+            .map(|i| linear_predict_replaced(&scores, coefs, ncomp, i, &[]))
+            .sum::<f64>()
+            / n as f64
+    };
     let h_squared = compute_h_squared(&pdp_2d, &pdp_j, &pdp_k, f_bar, n_grid);
 
     Ok(FriedmanHResult {
