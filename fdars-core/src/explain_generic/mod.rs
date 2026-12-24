@@ -8,6 +8,7 @@
 
 use crate::error::FdarError;
 use crate::explain::project_scores;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_covariate_rows, check_covariates, check_grid_length};
 use crate::scalar_on_function::{sigmoid, FregreLmResult, FunctionalLogisticResult};
@@ -94,6 +95,29 @@ pub trait FpcPredictor: Send + Sync {
         None
     }
 
+    /// Whether the model has no prediction without its scalar covariates (default: `false`).
+    ///
+    /// A linear predictor can leave the covariate terms out. A classifier with covariates among
+    /// its features cannot, so functions that evaluate the model return an error if the covariates
+    /// are missing.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::classification::fclassif_lda_fit;
+    /// use fdars_core::explain_generic::FpcPredictor;
+    /// use fdars_core::matrix::FdMatrix;
+    ///
+    /// let data = FdMatrix::from_column_major([0.0, 1.0, 2.0, 3.0].repeat(4), 4, 4).unwrap();
+    /// let z = FdMatrix::from_column_major(vec![0.4, 0.1, 0.9, 0.7], 4, 1).unwrap();
+    /// let y = [0, 0, 1, 1];
+    /// assert!(!fclassif_lda_fit(&data, &y, None, 1).unwrap().requires_scalar_covariates());
+    /// assert!(fclassif_lda_fit(&data, &y, Some(&z), 1).unwrap().requires_scalar_covariates());
+    /// ```
+    fn requires_scalar_covariates(&self) -> bool {
+        false
+    }
+
     /// Predict from FPC scores + optional scalar covariates → single f64.
     ///
     /// - **Regression**: predicted value
@@ -101,10 +125,11 @@ pub trait FpcPredictor: Send + Sync {
     /// - **Multiclass**: predicted class label as f64
     ///
     /// `None` for `scalar_covariates` leaves the covariate terms out, which the explainability
-    /// functions use on purpose. For the models of this crate, scores that do not have
-    /// [`ncomp`](Self::ncomp) values, or covariates of the wrong length, give NaN. Use
-    /// [`try_predict_from_scores`](Self::try_predict_from_scores) to get an error in all three
-    /// cases.
+    /// functions use on purpose; it gives NaN if the model
+    /// [needs its covariates](Self::requires_scalar_covariates). For the models of this crate,
+    /// scores that do not have [`ncomp`](Self::ncomp) values, or covariates of the wrong length,
+    /// give NaN. Use [`try_predict_from_scores`](Self::try_predict_from_scores) to get an error in
+    /// all of these cases.
     fn predict_from_scores(&self, scores: &[f64], scalar_covariates: Option<&[f64]>) -> f64;
 
     /// Fallible counterpart of [`predict_from_scores`](Self::predict_from_scores).
@@ -176,6 +201,47 @@ pub(crate) fn check_model_covariates(
             check_covariates(scalar_covariates, n, p, "scalar_covariates")
         }
         _ => check_covariate_rows(scalar_covariates, n, "scalar_covariates"),
+    }
+}
+
+/// [`check_model_covariates`] for functions that evaluate the model: `None` is an error if the
+/// model has no prediction without covariates.
+fn check_prediction_covariates(
+    model: &dyn FpcPredictor,
+    scalar_covariates: Option<&FdMatrix>,
+    n: usize,
+) -> Result<(), FdarError> {
+    if model.requires_scalar_covariates() && scalar_covariates.is_none() {
+        let p = model.n_scalar_covariates().unwrap_or(1);
+        return check_covariates(None, n, p, "scalar_covariates");
+    }
+    check_model_covariates(model, scalar_covariates, n)
+}
+
+/// Require finite input for a function that turns predictions into classes. A NaN prediction would
+/// be counted as class 0. Regression passes NaN on.
+fn check_class_input(
+    model: &dyn FpcPredictor,
+    data: &FdMatrix,
+    scalar_covariates: Option<&FdMatrix>,
+) -> Result<(), FdarError> {
+    if model.task_type() == TaskType::Regression {
+        return Ok(());
+    }
+    check_finite_input(data.as_slice(), "data")?;
+    scalar_covariates.map_or(Ok(()), |z| {
+        check_finite_input(z.as_slice(), "scalar_covariates")
+    })
+}
+
+/// Class 0 or 1 of a probability, NaN if it is NaN.
+fn binary_class(probability: f64) -> f64 {
+    if probability.is_nan() {
+        f64::NAN
+    } else if probability >= 0.5 {
+        1.0
+    } else {
+        0.0
     }
 }
 
@@ -336,8 +402,7 @@ pub(super) fn compute_baseline_metric(
                     let s: Vec<f64> = (0..model.ncomp()).map(|k| scores[(i, k)]).collect();
                     let z = covariate_row(scalar_covariates, i);
                     let pred = model.predict_from_scores(&s, z.as_deref());
-                    let pred_class = if pred >= 0.5 { 1.0 } else { 0.0 };
-                    (pred_class - y[i]).abs() < 1e-10
+                    (binary_class(pred) - y[i]).abs() < 1e-10
                 })
                 .count();
             correct as f64 / n as f64
@@ -388,8 +453,7 @@ pub(super) fn compute_metric_from_score_matrix(
                     let s: Vec<f64> = (0..ncomp).map(|k| score_mat[(i, k)]).collect();
                     let z = covariate_row(scalar_covariates, i);
                     let pred = model.predict_from_scores(&s, z.as_deref());
-                    let pred_class = if pred >= 0.5 { 1.0 } else { 0.0 };
-                    (pred_class - y[i]).abs() < 1e-10
+                    (binary_class(pred) - y[i]).abs() < 1e-10
                 })
                 .count();
             correct as f64 / n as f64

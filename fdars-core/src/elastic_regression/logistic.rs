@@ -35,6 +35,17 @@ pub struct ElasticLogisticResult {
     pub n_iter: usize,
 }
 
+/// Require the labels -1 and 1. Any other label would count as class -1.
+pub(crate) fn check_sign_labels(y: &[i8]) -> Result<(), crate::FdarError> {
+    match y.iter().position(|&v| v != 1 && v != -1) {
+        None => Ok(()),
+        Some(i) => Err(crate::FdarError::InvalidParameter {
+            parameter: "y",
+            message: format!("labels must be -1 or 1, got {} at index {i}", y[i]),
+        }),
+    }
+}
+
 /// Elastic logistic regression for binary classification.
 ///
 /// Labels should be -1 or 1. Uses gradient descent with Armijo line search.
@@ -52,8 +63,8 @@ pub struct ElasticLogisticResult {
 ///
 /// Returns [`crate::FdarError::InvalidDimension`] if `n < 2`, `m < 2`,
 /// `y.len() != n`, or `argvals.len() != m`.
-/// Returns [`crate::FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not
-/// strictly increasing.
+/// Returns [`crate::FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not
+/// strictly increasing, or a label is not -1 or 1.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_logistic(
     data: &FdMatrix,
@@ -81,6 +92,7 @@ pub fn elastic_logistic(
 
     validate_argvals(argvals, m)?;
     check_finite_input(data.as_slice(), "data")?;
+    check_sign_labels(y)?;
 
     let weights = fpca_weights(argvals);
     let q_all = srsf_transform(data, argvals);
@@ -210,13 +222,22 @@ pub fn try_predict_elastic_logistic(
     new_data: &FdMatrix,
     argvals: &[f64],
 ) -> Result<Vec<f64>, crate::FdarError> {
+    let eta = linear_predictor(fit, new_data, argvals)?;
+    Ok(eta.iter().map(|&e| 1.0 / (1.0 + (-e).exp())).collect())
+}
+
+/// Log-odds of class 1 for new curves.
+fn linear_predictor(
+    fit: &ElasticLogisticResult,
+    new_data: &FdMatrix,
+    argvals: &[f64],
+) -> Result<Vec<f64>, crate::FdarError> {
     check_grid_length(new_data, fit.beta.len(), "new_data")?;
     check_curve_length(argvals.len(), fit.beta.len(), "argvals")?;
     validate_argvals(argvals, fit.beta.len())?;
     let weights = fpca_weights(argvals);
     let q_new = srsf_transform(new_data, argvals);
-    let eta = srsf_fitted_values(&q_new, &fit.beta, &weights, fit.alpha);
-    Ok(eta.iter().map(|&e| 1.0 / (1.0 + (-e).exp())).collect())
+    Ok(srsf_fitted_values(&q_new, &fit.beta, &weights, fit.alpha))
 }
 
 impl ElasticLogisticResult {
@@ -283,8 +304,9 @@ fn validate_contiguous_labels(y: &[usize]) -> Result<Vec<usize>, crate::FdarErro
 /// # Probability convention
 ///
 /// `train_probabilities` is an *n × K* matrix whose row *i* is the row-normalised
-/// vector of OvR sigmoid scores, so each row sums to 1. Predicted labels are the
-/// per-row argmax mapped through `classes`.
+/// vector of OvR sigmoid scores, so each row sums to 1. The predicted label is the class with the
+/// largest log-odds, which is the largest probability; the log-odds also have an order where the
+/// sigmoid rounds to 0 or 1.
 ///
 /// # K = 2 agreement
 ///
@@ -374,16 +396,25 @@ pub fn elastic_multinomial(
     }
 
     // ── Build n×K probability matrix and row-normalise (T-27-02) ────────────
+    let weights = fpca_weights(argvals);
     let mut train_probabilities = FdMatrix::zeros(n, k);
+    let mut log_odds = FdMatrix::zeros(n, k);
     for (col_k, model_k) in class_models.iter().enumerate() {
-        for row_i in 0..n {
-            train_probabilities[(row_i, col_k)] = model_k.probabilities[row_i];
-        }
+        train_probabilities
+            .column_mut(col_k)
+            .copy_from_slice(&model_k.probabilities);
+        let eta = srsf_fitted_values(
+            &model_k.aligned_srsfs,
+            &model_k.beta,
+            &weights,
+            model_k.alpha,
+        );
+        log_odds.column_mut(col_k).copy_from_slice(&eta);
     }
-    row_normalise(&mut train_probabilities, n, k);
+    row_normalise(&mut train_probabilities, &log_odds, n, k);
 
     // ── Predicted classes and accuracy ───────────────────────────────────────
-    let predicted_classes = row_argmax_classes(&train_probabilities, &classes, n, k);
+    let predicted_classes = row_argmax_classes(&log_odds, &classes, n, k);
 
     let train_accuracy = predicted_classes
         .iter()
@@ -404,9 +435,9 @@ pub fn elastic_multinomial(
 
 /// Predict class labels for new curves using a fitted elastic multinomial model.
 ///
-/// For each class model, calls [`predict_elastic_logistic`] to obtain P(Y=1) for
-/// that class, assembles an *n\_new × K* matrix, row-normalises (same zero-guard
-/// as fitting), and returns the per-row argmax mapped through `fit.classes`.
+/// Returns the class whose model gives the largest log-odds, which is the class with the largest
+/// probability of [`predict_elastic_logistic`]. The log-odds also have an order where the
+/// probabilities round to 0 or 1.
 ///
 /// When `new_data` has zero rows (`n_new == 0`), returns an empty `Vec<usize>`
 /// immediately without error. This is intentionally permissive — the analogous
@@ -452,17 +483,12 @@ pub fn try_predict_elastic_multinomial(
     let n_new = new_data.nrows();
     let k = fit.n_classes;
 
-    // Collect OvR probabilities column by column
-    let mut prob_matrix = FdMatrix::zeros(n_new, k);
+    let mut log_odds = FdMatrix::zeros(n_new, k);
     for (col_k, model_k) in fit.class_models.iter().enumerate() {
-        let probs_k = try_predict_elastic_logistic(model_k, new_data, argvals)?;
-        for row_i in 0..n_new {
-            prob_matrix[(row_i, col_k)] = probs_k[row_i];
-        }
+        let eta = linear_predictor(model_k, new_data, argvals)?;
+        log_odds.column_mut(col_k).copy_from_slice(&eta);
     }
-
-    row_normalise(&mut prob_matrix, n_new, k);
-    Ok(row_argmax_classes(&prob_matrix, &fit.classes, n_new, k))
+    Ok(row_argmax_classes(&log_odds, &fit.classes, n_new, k))
 }
 
 impl ElasticMultinomialResult {
@@ -493,13 +519,17 @@ impl ElasticMultinomialResult {
 
 /// Row-normalise an n×k probability matrix in place.
 ///
-/// Rows whose sum < 1e-15 are set to uniform 1/k (degenerate guard).
-fn row_normalise(prob: &mut FdMatrix, n: usize, k: usize) {
+/// A row whose sum is < 1e-15 is computed from the log-odds: for small p, p = exp(log-odds), so the
+/// normalised row is their softmax.
+fn row_normalise(prob: &mut FdMatrix, log_odds: &FdMatrix, n: usize, k: usize) {
     for row_i in 0..n {
         let row_sum: f64 = (0..k).map(|col| prob[(row_i, col)]).sum();
         if row_sum < 1e-15 {
+            let eta = log_odds.row(row_i);
+            let largest = eta.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+            let total: f64 = eta.iter().map(|e| (e - largest).exp()).sum();
             for col in 0..k {
-                prob[(row_i, col)] = 1.0 / k as f64;
+                prob[(row_i, col)] = (eta[col] - largest).exp() / total;
             }
         } else {
             let scale = 1.0 / row_sum;
@@ -511,18 +541,18 @@ fn row_normalise(prob: &mut FdMatrix, n: usize, k: usize) {
 }
 
 /// Find per-row argmax and map to class labels. A row with NaN has no class ([`NO_LABEL`]).
-fn row_argmax_classes(prob: &FdMatrix, classes: &[usize], n: usize, k: usize) -> Vec<usize> {
+fn row_argmax_classes(values: &FdMatrix, classes: &[usize], n: usize, k: usize) -> Vec<usize> {
     (0..n)
         .map(|row_i| {
-            if (0..k).any(|col| prob[(row_i, col)].is_nan()) {
+            if (0..k).any(|col| values[(row_i, col)].is_nan()) {
                 return NO_LABEL;
             }
             let mut best_k = 0;
-            let mut best_p = prob[(row_i, 0)];
+            let mut best = values[(row_i, 0)];
             for col in 1..k {
-                let p = prob[(row_i, col)];
-                if p > best_p {
-                    best_p = p;
+                let v = values[(row_i, col)];
+                if v > best {
+                    best = v;
                     best_k = col;
                 }
             }

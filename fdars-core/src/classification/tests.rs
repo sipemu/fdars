@@ -247,12 +247,14 @@ fn test_fclassif_cv_dd() {
 #[test]
 fn test_fclassif_cv_invalid_method() {
     let (data, labels, t) = generate_two_class_data(25, 50);
-    // "bogus" method hits the `_ => None` arm in cv_fold_predict
     let result = fclassif_cv(&data, &t, &labels, None, "bogus", 3, 5, 42);
-
-    // Should still return Some — fold errors will be 1.0 for each fold
-    let r = result.unwrap();
-    assert!((r.error_rate - 1.0).abs() < 1e-10);
+    assert!(matches!(
+        result,
+        Err(FdarError::InvalidParameter {
+            parameter: "method",
+            ..
+        })
+    ));
 }
 
 #[test]

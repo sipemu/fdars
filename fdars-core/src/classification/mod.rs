@@ -16,7 +16,9 @@
 
 use crate::error::FdarError;
 use crate::grid::validate_argvals;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::new_data::check_covariate_rows;
 use crate::regression::fdata_to_pc;
 
 pub mod cv;
@@ -135,6 +137,55 @@ fn compute_accuracy(true_labels: &[usize], pred_labels: &[usize]) -> f64 {
     correct as f64 / n as f64
 }
 
+/// Require covariates, if present, to be finite with one row per curve.
+fn check_class_covariates(scalar_covariates: Option<&FdMatrix>, n: usize) -> Result<(), FdarError> {
+    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
+    scalar_covariates.map_or(Ok(()), |z| {
+        check_finite_input(z.as_slice(), "scalar_covariates")
+    })
+}
+
+/// Reject distances between curves that are NaN: they have no order, so the class would be
+/// arbitrary. Infinite distances are valid.
+fn check_distances(distances: &[f64], parameter: &'static str) -> Result<(), FdarError> {
+    match distances.iter().position(|d| d.is_nan()) {
+        None => Ok(()),
+        Some(i) => Err(FdarError::InvalidParameter {
+            parameter,
+            message: format!("distances must not be NaN, got NaN at index {i}"),
+        }),
+    }
+}
+
+/// Error for a curve that is infinitely far from all curves that could decide its class.
+fn no_neighbours(operation: &'static str, curve: usize) -> FdarError {
+    FdarError::ComputationFailed {
+        operation,
+        detail: format!(
+            "curve {curve} has no other curve at a finite distance, so it has no class"
+        ),
+    }
+}
+
+/// Append scalar covariates to FPC scores to form the feature matrix.
+pub(crate) fn append_scalar_covariates(
+    scores: &FdMatrix,
+    scalar_covariates: Option<&FdMatrix>,
+) -> FdMatrix {
+    let Some(cov) = scalar_covariates else {
+        return scores.clone();
+    };
+    let d_pc = scores.ncols();
+    let mut features = FdMatrix::zeros(scores.nrows(), d_pc + cov.ncols());
+    for j in 0..d_pc {
+        features.column_mut(j).copy_from_slice(scores.column(j));
+    }
+    for j in 0..cov.ncols() {
+        features.column_mut(d_pc + j).copy_from_slice(cov.column(j));
+    }
+    features
+}
+
 /// Extract FPC scores and append optional scalar covariates.
 pub(crate) fn build_feature_matrix(
     data: &FdMatrix,
@@ -143,24 +194,9 @@ pub(crate) fn build_feature_matrix(
     ncomp: usize,
 ) -> Result<(FdMatrix, Vec<f64>, FdMatrix, Vec<f64>), FdarError> {
     validate_argvals(argvals, data.ncols())?;
+    check_class_covariates(scalar_covariates, data.nrows())?;
     let fpca = fdata_to_pc(data, ncomp, argvals)?;
-    let n = data.nrows();
-    let d_pc = fpca.scores.ncols();
-    let d_cov = scalar_covariates.map_or(0, super::matrix::FdMatrix::ncols);
-    let d = d_pc + d_cov;
-
-    let mut features = FdMatrix::zeros(n, d);
-    for i in 0..n {
-        for j in 0..d_pc {
-            features[(i, j)] = fpca.scores[(i, j)];
-        }
-        if let Some(cov) = scalar_covariates {
-            for j in 0..d_cov {
-                features[(i, d_pc + j)] = cov[(i, j)];
-            }
-        }
-    }
-
+    let features = append_scalar_covariates(&fpca.scores, scalar_covariates);
     Ok((features, fpca.mean, fpca.rotation, fpca.weights))
 }
 

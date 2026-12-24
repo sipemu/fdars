@@ -2,7 +2,7 @@ use crate::error::FdarError;
 use crate::explain::{compute_lime, LimeResult};
 use crate::matrix::FdMatrix;
 
-use super::{check_model_covariates, covariate_row, FpcPredictor};
+use super::{check_prediction_covariates, covariate_row, FpcPredictor};
 
 /// Generic LIME explanation for any FPC-based model.
 ///
@@ -62,7 +62,7 @@ pub fn generic_lime(
             message: "model has 0 components".into(),
         });
     }
-    check_model_covariates(model, scalar_covariates, n)?;
+    check_prediction_covariates(model, scalar_covariates, n)?;
     let z = covariate_row(scalar_covariates, observation);
     let scores = model.project(data);
     let obs_scores: Vec<f64> = (0..ncomp).map(|k| scores[(observation, k)]).collect();

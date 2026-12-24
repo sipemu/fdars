@@ -5,7 +5,8 @@ use crate::grid::unit_grid;
 use crate::matrix::FdMatrix;
 
 use super::{
-    build_feature_matrix, compute_accuracy, confusion_matrix, remap_labels, ClassifResult,
+    build_feature_matrix, check_distances, compute_accuracy, confusion_matrix, no_neighbours,
+    remap_labels, ClassifResult,
 };
 
 /// FPC + k-NN classification.
@@ -23,7 +24,9 @@ use super::{
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or `y.len() != n`.
+/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, `y.len() != n`, or
+/// `scalar_covariates` does not have one row per curve.
+/// Returns [`FdarError::InvalidParameter`] if `scalar_covariates` has NaN or infinite values.
 /// Returns [`FdarError::InvalidParameter`] if `ncomp` is zero.
 /// Returns [`FdarError::InvalidParameter`] if `k_nn` is zero.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
@@ -139,7 +142,9 @@ pub fn fclassif_knn_with_argvals(
 /// * `k_nn` — Number of nearest neighbors
 ///
 /// # Errors
-/// Returns errors if `dist_mat` is not square, `y.len() != n`, `k_nn == 0`, or fewer than 2 classes.
+/// Returns errors if `dist_mat` is not square or has NaN, `y.len() != n`, `k_nn == 0`, or fewer than
+/// 2 classes.
+/// Returns [`FdarError::ComputationFailed`] if a curve is infinitely far from all others.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn knn_classify_from_distances(
     dist_mat: &FdMatrix,
@@ -176,13 +181,18 @@ pub fn knn_classify_from_distances(
         });
     }
 
+    check_distances(dist_mat.as_slice(), "dist_mat")?;
+
     let k_nn = k_nn.min(n - 1);
-    let predicted: Vec<usize> = (0..n)
+    let predicted = (0..n)
         .map(|i| {
             let mut dists: Vec<(f64, usize)> = (0..n)
                 .filter(|&j| j != i)
                 .map(|j| (dist_mat[(i, j)], labels[j]))
                 .collect();
+            if dists.iter().all(|&(d, _)| d == f64::INFINITY) {
+                return Err(no_neighbours("knn_classify_from_distances", i));
+            }
             if k_nn > 0 && k_nn < dists.len() {
                 dists.select_nth_unstable_by(k_nn - 1, |a, b| {
                     a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal)
@@ -192,13 +202,13 @@ pub fn knn_classify_from_distances(
             for &(_, label) in dists.iter().take(k_nn) {
                 votes[label] += 1;
             }
-            votes
+            Ok(votes
                 .iter()
                 .enumerate()
                 .max_by_key(|&(_, &v)| v)
-                .map_or(0, |(c, _)| c)
+                .map_or(0, |(c, _)| c))
         })
-        .collect();
+        .collect::<Result<Vec<usize>, FdarError>>()?;
 
     let accuracy = compute_accuracy(&labels, &predicted);
     let confusion = confusion_matrix(&labels, &predicted, g);

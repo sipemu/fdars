@@ -96,7 +96,9 @@ pub(crate) fn lda_predict(
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or `y.len() != n`.
+/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, `y.len() != n`, or
+/// `scalar_covariates` does not have one row per curve.
+/// Returns [`FdarError::InvalidParameter`] if `scalar_covariates` has NaN or infinite values.
 /// Returns [`FdarError::InvalidParameter`] if `ncomp` is zero.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
 /// Returns [`FdarError::ComputationFailed`] if the SVD decomposition in FPCA fails.

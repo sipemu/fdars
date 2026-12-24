@@ -2,7 +2,9 @@ use crate::error::FdarError;
 use crate::explain::{reconstruct_delta_function, CounterfactualResult};
 use crate::matrix::FdMatrix;
 
-use super::{check_model_covariates, covariate_row, FpcPredictor};
+use super::{
+    binary_class, check_class_input, check_prediction_covariates, covariate_row, FpcPredictor,
+};
 
 /// Compute gradient of model prediction w.r.t. FPC scores via finite differences.
 fn compute_gradient_finite_diff(
@@ -95,8 +97,9 @@ fn counterfactual_gd_search(
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidParameter`] if `observation >= n` or the
-/// model has zero components.
+/// Returns [`FdarError::InvalidParameter`] if `observation >= n`, the
+/// model has zero components, or `data` or `scalar_covariates` has NaN or infinite values and the
+/// model is a classifier.
 /// Returns [`FdarError::InvalidDimension`] if `data` columns do not match
 /// the model, or if `scalar_covariates` does not have one row per curve and
 /// the columns of the model.
@@ -133,7 +136,8 @@ pub fn generic_counterfactual(
             message: "model has 0 components".into(),
         });
     }
-    check_model_covariates(model, scalar_covariates, n)?;
+    check_prediction_covariates(model, scalar_covariates, n)?;
+    check_class_input(model, data, scalar_covariates)?;
     let z = covariate_row(scalar_covariates, observation);
     let z = z.as_deref();
     let scores = model.project(data);
@@ -170,18 +174,14 @@ pub fn generic_counterfactual(
             ))
         }
         super::TaskType::BinaryClassification => {
-            let original_class = if original_prediction >= 0.5 { 1.0 } else { 0.0 };
-            let target_class = 1.0 - original_class;
+            let target_class = 1.0 - binary_class(original_prediction);
             let (final_scores, _pred, found) = counterfactual_gd_search(
                 model,
                 &original_scores,
                 z,
                 max_iter,
                 ncomp,
-                |pred: f64| {
-                    let pc: f64 = if pred >= 0.5 { 1.0 } else { 0.0 };
-                    (pc - target_class).abs() < 1e-10
-                },
+                |pred: f64| (binary_class(pred) - target_class).abs() < 1e-10,
                 |scores, grads, pred| {
                     for k in 0..ncomp {
                         scores[k] -= step_size * (pred - target_class) * grads[k];

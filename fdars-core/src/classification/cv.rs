@@ -4,7 +4,6 @@ use crate::error::FdarError;
 use crate::grid::validate_argvals;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
-use crate::new_data::check_covariate_rows;
 use crate::regression::fdata_to_pc;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -13,7 +12,7 @@ use super::dd::dd_predict;
 use super::kernel::kernel_predict;
 use super::lda::{lda_params, lda_predict};
 use super::qda::{build_qda_params, qda_predict};
-use super::{remap_labels, ClassifCvResult};
+use super::{append_scalar_covariates, check_class_covariates, remap_labels, ClassifCvResult};
 use crate::linalg::cholesky_d;
 
 /// K-fold cross-validated error rate for functional classification.
@@ -27,13 +26,23 @@ use crate::linalg::cholesky_d;
 ///   folds and predicts the held-out curves: "kernel" selects its bandwidths on the training
 ///   folds as [`fclassif_kernel`](super::fclassif_kernel) does, "dd" uses the depths of the
 ///   held-out curves in the training curves of each class, see
-///   [`fclassif_dd`](super::fclassif_dd). Any other name gives an error rate of 1
+///   [`fclassif_dd`](super::fclassif_dd)
 /// * `ncomp` — Number of FPC components (for lda/qda/knn; ignored by kernel/dd)
 /// * `nfold` — Number of CV folds
 /// * `seed` — Random seed for fold assignment
 ///
+/// # Failed folds
+///
+/// If the classifier cannot be fitted to the training curves of a fold, there is no error rate:
+/// the function returns the reason and the fold. An average over the other folds would be an
+/// estimate from different curves, and a made-up rate for the fold would look like a result.
+///
 /// # Errors
 ///
+/// Returns [`FdarError::InvalidParameter`] if `method` is not one of the names above, or if
+/// `ncomp` is zero for a method that uses it.
+/// Returns [`FdarError::ComputationFailed`] if the fit of a fold fails, for example because a
+/// covariance matrix is singular.
 /// Returns [`FdarError::InvalidParameter`] if `nfold < 2` or `nfold > n`.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
 /// Returns [`FdarError::InvalidParameter`] if `data` or `scalar_covariates` has NaN or infinite
@@ -90,23 +99,20 @@ pub fn fclassif_cv(
         });
     }
 
-    // A failed fold counts as error rate 1, so non-finite curves must be caught here.
+    check_method(method, ncomp)?;
     crate::linalg::check_finite_input(data.as_slice(), "data")?;
     validate_argvals(argvals, data.ncols())?;
-    check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
-    if let Some(z) = scalar_covariates {
-        crate::linalg::check_finite_input(z.as_slice(), "scalar_covariates")?;
-    }
+    check_class_covariates(scalar_covariates, n)?;
 
     // Assign folds
     let folds = assign_folds(n, nfold, seed);
 
-    let fold_errors: Vec<f64> = iter_maybe_parallel!(0..nfold)
+    let folds_done: Vec<Result<f64, FdarError>> = iter_maybe_parallel!(0..nfold)
         .map(|fold| {
             let (train_idx, test_idx) = fold_split(&folds, fold);
             if method == "dd" {
                 let pred = dd_predict(data, scalar_covariates, &labels, g, &train_idx, &test_idx);
-                return fold_error(&pred, test_idx.iter().map(|&i| labels[i]));
+                return Ok(fold_error(&pred, test_idx.iter().map(|&i| labels[i])));
             }
             let train_data = extract_class_data(data, &train_idx);
             let test_data = extract_class_data(data, &test_idx);
@@ -128,9 +134,16 @@ pub fn fclassif_cv(
                 ncomp,
             );
 
-            predictions.map_or(1.0, |pred| fold_error(&pred, test_labels.into_iter()))
+            match predictions {
+                Ok(pred) => Ok(fold_error(&pred, test_labels.into_iter())),
+                Err(e) => Err(FdarError::ComputationFailed {
+                    operation: "fclassif_cv",
+                    detail: format!("the \"{method}\" fit of fold {fold} failed: {e}"),
+                }),
+            }
         })
         .collect();
+    let fold_errors = folds_done.into_iter().collect::<Result<Vec<f64>, _>>()?;
 
     let error_rate = fold_errors.iter().sum::<f64>() / nfold as f64;
 
@@ -139,6 +152,28 @@ pub fn fclassif_cv(
         fold_errors,
         best_ncomp: ncomp,
     })
+}
+
+/// Require a known method, and components for the methods that use them.
+fn check_method(method: &str, ncomp: usize) -> Result<(), FdarError> {
+    match method {
+        "kernel" | "dd" => Ok(()),
+        "lda" | "qda" | "knn" if ncomp == 0 => Err(FdarError::InvalidParameter {
+            parameter: "ncomp",
+            message: "must be > 0".to_string(),
+        }),
+        "lda" | "qda" | "knn" => Ok(()),
+        _ => Err(unknown_method(method)),
+    }
+}
+
+fn unknown_method(method: &str) -> FdarError {
+    FdarError::InvalidParameter {
+        parameter: "method",
+        message: format!(
+            "unknown method '{method}', expected 'lda', 'qda', 'knn', 'kernel' or 'dd'"
+        ),
+    }
 }
 
 /// Fraction of wrong predictions in a fold.
@@ -183,9 +218,9 @@ fn cv_fold_predict(
     test_cov: Option<&FdMatrix>,
     method: &str,
     ncomp: usize,
-) -> Option<Vec<usize>> {
+) -> Result<Vec<usize>, FdarError> {
     if method == "kernel" {
-        return Some(kernel_predict(
+        return Ok(kernel_predict(
             (train_data, train_cov),
             (test_data, test_cov),
             argvals,
@@ -193,24 +228,20 @@ fn cv_fold_predict(
             g,
         ));
     }
-    let fpca = fdata_to_pc(train_data, ncomp, argvals).ok()?;
+    let fpca = fdata_to_pc(train_data, ncomp, argvals)?;
     match method {
-        "lda" => {
-            let predictions =
-                project_and_classify_lda(test_data, &fpca, train_labels, g, train_cov, test_cov);
-            Some(predictions)
-        }
-        "qda" => {
-            let predictions =
-                project_and_classify_qda(test_data, &fpca, train_labels, g, train_cov, test_cov);
-            Some(predictions)
-        }
-        "knn" => {
-            let predictions =
-                project_and_classify_knn(test_data, &fpca, train_labels, g, train_cov, test_cov, 5);
-            Some(predictions)
-        }
-        _ => None,
+        "lda" => project_and_classify_lda(test_data, &fpca, train_labels, g, train_cov, test_cov),
+        "qda" => project_and_classify_qda(test_data, &fpca, train_labels, g, train_cov, test_cov),
+        "knn" => Ok(project_and_classify_knn(
+            test_data,
+            &fpca,
+            train_labels,
+            g,
+            train_cov,
+            test_cov,
+            5,
+        )),
+        _ => Err(unknown_method(method)),
     }
 }
 
@@ -236,28 +267,6 @@ pub(super) fn project_test_onto_fpca(
     test_features
 }
 
-/// Append scalar covariates to FPCA scores to form augmented feature matrix.
-fn append_scalar_covariates(scores: &FdMatrix, scalar_covariates: Option<&FdMatrix>) -> FdMatrix {
-    match scalar_covariates {
-        None => scores.clone(),
-        Some(cov) => {
-            let n = scores.nrows();
-            let d_pc = scores.ncols();
-            let d_cov = cov.ncols();
-            let mut features = FdMatrix::zeros(n, d_pc + d_cov);
-            for i in 0..n {
-                for j in 0..d_pc {
-                    features[(i, j)] = scores[(i, j)];
-                }
-                for j in 0..d_cov {
-                    features[(i, d_pc + j)] = cov[(i, j)];
-                }
-            }
-            features
-        }
-    }
-}
-
 /// Project test data onto training FPCA and classify with LDA.
 fn project_and_classify_lda(
     test_data: &FdMatrix,
@@ -266,17 +275,15 @@ fn project_and_classify_lda(
     g: usize,
     train_cov: Option<&FdMatrix>,
     test_cov: Option<&FdMatrix>,
-) -> Vec<usize> {
+) -> Result<Vec<usize>, FdarError> {
     let test_pc = project_test_onto_fpca(test_data, fpca);
     let test_features = append_scalar_covariates(&test_pc, test_cov);
 
     let train_features = append_scalar_covariates(&fpca.scores, train_cov);
     let (class_means, cov, priors) = lda_params(&train_features, train_labels, g);
     let d = train_features.ncols();
-    match cholesky_d(&cov, d) {
-        Ok(chol) => lda_predict(&test_features, &class_means, &chol, &priors, g),
-        Err(_) => vec![0; test_data.nrows()],
-    }
+    let chol = cholesky_d(&cov, d)?;
+    Ok(lda_predict(&test_features, &class_means, &chol, &priors, g))
 }
 
 /// Project test data onto training FPCA and classify with QDA.
@@ -287,24 +294,22 @@ fn project_and_classify_qda(
     g: usize,
     train_cov: Option<&FdMatrix>,
     test_cov: Option<&FdMatrix>,
-) -> Vec<usize> {
-    let n_test = test_data.nrows();
+) -> Result<Vec<usize>, FdarError> {
     let test_pc = project_test_onto_fpca(test_data, fpca);
     let test_features = append_scalar_covariates(&test_pc, test_cov);
 
     let train_features = append_scalar_covariates(&fpca.scores, train_cov);
 
-    match build_qda_params(&train_features, train_labels, g) {
-        Ok((class_means, class_chols, class_log_dets, priors)) => qda_predict(
-            &test_features,
-            &class_means,
-            &class_chols,
-            &class_log_dets,
-            &priors,
-            g,
-        ),
-        Err(_) => vec![0; n_test],
-    }
+    let (class_means, class_chols, class_log_dets, priors) =
+        build_qda_params(&train_features, train_labels, g)?;
+    Ok(qda_predict(
+        &test_features,
+        &class_means,
+        &class_chols,
+        &class_log_dets,
+        &priors,
+        g,
+    ))
 }
 
 /// Project test data and classify with k-NN.

@@ -1,12 +1,19 @@
 //! Nonparametric kernel classifier with mixed predictors.
 
 use crate::error::FdarError;
-use crate::grid::fpca_weights;
+use crate::grid::{fpca_weights, validate_norm_grid};
 use crate::helpers::l2_distance;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 
-use super::{compute_accuracy, confusion_matrix, remap_labels, ClassifResult};
+use super::{
+    check_class_covariates, check_distances, compute_accuracy, confusion_matrix, no_neighbours,
+    remap_labels, ClassifResult,
+};
+
+/// Kernel sums below this have terms that underflow or are subnormal and lose digits.
+const SMALLEST_RELIABLE_SUM: f64 = f64::MIN_POSITIVE / f64::EPSILON;
 
 /// Find class with maximum score.
 pub(super) fn argmax_class(scores: &[f64]) -> usize {
@@ -15,6 +22,39 @@ pub(super) fn argmax_class(scores: &[f64]) -> usize {
         .enumerate()
         .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
         .map_or(0, |(c, _)| c)
+}
+
+/// Class of curve `i` by the kernel weights of the other curves (leave-one-out).
+///
+/// `weight(j)` is the Gaussian kernel weight of curve `j` and `ratio(j)` its distance over the
+/// bandwidth, so that `weight(j) = exp(-ratio(j)^2 / 2)`. If the sums underflow, the weights are
+/// taken relative to the largest one, which gives the same class without underflow. `None` if no
+/// other curve is at a finite distance.
+fn loo_kernel_class(
+    i: usize,
+    labels: &[usize],
+    g: usize,
+    weight: impl Fn(usize) -> f64,
+    ratio: impl Fn(usize) -> f64,
+) -> Option<usize> {
+    let others = || (0..labels.len()).filter(|&j| j != i);
+    let mut votes = vec![0.0; g];
+    for j in others() {
+        votes[labels[j]] += weight(j);
+    }
+    if votes.iter().any(|&v| v >= SMALLEST_RELIABLE_SUM) {
+        return Some(argmax_class(&votes));
+    }
+    let nearest = others().map(&ratio).fold(f64::INFINITY, f64::min);
+    if nearest == f64::INFINITY {
+        return None;
+    }
+    votes.fill(0.0);
+    for j in others() {
+        let r = ratio(j);
+        votes[labels[j]] += (-0.5 * (r - nearest) * (r + nearest)).exp();
+    }
+    Some(argmax_class(&votes))
 }
 
 /// Compute marginal rank-based scalar depth of observation i w.r.t. class c.
@@ -70,13 +110,9 @@ fn loo_accuracy_for_bandwidth(dists: &[f64], labels: &[usize], g: usize, n: usiz
 
     let correct = iter_maybe_parallel!(0..n)
         .filter(|&i| {
-            let mut votes = vec![0.0; g];
-            for j in 0..n {
-                if j != i {
-                    votes[labels[j]] += gaussian_kernel(dists[i * n + j], h);
-                }
-            }
-            argmax_class(&votes) == labels[i]
+            let dist = |j: usize| dists[i * n + j];
+            let weight = |j| gaussian_kernel(dist(j), h);
+            loo_kernel_class(i, labels, g, weight, |j| dist(j) / h) == Some(labels[i])
         })
         .count();
     correct as f64 / n as f64
@@ -105,8 +141,9 @@ pub(super) fn gaussian_kernel(dist: f64, h: f64) -> f64 {
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, `y.len() != n`,
-/// or `argvals.len() != m`.
-/// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
+/// `argvals.len() != m`, or `scalar_covariates` does not have one row per curve.
+/// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes, `data` or
+/// `scalar_covariates` has NaN or infinite values, or `argvals` is not finite and increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fclassif_kernel(
     data: &FdMatrix,
@@ -140,6 +177,10 @@ pub fn fclassif_kernel(
         });
     }
 
+    check_finite_input(data.as_slice(), "data")?;
+    validate_norm_grid(argvals, m, "argvals")?;
+    check_class_covariates(scalar_covariates, n)?;
+
     let weights = fpca_weights(argvals);
 
     // Compute pairwise functional distances
@@ -167,7 +208,8 @@ pub fn fclassif_kernel(
         n,
         h_f,
         h_s,
-    );
+    )
+    .map_err(|i| no_neighbours("fclassif_kernel", i))?;
     let accuracy = compute_accuracy(&labels, &predicted);
     let confusion = confusion_matrix(&labels, &predicted, g);
 
@@ -194,7 +236,9 @@ pub fn fclassif_kernel(
 /// * `h_scalar` — Scalar bandwidth (0 = auto)
 ///
 /// # Errors
-/// Returns errors if `y.len() != n` or fewer than 2 classes.
+/// Returns errors if `y.len() != n`, fewer than 2 classes, `func_dists` has NaN, or
+/// `scalar_covariates` is not finite with one row per curve.
+/// Returns [`FdarError::ComputationFailed`] if a curve is infinitely far from all others.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn kernel_classify_from_distances(
     func_dists: &[f64],
@@ -227,6 +271,9 @@ pub fn kernel_classify_from_distances(
         });
     }
 
+    check_distances(func_dists, "func_dists")?;
+    check_class_covariates(scalar_covariates, n)?;
+
     let scalar_dists = scalar_covariates.map(compute_pairwise_scalar);
 
     let h_f = if h_func > 0.0 {
@@ -240,7 +287,8 @@ pub fn kernel_classify_from_distances(
     };
 
     let predicted =
-        kernel_classify_loo(func_dists, scalar_dists.as_deref(), &labels, g, n, h_f, h_s);
+        kernel_classify_loo(func_dists, scalar_dists.as_deref(), &labels, g, n, h_f, h_s)
+            .map_err(|i| no_neighbours("kernel_classify_from_distances", i))?;
     let accuracy = compute_accuracy(&labels, &predicted);
     let confusion = confusion_matrix(&labels, &predicted, g);
 
@@ -371,7 +419,7 @@ pub(super) fn kernel_predict(
         .collect()
 }
 
-/// LOO kernel classification with product kernel.
+/// LOO kernel classification with product kernel. The error is a curve without neighbours.
 fn kernel_classify_loo(
     func_dists: &[f64],
     scalar_dists: Option<&[f64]>,
@@ -380,22 +428,21 @@ fn kernel_classify_loo(
     n: usize,
     h_func: f64,
     h_scalar: f64,
-) -> Vec<usize> {
+) -> Result<Vec<usize>, usize> {
+    let scalar_dists = scalar_dists.filter(|_| h_scalar > 1e-15);
     (0..n)
         .map(|i| {
-            let mut votes = vec![0.0; g];
-            for j in 0..n {
-                if j == i {
-                    continue;
-                }
-                let kf = gaussian_kernel(func_dists[i * n + j], h_func);
-                let ks = match scalar_dists {
-                    Some(sd) if h_scalar > 1e-15 => gaussian_kernel(sd[i * n + j], h_scalar),
-                    _ => 1.0,
-                };
-                votes[labels[j]] += kf * ks;
-            }
-            argmax_class(&votes)
+            let func = |j: usize| func_dists[i * n + j];
+            let scalar = |j: usize| scalar_dists.map(|sd| sd[i * n + j]);
+            let weight = |j| {
+                let ks = scalar(j).map_or(1.0, |d| gaussian_kernel(d, h_scalar));
+                gaussian_kernel(func(j), h_func) * ks
+            };
+            let ratio = |j| {
+                let rs = scalar(j).map_or(0.0, |d| d / h_scalar);
+                (func(j) / h_func).hypot(rs)
+            };
+            loo_kernel_class(i, labels, g, weight, ratio).ok_or(i)
         })
         .collect()
 }

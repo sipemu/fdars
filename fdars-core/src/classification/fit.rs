@@ -9,14 +9,17 @@ use super::knn::knn_predict_loo;
 use super::lda::{lda_params, lda_predict};
 use super::qda::{build_qda_params, qda_predict};
 use super::{
-    build_feature_matrix, compute_accuracy, confusion_matrix, remap_labels, ClassifCvResult,
-    ClassifResult,
+    append_scalar_covariates, build_feature_matrix, check_class_covariates, compute_accuracy,
+    confusion_matrix, remap_labels, ClassifCvResult, ClassifResult,
 };
 use crate::linalg::{cholesky_d, mahalanobis_sq};
 
 use super::cv::fclassif_cv;
 
 /// Classification method with stored parameters for prediction.
+///
+/// The features are the FPC scores, followed by the scalar covariates if the classifier was fitted
+/// with any. Class means, covariance factors and `training_scores` have one entry per feature.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
@@ -67,20 +70,52 @@ pub struct ClassifFit {
     /// Evaluation grid of the fit (length m; empty if deserialized from a version without it).
     #[cfg_attr(feature = "serde", serde(default))]
     pub argvals: Vec<f64>,
+    /// Number of scalar covariates of the fit. They are features of the classifier after the FPC
+    /// scores, and every prediction needs them (0 if deserialized from a version without it, which
+    /// ignored covariates).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub n_scalar_covariates: usize,
 }
 
 /// FPC + LDA classification, retaining FPCA and LDA parameters for explainability.
+///
+/// `scalar_covariates` are features next to the FPC scores, as in
+/// [`fclassif_lda`](super::fclassif_lda). Predictions and explanations of the fit then need them.
 ///
 /// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
 /// [`fclassif_lda_fit_with_argvals`] for any other grid. A non-uniform grid changes the components.
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or `y.len() != n`.
+/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, `y.len() != n`, or
+/// `scalar_covariates` does not have one row per curve.
+/// Returns [`FdarError::InvalidParameter`] if `scalar_covariates` has NaN or infinite values.
 /// Returns [`FdarError::InvalidParameter`] if `ncomp` is zero.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
 /// Returns [`FdarError::ComputationFailed`] if the SVD decomposition in FPCA fails.
 /// Returns [`FdarError::ComputationFailed`] if the pooled covariance Cholesky factorization fails.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::classification::fclassif_lda_fit;
+/// use fdars_core::explain_generic::{generic_pdp, FpcPredictor};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// // Constant curves; the covariate separates the classes.
+/// let levels = [0.0, 1.0, 2.0, 0.5, 1.5, 2.5];
+/// let data = FdMatrix::from_column_major(levels.repeat(4), 6, 4).unwrap();
+/// let z = FdMatrix::from_column_major(vec![0.1, 0.3, 0.2, 5.1, 5.3, 5.0], 6, 1).unwrap();
+/// let fit = fclassif_lda_fit(&data, &[0, 0, 0, 1, 1, 1], Some(&z), 1).unwrap();
+///
+/// // The same curve is in class 0 or 1, depending on its covariate.
+/// let scores = fit.project(&data).row(0);
+/// assert!(fit.predict_from_scores(&scores, Some(&[0.2])) < 0.5);
+/// assert!(fit.predict_from_scores(&scores, Some(&[5.2])) > 0.5);
+/// assert!(fit.predict_from_scores(&scores, None).is_nan());
+/// assert!(generic_pdp(&fit, &data, Some(&z), 0, 5).is_ok());
+/// assert!(generic_pdp(&fit, &data, None, 0, 5).is_err());
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fclassif_lda_fit(
     data: &FdMatrix,
@@ -132,10 +167,9 @@ pub fn fclassif_lda_fit_with_argvals(
         });
     }
 
-    // _fit variants use FPCA-only features (no scalar_covariates) so that stored
-    // dimensions are consistent with FpcPredictor::project() / predict_from_scores().
-    let (features, mean, rotation, int_weights) = build_feature_matrix(data, argvals, None, ncomp)?;
-    let _ = scalar_covariates; // acknowledged but not used — see docstring
+    check_class_covariates(scalar_covariates, n)?;
+    let (scores, mean, rotation, int_weights) = build_feature_matrix(data, argvals, None, ncomp)?;
+    let features = append_scalar_covariates(&scores, scalar_covariates);
     let d = features.ncols();
     let (class_means, cov, priors) = lda_params(&features, &labels, g);
     let chol = cholesky_d(&cov, d)?;
@@ -151,12 +185,12 @@ pub fn fclassif_lda_fit_with_argvals(
             accuracy,
             confusion,
             n_classes: g,
-            ncomp: d,
+            ncomp: scores.ncols(),
         },
         fpca_mean: mean.clone(),
         fpca_rotation: rotation,
-        fpca_scores: features,
-        ncomp: d,
+        ncomp: scores.ncols(),
+        fpca_scores: scores,
         method: ClassifMethod::Lda {
             class_means,
             cov_chol: chol,
@@ -165,17 +199,23 @@ pub fn fclassif_lda_fit_with_argvals(
         },
         fpca_int_weights: int_weights,
         argvals: argvals.to_vec(),
+        n_scalar_covariates: scalar_covariates.map_or(0, FdMatrix::ncols),
     })
 }
 
 /// FPC + QDA classification, retaining FPCA and QDA parameters for explainability.
+///
+/// `scalar_covariates` are features next to the FPC scores, as in
+/// [`fclassif_qda`](super::fclassif_qda). Predictions and explanations of the fit then need them.
 ///
 /// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
 /// [`fclassif_qda_fit_with_argvals`] for any other grid. A non-uniform grid changes the components.
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or `y.len() != n`.
+/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, `y.len() != n`, or
+/// `scalar_covariates` does not have one row per curve.
+/// Returns [`FdarError::InvalidParameter`] if `scalar_covariates` has NaN or infinite values.
 /// Returns [`FdarError::InvalidParameter`] if `ncomp` is zero.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
 /// Returns [`FdarError::ComputationFailed`] if the SVD decomposition in FPCA fails.
@@ -231,9 +271,9 @@ pub fn fclassif_qda_fit_with_argvals(
         });
     }
 
-    // _fit variants use FPCA-only features — see fclassif_lda_fit comment.
-    let (features, mean, rotation, int_weights) = build_feature_matrix(data, argvals, None, ncomp)?;
-    let _ = scalar_covariates;
+    check_class_covariates(scalar_covariates, n)?;
+    let (scores, mean, rotation, int_weights) = build_feature_matrix(data, argvals, None, ncomp)?;
+    let features = append_scalar_covariates(&scores, scalar_covariates);
     let (class_means, class_chols, class_log_dets, priors) =
         build_qda_params(&features, &labels, g)?;
 
@@ -247,7 +287,6 @@ pub fn fclassif_qda_fit_with_argvals(
     );
     let accuracy = compute_accuracy(&labels, &predicted);
     let confusion = confusion_matrix(&labels, &predicted, g);
-    let d = features.ncols();
 
     Ok(ClassifFit {
         result: ClassifResult {
@@ -256,12 +295,12 @@ pub fn fclassif_qda_fit_with_argvals(
             accuracy,
             confusion,
             n_classes: g,
-            ncomp: d,
+            ncomp: scores.ncols(),
         },
         fpca_mean: mean.clone(),
         fpca_rotation: rotation,
-        fpca_scores: features,
-        ncomp: d,
+        ncomp: scores.ncols(),
+        fpca_scores: scores,
         method: ClassifMethod::Qda {
             class_means,
             class_chols,
@@ -271,17 +310,23 @@ pub fn fclassif_qda_fit_with_argvals(
         },
         fpca_int_weights: int_weights,
         argvals: argvals.to_vec(),
+        n_scalar_covariates: scalar_covariates.map_or(0, FdMatrix::ncols),
     })
 }
 
 /// FPC + k-NN classification, retaining FPCA and training data for explainability.
+///
+/// `scalar_covariates` are features next to the FPC scores, as in
+/// [`fclassif_knn`](super::fclassif_knn). Predictions and explanations of the fit then need them.
 ///
 /// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
 /// [`fclassif_knn_fit_with_argvals`] for any other grid. A non-uniform grid changes the components.
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or `y.len() != n`.
+/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, `y.len() != n`, or
+/// `scalar_covariates` does not have one row per curve.
+/// Returns [`FdarError::InvalidParameter`] if `scalar_covariates` has NaN or infinite values.
 /// Returns [`FdarError::InvalidParameter`] if `ncomp` is zero.
 /// Returns [`FdarError::InvalidParameter`] if `k_nn` is zero.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
@@ -352,9 +397,9 @@ pub fn fclassif_knn_fit_with_argvals(
         });
     }
 
-    // _fit variants use FPCA-only features — see fclassif_lda_fit comment.
-    let (features, mean, rotation, int_weights) = build_feature_matrix(data, argvals, None, ncomp)?;
-    let _ = scalar_covariates;
+    check_class_covariates(scalar_covariates, n)?;
+    let (scores, mean, rotation, int_weights) = build_feature_matrix(data, argvals, None, ncomp)?;
+    let features = append_scalar_covariates(&scores, scalar_covariates);
     let d = features.ncols();
 
     let predicted = knn_predict_loo(&features, &labels, g, d, k_nn);
@@ -368,12 +413,12 @@ pub fn fclassif_knn_fit_with_argvals(
             accuracy,
             confusion,
             n_classes: g,
-            ncomp: d,
+            ncomp: scores.ncols(),
         },
         fpca_mean: mean.clone(),
         fpca_rotation: rotation,
-        fpca_scores: features.clone(),
-        ncomp: d,
+        ncomp: scores.ncols(),
+        fpca_scores: scores,
         method: ClassifMethod::Knn {
             training_scores: features,
             training_labels: labels,
@@ -382,6 +427,7 @@ pub fn fclassif_knn_fit_with_argvals(
         },
         fpca_int_weights: int_weights,
         argvals: argvals.to_vec(),
+        n_scalar_covariates: scalar_covariates.map_or(0, FdMatrix::ncols),
     })
 }
 
@@ -428,9 +474,27 @@ impl FpcPredictor for ClassifFit {
         }
     }
 
-    fn predict_from_scores(&self, scores: &[f64], _scalar_covariates: Option<&[f64]>) -> f64 {
-        let d = scores.len();
-        if d != self.method.n_features() {
+    fn n_scalar_covariates(&self) -> Option<usize> {
+        (self.n_scalar_covariates > 0).then_some(self.n_scalar_covariates)
+    }
+
+    fn requires_scalar_covariates(&self) -> bool {
+        self.n_scalar_covariates > 0
+    }
+
+    /// Covariates are features of the classifier like the scores, so a classifier fitted with
+    /// covariates gives NaN without them. A classifier fitted without covariates ignores them.
+    /// Scores or covariates that are not finite give NaN.
+    fn predict_from_scores(&self, scores: &[f64], scalar_covariates: Option<&[f64]>) -> f64 {
+        let p = self.n_scalar_covariates;
+        let covariates = if p > 0 { scalar_covariates } else { None };
+        let features = [scores, covariates.unwrap_or(&[])].concat();
+        let features = features.as_slice();
+        let d = features.len();
+        if d != self.method.n_features()
+            || d != scores.len() + p
+            || features.iter().any(|v| !v.is_finite())
+        {
             return f64::NAN;
         }
         match &self.method {
@@ -441,7 +505,7 @@ impl FpcPredictor for ClassifFit {
                 n_classes,
             } => discriminant_predict(*n_classes, |c| {
                 priors[c].max(1e-15).ln()
-                    - 0.5 * mahalanobis_sq(scores, &class_means[c], cov_chol, d)
+                    - 0.5 * mahalanobis_sq(features, &class_means[c], cov_chol, d)
             }),
             ClassifMethod::Qda {
                 class_means,
@@ -453,20 +517,20 @@ impl FpcPredictor for ClassifFit {
                 priors[c].max(1e-15).ln()
                     - 0.5
                         * (class_log_dets[c]
-                            + mahalanobis_sq(scores, &class_means[c], &class_chols[c], d))
+                            + mahalanobis_sq(features, &class_means[c], &class_chols[c], d))
             }),
             ClassifMethod::Knn {
                 training_scores,
                 training_labels,
                 k,
                 n_classes,
-            } => knn_predict_one(scores, training_scores, training_labels, *k, *n_classes),
+            } => knn_predict_one(features, training_scores, training_labels, *k, *n_classes),
         }
     }
 }
 
 impl ClassifMethod {
-    /// Number of scores per observation that the classifier was trained on.
+    /// Number of features per observation (scores and covariates) that the classifier was trained on.
     fn n_features(&self) -> usize {
         match self {
             Self::Lda { class_means, .. } | Self::Qda { class_means, .. } => {
@@ -560,13 +624,14 @@ fn extract_score_row(scores: &FdMatrix, i: usize, d: usize) -> Vec<f64> {
 // Class probability vectors (for conformal prediction sets)
 // ---------------------------------------------------------------------------
 
-/// Compute full class probability vectors for each observation.
+/// Compute full class probability vectors for each observation from its features: the FPC scores,
+/// followed by the covariates of the fit.
 ///
 /// Returns `n × g` probability vectors suitable for conformal classification.
 /// For each observation, the probabilities sum to 1.
-pub(crate) fn classif_predict_probs(fit: &ClassifFit, scores: &FdMatrix) -> Vec<Vec<f64>> {
-    let n = scores.nrows();
-    let d = scores.ncols();
+pub(crate) fn classif_predict_probs(fit: &ClassifFit, features: &FdMatrix) -> Vec<Vec<f64>> {
+    let n = features.nrows();
+    let d = features.ncols();
     match &fit.method {
         ClassifMethod::Lda {
             class_means,
@@ -577,7 +642,7 @@ pub(crate) fn classif_predict_probs(fit: &ClassifFit, scores: &FdMatrix) -> Vec<
             let g = *n_classes;
             (0..n)
                 .map(|i| {
-                    let x: Vec<f64> = extract_score_row(scores, i, d);
+                    let x: Vec<f64> = extract_score_row(features, i, d);
                     let disc: Vec<f64> = (0..g)
                         .map(|c| {
                             priors[c].max(1e-15).ln()
@@ -598,7 +663,7 @@ pub(crate) fn classif_predict_probs(fit: &ClassifFit, scores: &FdMatrix) -> Vec<
             let g = *n_classes;
             (0..n)
                 .map(|i| {
-                    let x: Vec<f64> = extract_score_row(scores, i, d);
+                    let x: Vec<f64> = extract_score_row(features, i, d);
                     let disc: Vec<f64> = (0..g)
                         .map(|c| {
                             priors[c].max(1e-15).ln()
@@ -622,7 +687,7 @@ pub(crate) fn classif_predict_probs(fit: &ClassifFit, scores: &FdMatrix) -> Vec<
             let k_nn = (*k).min(n_train);
             (0..n)
                 .map(|i| {
-                    let x: Vec<f64> = extract_score_row(scores, i, d);
+                    let x: Vec<f64> = extract_score_row(features, i, d);
                     let mut dists: Vec<(f64, usize)> = (0..n_train)
                         .map(|j| {
                             let d_sq: f64 = (0..d)
@@ -690,6 +755,9 @@ impl Default for ClassifCvConfig {
 ///
 /// # Errors
 ///
+/// Returns [`FdarError::InvalidParameter`] if `config.method` is not one of the names in
+/// [`ClassifCvConfig`], or `config.ncomp` is zero for a method that uses it.
+/// Returns [`FdarError::ComputationFailed`] if the fit of a fold fails.
 /// Returns [`FdarError::InvalidParameter`] if `config.nfold < 2` or `config.nfold > n`.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
 /// Returns an error if `argvals` does not match the columns of `data` or is not finite and

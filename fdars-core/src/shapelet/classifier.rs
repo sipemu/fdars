@@ -30,6 +30,7 @@
 use crate::classification::{fclassif_knn_fit, fclassif_lda_fit, ClassifFit};
 use crate::error::FdarError;
 use crate::explain_generic::{FpcPredictor, TaskType};
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::shapelet::discovery::{ShapeletDiscoveryConfig, ShapeletSet};
 use crate::shapelet::transform::{shapelet_transform_fit, ShapeletTransformFit};
@@ -141,9 +142,11 @@ impl ShapeletClassifierFit {
     ///
     /// - [`FdarError::InvalidDimension`] (propagated from the transform) if any
     ///   series in `new_data` is shorter than a discovered shapelet.
-    /// - [`FdarError::InvalidParameter`] if the stored shapelet set is empty.
+    /// - [`FdarError::InvalidParameter`] if the stored shapelet set is empty, or `new_data` has NaN
+    ///   or infinite values.
     #[must_use = "predicted labels should not be discarded"]
     pub fn predict(&self, new_data: &FdMatrix) -> Result<Vec<usize>, FdarError> {
+        check_finite_input(new_data.as_slice(), "new_data")?;
         let features = self.transform.transform(new_data)?;
         let scores = self.classifier.try_project(&features)?;
         let d = scores.ncols();
@@ -193,6 +196,7 @@ impl ShapeletClassifierFit {
 /// - Any error from shapelet discovery/transform (e.g. label/row mismatch,
 ///   fewer than 2 classes, a series shorter than a discovered shapelet).
 /// - Any error from the inner classifier fit.
+/// - [`FdarError::InvalidParameter`] if `data` has NaN or infinite values.
 ///
 /// # Examples
 ///
@@ -245,6 +249,7 @@ pub fn shapelet_classifier_fit(
     labels: &[usize],
     config: &ShapeletClassifierConfig,
 ) -> Result<ShapeletClassifierFit, FdarError> {
+    check_finite_input(data.as_slice(), "data")?;
     // Discover shapelets on the training split + transform to n×K features.
     let transform = shapelet_transform_fit(data, labels, &config.discovery)?;
     let features = transform.features().clone();

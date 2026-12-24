@@ -247,19 +247,48 @@ pub fn regression_metrics() -> Vec<MetricFn> {
 
 // ─── Built-in Classification Metrics ────────────────────────────────────────
 
-/// Classification accuracy.
+/// Class label `0, 1, 2, ...` as an integer. `None` for negative, fractional or non-finite values and
+/// from 2^53 on, where `f64` no longer has every integer.
+fn class_label(value: f64) -> Option<usize> {
+    let valid = (0.0..9_007_199_254_740_992.0).contains(&value) && value.fract() == 0.0;
+    valid.then_some(value as usize)
+}
+
+/// Class labels of all values. The error names the first value that is not a label.
+fn class_labels(values: &[f64], parameter: &'static str) -> Result<Vec<usize>, FdarError> {
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            class_label(v).ok_or_else(|| FdarError::InvalidParameter {
+                parameter,
+                message: format!("class labels must be 0, 1, 2, ..., got {v} at index {i}"),
+            })
+        })
+        .collect()
+}
+
+/// True and predicted class of every observation. Predictions are rounded to the nearest class.
+fn check_classes(y_true: &[f64], y_pred: &[f64]) -> Result<(Vec<usize>, Vec<usize>), FdarError> {
+    check_predictions(y_true, y_pred)?;
+    let rounded: Vec<f64> = y_pred.iter().map(|v| v.round()).collect();
+    Ok((
+        class_labels(y_true, "y_true")?,
+        class_labels(&rounded, "y_pred")?,
+    ))
+}
+
+/// Classification accuracy. Predictions are rounded to the nearest class.
 ///
-/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// NaN if there are no observations, the lengths differ, a value is NaN or infinite, or a label is
+/// not one of 0, 1, 2, ... (labels -1 and 1 have to be recoded).
 /// [`try_metric_accuracy`] returns an error instead.
 pub fn metric_accuracy(y_true: &[f64], y_pred: &[f64]) -> f64 {
-    if check_predictions(y_true, y_pred).is_err() {
+    let Ok((truth, pred)) = check_classes(y_true, y_pred) else {
         return f64::NAN;
-    }
-    let n = y_true.len();
-    let correct = (0..n)
-        .filter(|&i| (y_true[i] as usize) == (y_pred[i].round() as usize))
-        .count();
-    correct as f64 / n as f64
+    };
+    let correct = truth.iter().zip(&pred).filter(|(t, p)| t == p).count();
+    correct as f64 / truth.len() as f64
 }
 
 /// Fallible counterpart of [`metric_accuracy`]: same result on valid input.
@@ -267,26 +296,36 @@ pub fn metric_accuracy(y_true: &[f64], y_pred: &[f64]) -> f64 {
 /// # Errors
 ///
 /// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
-/// [`FdarError::InvalidParameter`] if a value is not finite.
+/// [`FdarError::InvalidParameter`] if a value is not finite or a label is not one
+/// of 0, 1, 2, ...
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::cv::{metric_accuracy, try_metric_accuracy};
+///
+/// assert_eq!(try_metric_accuracy(&[0.0, 1.0], &[0.2, 1.0]).unwrap(), 1.0);
+/// // -1 is not a class.
+/// assert!(metric_accuracy(&[-1.0, 1.0], &[0.0, 1.0]).is_nan());
+/// assert!(try_metric_accuracy(&[-1.0, 1.0], &[0.0, 1.0]).is_err());
+/// ```
 pub fn try_metric_accuracy(y_true: &[f64], y_pred: &[f64]) -> Result<f64, FdarError> {
-    check_predictions(y_true, y_pred)?;
+    check_classes(y_true, y_pred)?;
     Ok(metric_accuracy(y_true, y_pred))
 }
 
 /// Macro (binary) precision: TP / (TP + FP).
 ///
-/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// NaN if there are no observations, the lengths differ, a value is NaN or infinite, or a label is
+/// not one of 0, 1, 2, ... after rounding the predictions.
 /// [`try_metric_precision`] returns an error instead.
 pub fn metric_precision(y_true: &[f64], y_pred: &[f64]) -> f64 {
-    if check_predictions(y_true, y_pred).is_err() {
+    let Ok((truth, preds)) = check_classes(y_true, y_pred) else {
         return f64::NAN;
-    }
-    let n = y_true.len();
+    };
     let mut tp = 0usize;
     let mut fp = 0usize;
-    for i in 0..n {
-        let pred = y_pred[i].round() as usize;
-        let true_c = y_true[i] as usize;
+    for (&true_c, &pred) in truth.iter().zip(&preds) {
         if pred == 1 {
             if true_c == 1 {
                 tp += 1;
@@ -307,26 +346,25 @@ pub fn metric_precision(y_true: &[f64], y_pred: &[f64]) -> f64 {
 /// # Errors
 ///
 /// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
-/// [`FdarError::InvalidParameter`] if a value is not finite.
+/// [`FdarError::InvalidParameter`] if a value is not finite or a label is not one
+/// of 0, 1, 2, ...
 pub fn try_metric_precision(y_true: &[f64], y_pred: &[f64]) -> Result<f64, FdarError> {
-    check_predictions(y_true, y_pred)?;
+    check_classes(y_true, y_pred)?;
     Ok(metric_precision(y_true, y_pred))
 }
 
 /// Macro (binary) recall: TP / (TP + FN).
 ///
-/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// NaN if there are no observations, the lengths differ, a value is NaN or infinite, or a label is
+/// not one of 0, 1, 2, ... after rounding the predictions.
 /// [`try_metric_recall`] returns an error instead.
 pub fn metric_recall(y_true: &[f64], y_pred: &[f64]) -> f64 {
-    if check_predictions(y_true, y_pred).is_err() {
+    let Ok((truth, preds)) = check_classes(y_true, y_pred) else {
         return f64::NAN;
-    }
-    let n = y_true.len();
+    };
     let mut tp = 0usize;
     let mut fn_ = 0usize;
-    for i in 0..n {
-        let pred = y_pred[i].round() as usize;
-        let true_c = y_true[i] as usize;
+    for (&true_c, &pred) in truth.iter().zip(&preds) {
         if true_c == 1 {
             if pred == 1 {
                 tp += 1;
@@ -347,15 +385,17 @@ pub fn metric_recall(y_true: &[f64], y_pred: &[f64]) -> f64 {
 /// # Errors
 ///
 /// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
-/// [`FdarError::InvalidParameter`] if a value is not finite.
+/// [`FdarError::InvalidParameter`] if a value is not finite or a label is not one
+/// of 0, 1, 2, ...
 pub fn try_metric_recall(y_true: &[f64], y_pred: &[f64]) -> Result<f64, FdarError> {
-    check_predictions(y_true, y_pred)?;
+    check_classes(y_true, y_pred)?;
     Ok(metric_recall(y_true, y_pred))
 }
 
 /// F1 score (harmonic mean of precision and recall).
 ///
-/// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
+/// NaN if there are no observations, the lengths differ, a value is NaN or infinite, or a label is
+/// not one of 0, 1, 2, ... after rounding the predictions.
 /// [`try_metric_f1`] returns an error instead.
 pub fn metric_f1(y_true: &[f64], y_pred: &[f64]) -> f64 {
     let p = metric_precision(y_true, y_pred);
@@ -374,9 +414,10 @@ pub fn metric_f1(y_true: &[f64], y_pred: &[f64]) -> f64 {
 /// # Errors
 ///
 /// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
-/// [`FdarError::InvalidParameter`] if a value is not finite.
+/// [`FdarError::InvalidParameter`] if a value is not finite or a label is not one
+/// of 0, 1, 2, ...
 pub fn try_metric_f1(y_true: &[f64], y_pred: &[f64]) -> Result<f64, FdarError> {
-    check_predictions(y_true, y_pred)?;
+    check_classes(y_true, y_pred)?;
     Ok(metric_f1(y_true, y_pred))
 }
 
@@ -508,7 +549,9 @@ fn aggregate_oof_predictions(all_oof: Vec<Vec<f64>>, n: usize) -> (Vec<f64>, Opt
 /// A curve without a prediction gets NaN: every curve if there are fewer than two, or `y` has the
 /// wrong length or a value that is not finite; those of a fold if `predict_fn` does not return one
 /// prediction per curve or no curves are left for training. The metrics that depend on them are
-/// NaN, and the confusion matrix is empty. [`try_cv_fdata`] returns an error instead. NaN in
+/// NaN, and the confusion matrix is empty. So they are for a classification if a label in `y` or a
+/// rounded prediction is not one of 0, 1, 2, ...; the fallible version does not reject such a
+/// prediction. [`try_cv_fdata`] returns an error instead. NaN in
 /// `data` is passed on to `fit_fn` and `predict_fn`.
 pub fn cv_fdata<F, P>(
     data: &FdMatrix,
@@ -652,7 +695,9 @@ fn nan_metrics(metric_fns: &[MetricFn]) -> HashMap<String, f64> {
 /// A curve without a prediction gets NaN: every curve if there are fewer than two, or `y` has the
 /// wrong length or a value that is not finite; those of a fold if `predict_fn` does not return one
 /// prediction per curve or no curves are left for training. The metrics that depend on them are
-/// NaN, and the confusion matrix is empty. [`try_cv_fdata_with_metrics`] returns an error instead. NaN in
+/// NaN, and the confusion matrix is empty. So they are for a classification if a label in `y` or a
+/// rounded prediction is not one of 0, 1, 2, ...; the fallible version does not reject such a
+/// prediction. [`try_cv_fdata_with_metrics`] returns an error instead. NaN in
 /// `data` is passed on to `fit_fn` and `predict_fn`.
 ///
 /// # Examples
@@ -717,8 +762,8 @@ where
 ///
 /// [`FdarError::InvalidDimension`] if there are fewer than two curves, `y` does not have one value
 /// per curve or `predict_fn` does not return one prediction per curve,
-/// [`FdarError::InvalidParameter`] if `y` is not finite, and [`FdarError::ComputationFailed`] if a
-/// fold leaves no curves for training.
+/// [`FdarError::InvalidParameter`] if `y` is not finite or, for a classification, not one of 0, 1,
+/// 2, ..., and [`FdarError::ComputationFailed`] if a fold leaves no curves for training.
 pub fn try_cv_fdata_with_metrics<F, P>(
     data: &FdMatrix,
     y: &[f64],
@@ -736,6 +781,9 @@ where
     P: Fn(&dyn Any, &FdMatrix) -> Vec<f64>,
 {
     check_cv_input(data, y)?;
+    if cv_type == CvType::Classification {
+        class_labels(y, "y")?;
+    }
     let (result, error) = compute_cv(
         data, y, fit_fn, predict_fn, n_folds, nrep, cv_type, stratified, seed, metric_fns,
     );
@@ -870,7 +918,11 @@ where
 /// Compute metrics from true and predicted values.
 fn compute_metrics(y_true: &[f64], y_pred: &[f64], cv_type: CvType) -> CvMetrics {
     let n = y_true.len();
-    if check_predictions(y_true, y_pred).is_err() {
+    let valid = match cv_type {
+        CvType::Regression => check_predictions(y_true, y_pred).map(|()| None),
+        CvType::Classification => check_classes(y_true, y_pred).map(Some),
+    };
+    let Ok(classes) = valid else {
         return match cv_type {
             CvType::Regression => CvMetrics::Regression {
                 rmse: f64::NAN,
@@ -882,10 +934,10 @@ fn compute_metrics(y_true: &[f64], y_pred: &[f64], cv_type: CvType) -> CvMetrics
                 confusion: Vec::new(),
             },
         };
-    }
+    };
 
-    match cv_type {
-        CvType::Regression => {
+    match classes {
+        None => {
             let mean_y = y_true.iter().sum::<f64>() / n as f64;
             let mut ss_res = 0.0;
             let mut ss_tot = 0.0;
@@ -909,25 +961,13 @@ fn compute_metrics(y_true: &[f64], y_pred: &[f64], cv_type: CvType) -> CvMetrics
                 r_squared,
             }
         }
-        CvType::Classification => {
-            let n_classes = y_true
-                .iter()
-                .chain(y_pred.iter())
-                .map(|&v| v as usize)
-                .max()
-                .unwrap_or(0)
-                + 1;
+        Some((truth, preds)) => {
+            let n_classes = truth.iter().chain(&preds).max().map_or(0, |&c| c + 1);
             let mut confusion = vec![vec![0usize; n_classes]; n_classes];
             let mut correct = 0usize;
-            for i in 0..n {
-                let true_c = y_true[i] as usize;
-                let pred_c = y_pred[i].round() as usize;
-                if true_c < n_classes && pred_c < n_classes {
-                    confusion[true_c][pred_c] += 1;
-                }
-                if true_c == pred_c {
-                    correct += 1;
-                }
+            for (&true_c, &pred_c) in truth.iter().zip(&preds) {
+                confusion[true_c][pred_c] += 1;
+                correct += usize::from(true_c == pred_c);
             }
             let accuracy = correct as f64 / n as f64;
             CvMetrics::Classification {

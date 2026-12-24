@@ -2,7 +2,7 @@ use crate::error::FdarError;
 use crate::explain::{make_grid, FriedmanHResult};
 use crate::matrix::FdMatrix;
 
-use super::{check_model_covariates, FpcPredictor};
+use super::{check_prediction_covariates, FpcPredictor};
 
 /// Extract row `i` of the optional scalar-covariate matrix as an owned Vec.
 fn extract_scalar_row(
@@ -140,7 +140,7 @@ pub fn generic_friedman_h(
         });
     }
 
-    check_model_covariates(model, scalar_covariates, n)?;
+    check_prediction_covariates(model, scalar_covariates, n)?;
     let scores = model.project(data);
     let grid_j = make_grid(&scores, component_j, n_grid);
     let grid_k = make_grid(&scores, component_k, n_grid);

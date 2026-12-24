@@ -1,23 +1,23 @@
 //! Split-conformal prediction sets for classification models.
 
 use crate::classification::{
-    classif_predict_probs, fclassif_knn_fit_with_argvals, fclassif_lda_fit_with_argvals,
-    fclassif_qda_fit_with_argvals, ClassifFit,
+    append_scalar_covariates, classif_predict_probs, fclassif_knn_fit_with_argvals,
+    fclassif_lda_fit_with_argvals, fclassif_qda_fit_with_argvals, remap_labels, ClassifFit,
 };
 use crate::cv::subset_vec;
-use crate::elastic_regression::elastic_logistic;
+use crate::elastic_regression::{elastic_logistic, logistic::check_sign_labels};
 use crate::error::FdarError;
 use crate::explain::{project_scores, subsample_rows};
 use crate::explain_generic::FpcPredictor;
 use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
-use crate::new_data::check_covariate_rows;
+use crate::new_data::check_covariate_pair;
 use crate::scalar_on_function::functional_logistic_with_argvals;
 
 use super::{
-    argmax, build_classification_result, check_scalar_covariates, compute_cal_scores,
-    conformal_split, subset_vec_i8, subset_vec_usize, validate_split_inputs, ClassificationScore,
-    ConformalClassificationResult, ConformalMethod,
+    argmax, build_classification_result, check_finite_curves, check_scalar_covariates,
+    compute_cal_scores, conformal_split, not_binary, subset_vec_i8, subset_vec_usize,
+    validate_split_inputs, ClassificationScore, ConformalClassificationResult, ConformalMethod,
 };
 
 /// Split-conformal prediction sets for functional classifiers (LDA / QDA / kNN).
@@ -29,7 +29,14 @@ use super::{
 /// The curves are assumed to be observed on a uniform grid on `[0, 1]`; use
 /// [`conformal_classif_with_argvals`] for any other grid. A non-uniform grid changes the components.
 ///
+/// The predicted classes and the sets have indices into the sorted distinct labels of `y`; these are
+/// the labels themselves if `y` has the labels `0, 1, ..., G - 1`. A class without a curve in the
+/// proper-training subset has probability 0.
+///
 /// # Arguments
+/// * `covariates_train`, `covariates_test` — Scalar covariates of both data sets, or `None` for both.
+///   They are features next to the FPC scores, as in
+///   [`fclassif_lda`](crate::classification::fclassif_lda)
 /// * `classifier` — One of `"lda"`, `"qda"`, or `"knn"`
 /// * `k_nn` — Number of neighbors (only used if `classifier == "knn"`)
 /// * `score_type` — [`ClassificationScore::Lac`] or [`ClassificationScore::Aps`]
@@ -38,10 +45,11 @@ use super::{
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 observations,
 /// `test_data` is empty, `y` length differs from the number of rows in `data`,
-/// `data` and `test_data` have different numbers of columns, or `covariates_train` does not have
-/// one row per curve.
+/// `data` and `test_data` have different numbers of columns, or the covariates are given for only
+/// one of the two data sets, have different columns, or do not have one row per curve.
 /// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1),
-/// or `classifier` is not one of `"lda"`, `"qda"`, or `"knn"`.
+/// `classifier` is not one of `"lda"`, `"qda"`, or `"knn"`, or a curve or covariate has NaN or
+/// infinite values.
 /// Returns [`FdarError::ComputationFailed`] if the classifier fitting fails.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conformal_classif(
@@ -49,7 +57,7 @@ pub fn conformal_classif(
     y: &[usize],
     test_data: &FdMatrix,
     covariates_train: Option<&FdMatrix>,
-    _covariates_test: Option<&FdMatrix>,
+    covariates_test: Option<&FdMatrix>,
     ncomp: usize,
     classifier: &str,
     k_nn: usize,
@@ -64,7 +72,7 @@ pub fn conformal_classif(
         &unit_grid(data.ncols()),
         test_data,
         covariates_train,
-        _covariates_test,
+        covariates_test,
         ncomp,
         classifier,
         k_nn,
@@ -94,7 +102,7 @@ pub fn conformal_classif_with_argvals(
     argvals: &[f64],
     test_data: &FdMatrix,
     covariates_train: Option<&FdMatrix>,
-    _covariates_test: Option<&FdMatrix>,
+    covariates_test: Option<&FdMatrix>,
     ncomp: usize,
     classifier: &str,
     k_nn: usize,
@@ -121,12 +129,20 @@ pub fn conformal_classif_with_argvals(
     }
 
     validate_argvals(argvals, data.ncols())?;
-    check_covariate_rows(covariates_train, n, "covariates_train")?;
+    check_covariate_pair(
+        (covariates_train, n, "covariates_train"),
+        (covariates_test, test_data.nrows(), "covariates_test"),
+    )?;
+    check_finite_curves(
+        (data, covariates_train, "covariates_train"),
+        (test_data, covariates_test, "covariates_test"),
+    )?;
+    let (labels, n_classes) = remap_labels(y);
 
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
 
     let proper_data = subsample_rows(data, &proper_idx);
-    let proper_y = subset_vec_usize(y, &proper_idx);
+    let proper_y = subset_vec_usize(&labels, &proper_idx);
     let proper_cov = covariates_train.map(|c| subsample_rows(c, &proper_idx));
 
     // Fit classifier on proper-training
@@ -165,14 +181,18 @@ pub fn conformal_classif_with_argvals(
 
     // Get calibration probabilities
     let cal_data = subsample_rows(data, &cal_idx);
-    let cal_scores_mat = fit.try_project(&cal_data)?;
-    let cal_probs = classif_predict_probs(&fit, &cal_scores_mat);
-    let cal_true = subset_vec_usize(y, &cal_idx);
+    let cal_cov = covariates_train.map(|c| subsample_rows(c, &cal_idx));
+    let probs = |curves: &FdMatrix, covariates: Option<&FdMatrix>| {
+        let features = append_scalar_covariates(&fit.try_project(curves)?, covariates);
+        let probs = classif_predict_probs(&fit, &features);
+        Ok::<_, FdarError>(with_all_classes(probs, &proper_y, n_classes))
+    };
+    let cal_probs = probs(&cal_data, cal_cov.as_ref())?;
+    let cal_true = subset_vec_usize(&labels, &cal_idx);
     let cal_scores = compute_cal_scores(&cal_probs, &cal_true, score_type);
 
     // Get test probabilities
-    let test_scores_mat = fit.try_project(test_data)?;
-    let test_probs = classif_predict_probs(&fit, &test_scores_mat);
+    let test_probs = probs(test_data, covariates_test)?;
     let test_pred_classes: Vec<usize> = test_probs.iter().map(|p| argmax(p)).collect();
 
     Ok(build_classification_result(
@@ -201,7 +221,8 @@ pub fn conformal_classif_with_argvals(
 /// are given for only one of the two data sets, have different columns, or do not have one row
 /// per curve.
 /// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1),
-/// or the proper training set is too small for the requested `ncomp`.
+/// the proper training set is too small for the requested `ncomp`, a value of `y` is not 0 or 1, or
+/// a curve or covariate has NaN or infinite values.
 /// Returns [`FdarError::ComputationFailed`] if the `functional_logistic` fitting fails.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conformal_logistic(
@@ -282,6 +303,14 @@ pub fn conformal_logistic_with_argvals(
 
     validate_argvals(argvals, data.ncols())?;
     check_scalar_covariates(scalar_train, n, scalar_test, test_data.nrows())?;
+    check_finite_curves(
+        (data, scalar_train, "scalar_train"),
+        (test_data, scalar_test, "scalar_test"),
+    )?;
+    // The refit checks only the proper-training labels; -1 would count as class 0 in calibration.
+    if let Some(i) = y.iter().position(|&v| v != 0.0 && v != 1.0) {
+        return Err(not_binary(y[i], i));
+    }
 
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
     if proper_idx.len() < ncomp + 2 {
@@ -354,7 +383,8 @@ pub fn conformal_logistic_with_argvals(
 /// `test_data` is empty, `y` length differs from the number of rows in `data`,
 /// `data` and `test_data` have different numbers of columns, or `argvals` does not match them.
 /// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1), a value of
-/// `data` or `test_data` is not finite, or `argvals` is not finite and strictly increasing.
+/// `data` or `test_data` is not finite, `argvals` is not finite and strictly increasing, or a label
+/// is not -1 or 1.
 /// Returns [`FdarError::ComputationFailed`] if the `elastic_logistic` fitting fails.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conformal_elastic_logistic(
@@ -386,6 +416,7 @@ pub fn conformal_elastic_logistic(
     }
 
     super::elastic::check_elastic_input(data, test_data, argvals)?;
+    check_sign_labels(y)?;
 
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
 
@@ -417,6 +448,25 @@ pub fn conformal_elastic_logistic(
 // ═══════════════════════════════════════════════════════════════════════════
 // Classification prediction helpers
 // ═══════════════════════════════════════════════════════════════════════════
+
+/// Class probabilities of a classifier fitted to the labels `fitted`, for all classes `0..n_classes`.
+/// Classes that `fitted` does not have get probability 0.
+fn with_all_classes(probs: Vec<Vec<f64>>, fitted: &[usize], n_classes: usize) -> Vec<Vec<f64>> {
+    let mut present = fitted.to_vec();
+    present.sort_unstable();
+    present.dedup();
+    if present.len() == n_classes {
+        return probs;
+    }
+    let expand = |p: Vec<f64>| {
+        let mut all = vec![0.0; n_classes];
+        for (&class, &v) in present.iter().zip(&p) {
+            all[class] = v;
+        }
+        all
+    };
+    probs.into_iter().map(expand).collect()
+}
 
 /// Helper: get binary class probabilities from functional logistic result.
 fn logistic_probs_from_scores(

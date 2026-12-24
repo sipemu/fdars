@@ -27,8 +27,9 @@
 //! - [`cv_conformal_classification`] — Cross-conformal (CV+) with closure
 
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
-use crate::new_data::check_covariate_pair;
+use crate::new_data::{check_covariate_pair, NO_LABEL};
 
 pub mod classification;
 pub mod cv;
@@ -90,7 +91,7 @@ pub struct ConformalRegressionResult {
 #[derive(Debug, Clone)]
 #[non_exhaustive]
 pub struct ConformalClassificationResult {
-    /// Argmax predictions for each test observation.
+    /// Argmax predictions for each test observation (`usize::MAX` if a probability is NaN).
     pub predicted_classes: Vec<usize>,
     /// Set of plausible classes per test observation.
     pub prediction_sets: Vec<Vec<usize>>,
@@ -376,13 +377,38 @@ pub(super) fn subset_vec_i8(v: &[i8], indices: &[usize]) -> Vec<i8> {
     indices.iter().map(|&i| v[i]).collect()
 }
 
-/// Argmax of a probability vector.
+/// Argmax of a probability vector, [`NO_LABEL`] if a probability is NaN.
 pub(super) fn argmax(probs: &[f64]) -> usize {
+    if probs.iter().any(|p| p.is_nan()) {
+        return NO_LABEL;
+    }
     probs
         .iter()
         .enumerate()
         .max_by(|(_, a), (_, b)| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal))
         .map_or(0, |(i, _)| i)
+}
+
+/// Require finite curves and covariates in the training and test data. NaN has no class.
+pub(super) fn check_finite_curves(
+    train: (&FdMatrix, Option<&FdMatrix>, &'static str),
+    test: (&FdMatrix, Option<&FdMatrix>, &'static str),
+) -> Result<(), FdarError> {
+    for ((x, z, z_name), x_name) in [(train, "data"), (test, "test_data")] {
+        check_finite_input(x.as_slice(), x_name)?;
+        if let Some(z) = z {
+            check_finite_input(z.as_slice(), z_name)?;
+        }
+    }
+    Ok(())
+}
+
+/// Error for a label that is not a class of a binary model.
+pub(super) fn not_binary(label: impl std::fmt::Display, i: usize) -> FdarError {
+    FdarError::InvalidParameter {
+        parameter: "y",
+        message: format!("labels must be 0 or 1, got {label} at index {i}"),
+    }
 }
 
 /// Check the scalar covariates of the training and test curves against each other.

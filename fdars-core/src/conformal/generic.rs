@@ -7,9 +7,9 @@ use crate::matrix::FdMatrix;
 use crate::new_data::{check_covariate_rows, check_covariates, check_grid_length};
 
 use super::{
-    argmax, build_classification_result, build_regression_result, compute_cal_scores,
-    conformal_split, subset_vec_usize, validate_split_inputs, ClassificationScore,
-    ConformalClassificationResult, ConformalMethod, ConformalRegressionResult,
+    argmax, build_classification_result, build_regression_result, check_finite_curves,
+    compute_cal_scores, conformal_split, not_binary, subset_vec_usize, validate_split_inputs,
+    ClassificationScore, ConformalClassificationResult, ConformalMethod, ConformalRegressionResult,
 };
 
 /// Generic split-conformal prediction intervals for any [`FpcPredictor`] model.
@@ -148,6 +148,7 @@ pub fn conformal_generic_regression(
 /// the model's task type is `Regression`, the model's task type is
 /// `MulticlassClassification` (not supported — `predict_from_scores` returns a
 /// class label, not probabilities, producing degenerate one-hot conformal sets),
+/// a label is not 0 or 1, a curve or covariate has NaN or infinite values,
 /// or `calibration_indices` contains fewer than 2 elements.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conformal_generic_classification(
@@ -195,6 +196,14 @@ pub fn conformal_generic_classification(
             })
         }
     };
+
+    check_finite_curves(
+        (data, scalar_train, "scalar_train"),
+        (test_data, scalar_test, "scalar_test"),
+    )?;
+    if let Some(i) = y.iter().position(|&v| v > 1) {
+        return Err(not_binary(y[i], i));
+    }
 
     let cal_idx = resolve_calibration_indices(calibration_indices, n, cal_fraction, seed)?;
     let ncomp = model.ncomp();

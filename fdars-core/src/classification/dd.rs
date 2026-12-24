@@ -2,11 +2,14 @@
 
 use crate::depth::fraiman_muniz_1d;
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 
 use super::cv::extract_class_data;
 use super::kernel::{argmax_class, scalar_depth_for_obs};
-use super::{compute_accuracy, confusion_matrix, remap_labels, ClassifResult};
+use super::{
+    check_class_covariates, compute_accuracy, confusion_matrix, remap_labels, ClassifResult,
+};
 
 /// Compute depth of all observations w.r.t. each class.
 fn compute_class_depths(data: &FdMatrix, class_indices: &[Vec<usize>], n: usize) -> FdMatrix {
@@ -76,8 +79,10 @@ pub(super) fn dd_predict(
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or `y.len() != n`.
-/// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
+/// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, `y.len() != n`, or
+/// `scalar_covariates` does not have one row per curve.
+/// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes, or
+/// `data` or `scalar_covariates` has NaN or infinite values.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fclassif_dd(
     data: &FdMatrix,
@@ -100,6 +105,8 @@ pub fn fclassif_dd(
             message: format!("need at least 2 classes, got {g}"),
         });
     }
+    check_finite_input(data.as_slice(), "data")?;
+    check_class_covariates(scalar_covariates, n)?;
 
     let class_indices: Vec<Vec<usize>> = (0..g)
         .map(|c| (0..n).filter(|&i| labels[i] == c).collect())

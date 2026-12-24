@@ -2,7 +2,7 @@ use crate::error::FdarError;
 use crate::explain::{ice_to_pdp, make_grid, FunctionalPdpResult};
 use crate::matrix::FdMatrix;
 
-use super::{check_model_covariates, FpcPredictor};
+use super::{check_prediction_covariates, FpcPredictor};
 
 /// Compute one observation's ICE row across all grid points.
 #[allow(clippy::too_many_arguments)]
@@ -87,7 +87,7 @@ pub fn generic_pdp(
         });
     }
     let ncomp = model.ncomp();
-    check_model_covariates(model, scalar_covariates, n)?;
+    check_prediction_covariates(model, scalar_covariates, n)?;
     let scores = model.project(data);
     let grid_values = make_grid(&scores, component, n_grid);
 

@@ -2,7 +2,7 @@ use crate::error::FdarError;
 use crate::explain::{anchor_beam_search, AnchorResult};
 use crate::matrix::FdMatrix;
 
-use super::{check_model_covariates, FpcPredictor, TaskType};
+use super::{binary_class, check_class_input, check_prediction_covariates, FpcPredictor, TaskType};
 
 /// Generic anchor explanation for any FPC-based model.
 ///
@@ -10,8 +10,8 @@ use super::{check_model_covariates, FpcPredictor, TaskType};
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or its
 /// column count does not match the model.
-/// Returns [`FdarError::InvalidParameter`] if `observation >= n` or
-/// `n_bins < 2`.
+/// Returns [`FdarError::InvalidParameter`] if `observation >= n`, `n_bins < 2`, or `data` or
+/// `scalar_covariates` has NaN or infinite values and the model is a classifier.
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given but does not have one
 /// row per curve, or not the columns the model was fitted with.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -51,7 +51,8 @@ pub fn generic_anchor(
         });
     }
     let ncomp = model.ncomp();
-    check_model_covariates(model, scalar_covariates, n)?;
+    check_prediction_covariates(model, scalar_covariates, n)?;
+    check_class_input(model, data, scalar_covariates)?;
     let scores = model.project(data);
     let p_scalar = scalar_covariates.map_or(0, crate::matrix::FdMatrix::ncols);
 
@@ -89,9 +90,9 @@ pub fn generic_anchor(
             Box::new(move |i: usize| (all_preds[i] - obs_pred).abs() <= tol)
         }
         TaskType::BinaryClassification => {
-            let obs_class: f64 = if obs_pred >= 0.5 { 1.0 } else { 0.0 };
+            let obs_class = binary_class(obs_pred);
             Box::new(move |i: usize| {
-                let class_i: f64 = if all_preds[i] >= 0.5 { 1.0 } else { 0.0 };
+                let class_i = binary_class(all_preds[i]);
                 (class_i - obs_class).abs() < 1e-10
             })
         }
