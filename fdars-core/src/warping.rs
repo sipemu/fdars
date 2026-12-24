@@ -91,6 +91,9 @@ pub(crate) fn sqrt_or_zero(x: f64) -> f64 {
 
 /// Ensure γ is a valid warping: monotone non-decreasing, with correct boundary values.
 ///
+/// The ends are set to those of `argvals`, a value above the end of the domain to the end, and a
+/// value below an earlier one to the earlier one. A γ that is valid already is unchanged.
+///
 /// Different lengths and a NaN or infinite value fill `gamma` with NaN;
 /// [`try_normalize_warp`] returns an error instead.
 pub fn normalize_warp(gamma: &mut [f64], argvals: &[f64]) {
@@ -110,8 +113,12 @@ pub fn normalize_warp(gamma: &mut [f64], argvals: &[f64]) {
     gamma[0] = argvals[0];
     gamma[n - 1] = argvals[n - 1];
 
-    // Enforce monotonicity
+    // Stay in the domain and enforce monotonicity
+    let end = gamma[n - 1];
     for i in 1..n {
+        if gamma[i] > end {
+            gamma[i] = end;
+        }
         if gamma[i] < gamma[i - 1] {
             gamma[i] = gamma[i - 1];
         }
@@ -214,8 +221,13 @@ pub fn try_gam_to_psi_smooth(gam: &[f64], h: f64) -> Result<Vec<f64>, FdarError>
 
 /// Convert ψ back to warping function: γ = cumtrapz(ψ²), normalized to \[0,1\].
 ///
-/// Different lengths, a NaN or infinite value and a ψ that is 0 everywhere give NaN; [`try_psi_to_gam`] returns
-/// an error instead.
+/// The integral uses Simpson's rule for pairs of intervals, whose value over a pair can be smaller
+/// than the trapezoidal one over its first interval: on an even grid if the first ψ² is more than 5
+/// times the second plus twice the third. γ then stays constant until the integral exceeds the
+/// earlier value, so it never decreases.
+///
+/// Different lengths, a NaN or infinite value and a ψ that is 0 everywhere give NaN;
+/// [`try_psi_to_gam`] returns an error instead.
 pub fn psi_to_gam(psi: &[f64], time: &[f64]) -> Vec<f64> {
     let psi_sq: Vec<f64> = psi.iter().map(|&p| p * p).collect();
     let gam = cumulative_trapz(&psi_sq, time);
@@ -226,7 +238,17 @@ pub fn psi_to_gam(psi: &[f64], time: &[f64]) -> Vec<f64> {
     let min_val = gam.iter().copied().fold(f64::INFINITY, f64::min);
     let max_val = gam.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let range = (max_val - min_val).max(1e-10);
-    gam.iter().map(|&v| (v - min_val) / range).collect()
+    let mut gam: Vec<f64> = gam.iter().map(|&v| (v - min_val) / range).collect();
+    if let Some(first) = gam.first_mut() {
+        // Already 0 unless the integral falls below its start.
+        *first = 0.0;
+    }
+    for i in 1..gam.len() {
+        if gam[i] < gam[i - 1] {
+            gam[i] = gam[i - 1];
+        }
+    }
+    gam
 }
 
 /// Fallible counterpart of [`psi_to_gam`].

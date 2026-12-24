@@ -8,10 +8,12 @@
 //! - [`landmark_register`] — Register curves given known landmark positions
 //! - [`detect_and_register`] — Convenience: detect landmarks then register
 //! - [`try_landmark_register`] / [`try_detect_and_register`] — Fallible variants that
-//!   reject inconsistent input with an [`FdarError`] instead of returning identity warps
+//!   reject inconsistent input, and curves without landmarks, with an [`FdarError`] instead of
+//!   returning NaN or unregistered curves
 
 use crate::alignment::reparameterize_curve_unchecked;
 use crate::error::FdarError;
+use crate::helpers::linear_interp;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::new_data::nan_matrix;
@@ -26,9 +28,17 @@ pub enum LandmarkKind {
     Peak,
     /// Local minimum.
     Valley,
-    /// Sign change (zero-crossing via linear interpolation).
+    /// Sign change, interpolated linearly between two points. If the curve is exactly 0 between
+    /// opposite signs, it is one crossing: at the point that is 0, or in the middle between the
+    /// first and the last zero of a run. A zero without a sign change, or at an end of the curve,
+    /// is not a crossing.
     ZeroCrossing,
-    /// Inflection point (second derivative zero-crossing).
+    /// Inflection point: sign change of the second derivative, by the same rules as
+    /// [`ZeroCrossing`](Self::ZeroCrossing). A straight part between a convex and a concave one is
+    /// one inflection in its middle.
+    ///
+    /// On straight parts the second derivative is only rounding error, so false inflections can be
+    /// found there.
     Inflection,
     /// User-specified landmark (not auto-detected).
     Custom,
@@ -57,7 +67,8 @@ pub struct LandmarkResult {
     pub gammas: FdMatrix,
     /// Detected landmarks per curve.
     pub landmarks: Vec<Vec<Landmark>>,
-    /// Common target landmark positions.
+    /// Common target landmark positions. [`detect_and_register`] leaves it empty if it registered
+    /// no curve.
     pub target_landmarks: Vec<f64>,
 }
 
@@ -133,12 +144,16 @@ pub fn try_detect_landmarks(
     check_finite_input(curve, "curve")?;
     check_prominence(min_prominence)?;
     if kind == LandmarkKind::Custom {
-        return Err(FdarError::InvalidParameter {
-            parameter: "kind",
-            message: "custom landmarks cannot be detected".to_string(),
-        });
+        return Err(custom_kind_error());
     }
     Ok(detect_unchecked(curve, argvals, kind, min_prominence))
+}
+
+fn custom_kind_error() -> FdarError {
+    FdarError::InvalidParameter {
+        parameter: "kind",
+        message: "custom landmarks cannot be detected".to_string(),
+    }
 }
 
 /// Require a prominence that is not NaN.
@@ -212,23 +227,47 @@ fn detect_valleys(curve: &[f64], argvals: &[f64], min_prominence: f64) -> Vec<La
         .collect()
 }
 
-fn detect_zero_crossings(curve: &[f64], argvals: &[f64]) -> Vec<Landmark> {
-    let m = curve.len();
-    let mut landmarks = Vec::new();
-    for i in 0..(m - 1) {
-        if curve[i] * curve[i + 1] < 0.0 {
-            // Linear interpolation to find exact zero crossing
-            let frac = curve[i].abs() / (curve[i].abs() + curve[i + 1].abs());
-            let t = argvals[i] + frac * (argvals[i + 1] - argvals[i]);
-            landmarks.push(Landmark {
-                position: t,
-                kind: LandmarkKind::ZeroCrossing,
-                value: 0.0,
-                prominence: 0.0,
-            });
+/// Positions where `values` change sign, in order, each with the indices of the two nonzero values
+/// around it.
+///
+/// Between two neighbouring points the position is interpolated linearly. If the values between
+/// the opposite signs are exactly 0, it is the point of the zero, or the middle (in time) between
+/// the first and the last zero of a run. Zeros between equal signs or at the ends are no change.
+fn sign_changes(values: &[f64], argvals: &[f64]) -> Vec<(f64, usize, usize)> {
+    let mut changes = Vec::new();
+    let mut last_nonzero: Option<usize> = None;
+    for (i, &v) in values.iter().enumerate() {
+        if v == 0.0 {
+            continue;
         }
+        if let Some(p) = last_nonzero {
+            if (values[p] > 0.0) != (v > 0.0) {
+                let position = if p + 1 == i {
+                    let frac = values[p].abs() / (values[p].abs() + v.abs());
+                    argvals[p] + frac * (argvals[i] - argvals[p])
+                } else if p + 2 == i {
+                    argvals[p + 1]
+                } else {
+                    argvals[p + 1] + 0.5 * (argvals[i - 1] - argvals[p + 1])
+                };
+                changes.push((position, p, i));
+            }
+        }
+        last_nonzero = Some(i);
     }
-    landmarks
+    changes
+}
+
+fn detect_zero_crossings(curve: &[f64], argvals: &[f64]) -> Vec<Landmark> {
+    sign_changes(curve, argvals)
+        .into_iter()
+        .map(|(position, _, _)| Landmark {
+            position,
+            kind: LandmarkKind::ZeroCrossing,
+            value: 0.0,
+            prominence: 0.0,
+        })
+        .collect()
 }
 
 fn detect_inflections(curve: &[f64], argvals: &[f64]) -> Vec<Landmark> {
@@ -245,24 +284,27 @@ fn detect_inflections(curve: &[f64], argvals: &[f64]) -> Vec<Landmark> {
             * (curve[i + 1] / (h2 * (h1 + h2)) - curve[i] / (h1 * h2)
                 + curve[i - 1] / (h1 * (h1 + h2)));
     }
-    // Find zero crossings of second derivative
-    let mut landmarks = Vec::new();
-    for i in 1..(m - 2) {
-        if d2[i] * d2[i + 1] < 0.0 {
-            let frac = d2[i].abs() / (d2[i].abs() + d2[i + 1].abs());
-            let t = argvals[i] + frac * (argvals[i + 1] - argvals[i]);
-            // Interpolate curve value at the inflection point
-            let val = curve[i]
-                + (curve[i + 1] - curve[i]) * (t - argvals[i]) / (argvals[i + 1] - argvals[i]);
-            landmarks.push(Landmark {
+    // It is not known at the two ends.
+    let interior = 1..m - 1;
+    sign_changes(&d2[interior.clone()], &argvals[interior])
+        .into_iter()
+        .map(|(t, before, after)| {
+            let (i, next) = (before + 1, after + 1);
+            let value = if next == i + 1 {
+                // Interpolate curve value at the inflection point
+                curve[i]
+                    + (curve[i + 1] - curve[i]) * (t - argvals[i]) / (argvals[i + 1] - argvals[i])
+            } else {
+                linear_interp(argvals, curve, t)
+            };
+            Landmark {
                 position: t,
                 kind: LandmarkKind::Inflection,
-                value: val,
+                value,
                 prominence: 0.0,
-            });
-        }
-    }
-    landmarks
+            }
+        })
+        .collect()
 }
 
 // ─── Monotone Cubic Hermite Interpolation (Fritsch-Carlson) ─────────────────
@@ -482,8 +524,10 @@ fn identity_warps(n: usize, m: usize, argvals: &[f64]) -> FdMatrix {
 /// Invalid input gives a result of the usual shape:
 /// * `argvals.len() != m`: the registered curves are NaN, the warps identity
 ///   warps on the domain `[argvals[0], argvals[last]]`.
-/// * `landmarks.len() != n`: the curves are returned unchanged with identity
-///   warps.
+/// * `landmarks.len() != n`: **no curve is registered.** The curves are returned
+///   unchanged with identity warps, which looks like a valid result; only the
+///   length of [`LandmarkResult::landmarks`] tells. [`try_landmark_register`]
+///   returns an error.
 /// * Other input that [`try_landmark_register`] rejects: registered curves and
 ///   warps are NaN.
 ///
@@ -582,15 +626,25 @@ fn register_unchecked(
 /// * `min_prominence` — Minimum prominence for peak/valley detection
 /// * `expected_count` — Expected number of landmarks per curve (uses first N)
 ///
-/// # Returns
-/// [`LandmarkResult`] with detected landmarks and registered curves. Input that
-/// [`try_detect_and_register`] rejects gives NaN curves and no landmarks; the warps
-/// are identity warps on the domain of `argvals` if `argvals.len() != m`, and NaN
-/// otherwise.
+/// # Curves without enough landmarks
+/// All curves are registered to the same number of landmarks, the smallest number
+/// found in any curve, at most `expected_count`. It is the length of
+/// [`LandmarkResult::target_landmarks`]; compare it with `expected_count`.
 ///
-/// Prefer [`try_detect_and_register`], which reports such input as an
-/// [`FdarError`] and gives the same result on valid input. It is the candidate
-/// to replace this function at 1.0.
+/// So **if a single curve has no landmark of this kind, no curve is registered**: the
+/// curves are returned unchanged with identity warps, and `target_landmarks` is empty.
+/// The curves without landmarks have an empty entry in [`LandmarkResult::landmarks`].
+/// [`try_detect_and_register`] returns an error that names the first of them.
+///
+/// # Returns
+/// [`LandmarkResult`] with detected landmarks and registered curves. Empty or
+/// non-finite `data`, an invalid `argvals` and a NaN `min_prominence` give NaN curves
+/// and no landmarks; the warps are identity warps on the domain of `argvals` if
+/// `argvals.len() != m`, and NaN otherwise.
+///
+/// Prefer [`try_detect_and_register`], which reports such input and curves without
+/// landmarks as an [`FdarError`] and gives the same result otherwise. It is the
+/// candidate to replace this function at 1.0.
 pub fn detect_and_register(
     data: &FdMatrix,
     argvals: &[f64],
@@ -598,17 +652,27 @@ pub fn detect_and_register(
     min_prominence: f64,
     expected_count: usize,
 ) -> LandmarkResult {
-    try_detect_and_register(data, argvals, kind, min_prominence, expected_count).unwrap_or_else(
-        |_| {
-            let (registered, gammas) = invalid_registration(data, argvals, data.nrows());
-            LandmarkResult {
-                registered,
-                gammas,
-                landmarks: Vec::new(),
-                target_landmarks: Vec::new(),
-            }
-        },
-    )
+    if check_detection_input(data, argvals, min_prominence).is_err() {
+        let (registered, gammas) = invalid_registration(data, argvals, data.nrows());
+        return LandmarkResult {
+            registered,
+            gammas,
+            landmarks: Vec::new(),
+            target_landmarks: Vec::new(),
+        };
+    }
+    detect_and_register_unchecked(data, argvals, kind, min_prominence, expected_count)
+}
+
+/// Checks of the input that [`detect_and_register`] and its fallible version share.
+fn check_detection_input(
+    data: &FdMatrix,
+    argvals: &[f64],
+    min_prominence: f64,
+) -> Result<(), FdarError> {
+    validate_data_argvals(data, argvals)?;
+    check_prominence(min_prominence)?;
+    check_finite_input(data.as_slice(), "data")
 }
 
 /// [`detect_and_register`] without input checks.
@@ -824,12 +888,13 @@ pub fn try_landmark_register(
 ///
 /// Fallible counterpart of [`detect_and_register`]: on valid input it returns
 /// exactly the same [`LandmarkResult`] (bit for bit); inconsistent input is an
-/// error instead of NaN curves. This is the
+/// error instead of NaN curves, and a curve without landmarks is an error instead
+/// of curves that are all unregistered. This is the
 /// candidate to replace [`detect_and_register`] at 1.0.
 ///
-/// Curves where fewer than `expected_count` landmarks are detected are handled
-/// as in [`detect_and_register`]: only the smallest common number of
-/// landmarks is used for the target.
+/// Curves where at least one but fewer than `expected_count` landmarks are detected
+/// are handled as in [`detect_and_register`]: only the smallest common number of
+/// landmarks is used, which is the length of [`LandmarkResult::target_landmarks`].
 ///
 /// # Arguments
 /// * `data` — Functional data matrix (n × m)
@@ -841,7 +906,10 @@ pub fn try_landmark_register(
 /// # Errors
 /// * [`FdarError::InvalidDimension`] — `data` is empty or `argvals.len() != m`.
 /// * [`FdarError::InvalidParameter`] — `data` or `argvals` contains a non-finite
-///   value, `argvals` is not strictly increasing, or `min_prominence` is NaN.
+///   value, `argvals` is not strictly increasing, or `min_prominence` is NaN; if
+///   `expected_count > 0` also if a curve has no landmark of this kind
+///   (`parameter = "data"`) or `kind` is [`LandmarkKind::Custom`], which cannot be
+///   detected.
 ///
 /// # Examples
 /// ```
@@ -861,6 +929,8 @@ pub fn try_landmark_register(
 ///
 /// // argvals of the wrong length is an error.
 /// assert!(try_detect_and_register(&data, &t[..50], LandmarkKind::Peak, 0.1, 1).is_err());
+/// // So is a curve without the landmark: the bumps never cross 0.
+/// assert!(try_detect_and_register(&data, &t, LandmarkKind::ZeroCrossing, 0.0, 1).is_err());
 /// ```
 #[must_use = "registration result should not be discarded"]
 pub fn try_detect_and_register(
@@ -870,16 +940,20 @@ pub fn try_detect_and_register(
     min_prominence: f64,
     expected_count: usize,
 ) -> Result<LandmarkResult, FdarError> {
-    validate_data_argvals(data, argvals)?;
-    check_prominence(min_prominence)?;
-    check_finite_input(data.as_slice(), "data")?;
-    Ok(detect_and_register_unchecked(
-        data,
-        argvals,
-        kind,
-        min_prominence,
-        expected_count,
-    ))
+    check_detection_input(data, argvals, min_prominence)?;
+    if kind == LandmarkKind::Custom && expected_count > 0 {
+        return Err(custom_kind_error());
+    }
+    let result = detect_and_register_unchecked(data, argvals, kind, min_prominence, expected_count);
+    match result.landmarks.iter().position(Vec::is_empty) {
+        Some(i) if expected_count > 0 => Err(FdarError::InvalidParameter {
+            parameter: "data",
+            message: format!(
+                "no landmark of kind {kind:?} in curve {i}, so no curve is registered"
+            ),
+        }),
+        _ => Ok(result),
+    }
 }
 
 // ─── Tests ──────────────────────────────────────────────────────────────────

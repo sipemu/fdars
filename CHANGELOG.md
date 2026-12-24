@@ -125,6 +125,28 @@ Changed below).
 
 ### Fixed
 
+- **`detect_landmarks` finds zero crossings and inflections that fall on a grid point** (GH #140). A
+  curve with the values -1, 0, 1 had no zero crossing, and `x³` on a symmetric grid no inflection. Now a
+  curve that is exactly 0 between opposite signs has one crossing: at the point that is 0, or in the
+  middle between the first and the last zero of a run. Zeros without a sign change or at the ends are
+  not crossings. Sign changes between values so small that their product underflows are found too.
+  Landmarks that were found before keep their bits; the new ones are inserted in order, so "the first
+  N" can be others. This also applies to `detect_and_register` and
+  `elastic_align_pair_with_landmarks`.
+- **`try_detect_and_register` gives an error if a curve has no landmark** (GH #140). In this case no
+  curve is registered, and the curves came back unchanged with `Ok`. The error names the curve. The
+  kind `Custom`, which is never detected, is an error too; `expected_count = 0` is not.
+  `detect_and_register` still returns the unchanged curves; its docs now say so and how to see it:
+  `target_landmarks` is empty. The docs of `landmark_register` now state clearly that nothing is
+  registered if the landmarks are for another number of curves.
+- **`psi_to_gam` no longer returns a decreasing warp** (GH #140). Simpson's rule made it decrease after
+  a steep drop of ψ, for example for ψ = [3, 0, 0, 1, 1]. It now stays constant there. This
+  corrects the warps of `JfpcaModel::principal_directions` and
+  `HorizFpcaResult::eigenfunctions_gam`, and can change the `balance_c` that `joint_fpca` selects, and
+  with it the results of joint FPCA and `elastic_pcr`, if a decreasing warp occurred in the search.
+  Warps that did not decrease keep their bits.
+- **`normalize_warp` no longer ends above the domain** (GH #140). A value above the end of the domain
+  raised the end point; it is now set to the end of the domain.
 - **Elastic methods were wrong on unevenly spaced `argvals`** (GH #139). Many steps took the grid as
   even, as fdasrvf and fdasrsf do. For three identical curves on `t = u²` the Karcher mean was off by
   more than the height of the curve and the warps by half the domain; now the warps are the identity
