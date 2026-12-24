@@ -16,6 +16,11 @@
 //! (bit-identical, so pruning stays exact on the new default). Paths without a
 //! `WarpOptimConfig` (partial matching, geodesic) are re-pinned in
 //! [`NO_CONFIG_EXPECTED`].
+//!
+//! GH #139 changed Karcher means on uneven grids (the centring took the grid as
+//! even), so the ten `karcher*/nonuni` and `nd_karcher/nonuni` rows were recorded
+//! again. Each table is checked with pruning on and off, so the new rows are also
+//! those of the unpruned fill.
 
 #![allow(clippy::field_reassign_with_default)]
 
@@ -183,14 +188,14 @@ const CLASSIC_1D_EXPECTED: &[(&str, u64)] = &[
     ("pair_banded/nonuni/lam=0", 0xa202_4914_7205_0b07),
     ("self_dm/nonuni/lam=0", 0xe6e7_5dc9_eb41_b6f5),
     ("self_dm_band/nonuni/lam=0", 0x42ef_29c6_deb6_2369),
-    ("karcher/nonuni/lam=0", 0xa177_4508_9f78_6281),
-    ("karcher_band/nonuni/lam=0", 0x6409_8f2f_5acc_ee28),
+    ("karcher/nonuni/lam=0", 0x4f72_adca_4b05_1b32),
+    ("karcher_band/nonuni/lam=0", 0x20b1_485b_230a_5b7e),
     ("pair/nonuni/lam=0.25", 0x6229_75cf_d35e_4273),
     ("pair_banded/nonuni/lam=0.25", 0x2485_7e99_2bd0_de58),
     ("self_dm/nonuni/lam=0.25", 0xcab3_a295_1712_4465),
     ("self_dm_band/nonuni/lam=0.25", 0xe223_a9c6_498e_318d),
-    ("karcher/nonuni/lam=0.25", 0x585c_029c_43e9_4f4a),
-    ("karcher_band/nonuni/lam=0.25", 0x7e1d_35b4_945e_89e3),
+    ("karcher/nonuni/lam=0.25", 0xcc80_0fee_e571_6586),
+    ("karcher_band/nonuni/lam=0.25", 0x049e_8a0b_0233_4faf),
 ];
 
 /// The classic 1-D probes: the plain functions (`cfg = None`) or their
@@ -251,11 +256,21 @@ fn unpruned_default() -> WarpOptimConfig {
     c
 }
 
+fn unpruned_legacy() -> WarpOptimConfig {
+    let mut c = WarpOptimConfig::legacy();
+    c.dp_prune = false;
+    c
+}
+
 #[test]
 fn classic_1d_paths_bit_identical_to_unpruned() {
     // Pre-#102 (unpruned, 35-move) hashes through the legacy DP, pruned.
     check_all(
         &classic_1d_probes(Some(&WarpOptimConfig::legacy())),
+        CLASSIC_1D_EXPECTED,
+    );
+    check_all(
+        &classic_1d_probes(Some(&unpruned_legacy())),
         CLASSIC_1D_EXPECTED,
     );
     // The plain functions run the default DP, bit-identical to its unpruned fill.
@@ -303,16 +318,16 @@ const CONFIG_EXPECTED: &[(&str, u64)] = &[
     ("cross_dm/rbfgs_l2gam/uni", 0xe102_83d8_820b_01fe),
     ("pair/l2gam/nonuni", 0x6cb5_daf0_08dc_ade6),
     ("cross_dm/l2gam/nonuni", 0x3b4a_5b9f_84be_1a29),
-    ("karcher/l2gam/nonuni", 0x18f8_7ba0_fd25_6d50),
+    ("karcher/l2gam/nonuni", 0x97dd_b380_50c2_ea9e),
     ("pair/l2psi/nonuni", 0x3777_dfe1_1d1a_810e),
     ("cross_dm/l2psi/nonuni", 0x95b5_8a0d_f715_2912),
-    ("karcher/l2psi/nonuni", 0x0133_8a05_31aa_115e),
+    ("karcher/l2psi/nonuni", 0xfe0a_9975_a27b_e5e7),
     ("pair/dp2/nonuni", 0xdea6_eab9_e692_a26f),
     ("cross_dm/dp2/nonuni", 0x22a4_305b_4584_df81),
-    ("karcher/dp2/nonuni", 0x6a56_daf8_ff11_d551),
+    ("karcher/dp2/nonuni", 0x140c_75b8_2193_e86d),
     ("pair/scl3/nonuni", 0x9983_0e7f_7618_b476),
     ("cross_dm/scl3/nonuni", 0x20bd_adb4_8a6c_a95e),
-    ("karcher/scl3/nonuni", 0x0b2d_e109_e2eb_b44a),
+    ("karcher/scl3/nonuni", 0x4cd7_64a3_ddc0_adb8),
     ("pair/rbfgs_l2psi/nonuni", 0x4242_b998_c802_d37d),
     ("cross_dm/rbfgs_l2psi/nonuni", 0xdd73_1b68_cc74_83c8),
     ("pair/rbfgs_l2gam/nonuni", 0x4bcc_6f6c_0b80_b627),
@@ -433,9 +448,9 @@ const OTHER_EXPECTED: &[(&str, u64)] = &[
     ("nd_pair/uni/lam=0.2", 0x05f7_7954_3ba2_fc5c),
     ("nd_karcher/uni/lam=0.2", 0xd888_f75f_9090_e464),
     ("nd_pair/nonuni/lam=0", 0xa145_3632_96e1_6d5d),
-    ("nd_karcher/nonuni/lam=0", 0xc1d0_04a1_b0f2_d6ac),
+    ("nd_karcher/nonuni/lam=0", 0x3fa2_fb4b_43f1_ae21),
     ("nd_pair/nonuni/lam=0.2", 0x2258_252c_8be4_4e82),
-    ("nd_karcher/nonuni/lam=0.2", 0xbbef_cf77_b5c6_67e3),
+    ("nd_karcher/nonuni/lam=0.2", 0x093e_5707_7d9e_6793),
     ("curve_shape/open", 0x44d6_71d2_a615_c103),
     ("curve_shape/open_pen", 0x829a_33c9_de5f_4ec9),
     ("curve_shape/closed", 0x5a58_5024_cd43_cb5b),
@@ -638,6 +653,7 @@ fn other_dp_paths_bit_identical_to_unpruned() {
         &other_probes(Some(&WarpOptimConfig::legacy())),
         OTHER_EXPECTED,
     );
+    check_all(&other_probes(Some(&unpruned_legacy())), OTHER_EXPECTED);
     let plain = other_probes(None);
     assert_eq!(plain, other_probes(Some(&WarpOptimConfig::default())));
     assert_eq!(plain, other_probes(Some(&unpruned_default())));

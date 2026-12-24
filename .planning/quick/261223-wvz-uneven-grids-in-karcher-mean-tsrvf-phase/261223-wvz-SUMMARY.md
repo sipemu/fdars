@@ -9,8 +9,10 @@ On uneven `argvals` the Karcher mean, TSRVF, phase distance and everything built
 because many steps took the grid as even. They now use the time points. On even grids, also those
 that are even only up to rounding, every result is bit-identical.
 
-**Open decision: three existing tests fail** because they pin wrong uneven-grid results, see
-"Conflicts with existing tests".
+**Resolved after review:** three existing tests pinned wrong uneven-grid results, see "Conflicts with
+existing tests". Their ten rows were recorded again, and every table is now also checked with pruning
+off. Afterwards all tests pass: 4514 with `linalg`, 4499 with default features (without doc tests), and Rust
+1.87 with `linalg` compiles. Follow-up issues: #141, #142, #143.
 
 ## Method
 
