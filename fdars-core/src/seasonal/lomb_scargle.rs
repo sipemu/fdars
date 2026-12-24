@@ -1,6 +1,7 @@
 use std::f64::consts::PI;
 
 use super::checks::check_series;
+use super::lomb_grid::{lomb_scargle_on_grid, FrequencyGrid};
 use crate::error::FdarError;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
@@ -29,6 +30,14 @@ pub struct LombScargleResult {
     /// Significance level (1 - FAP)
     pub significance: f64,
 }
+
+/// An automatic grid with more frequencies than this is evaluated with FFTs.
+///
+/// Up to here the direct sums are used, so that these results keep their bits.
+const MAX_DIRECT_FREQUENCIES: usize = 10_000;
+
+/// Largest automatic frequency grid, about 1 GB of memory.
+const MAX_GRID_FREQUENCIES: usize = 1 << 24;
 
 /// Failure value: no peak.
 fn no_peak() -> LombScargleResult {
@@ -63,13 +72,21 @@ fn no_peak() -> LombScargleResult {
 /// * `times` - Observation times (not necessarily evenly spaced)
 /// * `values` - Observed values at each time
 /// * `frequencies` - Optional frequencies to evaluate (cycles per unit time).
-///   If None, automatically generates a frequency grid. **It has at most 10000 frequencies from the
-///   lowest one up.** With the default factors a series of more than about 5000 values
-///   is therefore not searched up to `nyquist_factor`: give `frequencies` or a smaller `oversampling`.
+///   If None, automatically generates a grid from one cycle over the time span up to
+///   `nyquist_factor`, in steps of `1 / (oversampling * time span)`. A peak is about `1 / time span`
+///   wide, so that the default grid cannot step over one. The whole range is
+///   searched for any length of the series.
 /// * `oversampling` - Oversampling factor for auto-generated frequency grid.
 ///   Default: 4.0. Higher values give finer frequency resolution.
 /// * `nyquist_factor` - Maximum frequency as multiple of pseudo-Nyquist.
 ///   Default: 1.0.
+///
+/// # Cost
+/// Given frequencies and automatic grids of up to 10000 frequencies (about 5000 values with the
+/// default factors) use direct sums, `O(n * frequencies)`. Longer grids use FFTs, `O(n + F log F)`
+/// for `F` frequencies, and agree with the direct sums up to rounding errors. An automatic grid of more
+/// than 2^24 frequencies (8 million values with the default factors) is not computed and gives a
+/// NaN peak: pass `frequencies` or a smaller factor.
 ///
 /// # Returns
 /// `LombScargleResult` with power spectrum and significance estimates.
@@ -88,6 +105,12 @@ fn no_peak() -> LombScargleResult {
 ///
 /// let result = lomb_scargle(&times, &values, None, None, None);
 /// assert!((result.peak_period - period).abs() < 0.2);
+///
+/// // A short period in a long series
+/// let times: Vec<f64> = (0..12000).map(f64::from).collect();
+/// let values: Vec<f64> = times.iter().map(|&t| (2.0 * PI * t / 2.5).sin()).collect();
+/// let result = lomb_scargle(&times, &values, None, None, None);
+/// assert!((result.peak_period - 2.5).abs() < 1e-3);
 /// ```
 pub fn lomb_scargle(
     times: &[f64],
@@ -106,8 +129,8 @@ pub fn lomb_scargle(
 ///
 /// - [`FdarError::InvalidDimension`] if there are fewer than 3 times, `values` has a different length
 ///   or `frequencies` is empty.
-/// - [`FdarError::InvalidParameter`] if an input is not finite, all times are equal, or a factor
-///   is not positive.
+/// - [`FdarError::InvalidParameter`] if an input is not finite, all times are equal, a factor
+///   is not positive, or the automatic grid would have more than 2^24 frequencies.
 pub fn try_lomb_scargle(
     times: &[f64],
     values: &[f64],
@@ -130,48 +153,42 @@ pub fn try_lomb_scargle(
     }
     check_positive(oversampling.unwrap_or(4.0), "oversampling")?;
     check_positive(nyquist_factor.unwrap_or(1.0), "nyquist_factor")?;
-    Ok(compute_lomb_scargle(
-        times,
-        values,
-        frequencies,
-        oversampling,
-        nyquist_factor,
-    ))
+    let (freqs, grid) = match frequencies {
+        Some(f) => (f.to_vec(), None),
+        None => {
+            let grid = ls_grid(
+                times,
+                oversampling.unwrap_or(4.0),
+                nyquist_factor.unwrap_or(1.0),
+            )?;
+            (grid.frequencies(), Some(grid))
+        }
+    };
+    Ok(compute_lomb_scargle(times, values, freqs, grid))
 }
 
+/// Periodogram at `freqs`, which are the frequencies of `grid` if there is one.
 fn compute_lomb_scargle(
     times: &[f64],
     values: &[f64],
-    frequencies: Option<&[f64]>,
-    oversampling: Option<f64>,
-    nyquist_factor: Option<f64>,
+    freqs: Vec<f64>,
+    grid: Option<FrequencyGrid>,
 ) -> LombScargleResult {
     let n = times.len();
     // Compute mean and variance
     let mean_y: f64 = values.iter().sum::<f64>() / n as f64;
     let var_y: f64 = values.iter().map(|&y| (y - mean_y).powi(2)).sum::<f64>() / (n - 1) as f64;
 
-    // Generate frequency grid if not provided
-    let freq_vec: Vec<f64>;
-    let freqs = if let Some(f) = frequencies {
-        f
-    } else {
-        freq_vec = generate_ls_frequencies(
-            times,
-            oversampling.unwrap_or(4.0),
-            nyquist_factor.unwrap_or(1.0),
-        );
-        &freq_vec
-    };
-
     // Compute Lomb-Scargle power at each frequency
-    let mut power = Vec::with_capacity(freqs.len());
-
-    for &freq in freqs {
-        let omega = 2.0 * PI * freq;
-        let p = lomb_scargle_single_freq(times, values, mean_y, var_y, omega);
-        power.push(p);
-    }
+    let power: Vec<f64> = match grid {
+        Some(g) if g.count > MAX_DIRECT_FREQUENCIES => {
+            lomb_scargle_on_grid(times, values, mean_y, var_y, g)
+        }
+        _ => freqs
+            .iter()
+            .map(|&freq| lomb_scargle_single_freq(times, values, mean_y, var_y, 2.0 * PI * freq))
+            .collect(),
+    };
 
     // Find peak
     let (peak_idx, &peak_power) = power
@@ -198,7 +215,7 @@ fn compute_lomb_scargle(
         .collect();
 
     LombScargleResult {
-        frequencies: freqs.to_vec(),
+        frequencies: freqs,
         periods,
         power,
         peak_period,
@@ -261,18 +278,19 @@ pub(super) fn lomb_scargle_single_freq(
     0.5 * (sc * sc / css + ss * ss / sss) / var_y
 }
 
-/// Generate frequency grid for Lomb-Scargle.
+/// Automatic frequency grid for Lomb-Scargle.
 ///
-/// The grid spans from 1/T_total to f_nyquist with oversampling.
-pub(super) fn generate_ls_frequencies(
+/// The grid spans from 1/T_total to at least `nyquist_factor` times f_nyquist with oversampling.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidParameter`] if it would have more than [`MAX_GRID_FREQUENCIES`] frequencies.
+fn ls_grid(
     times: &[f64],
     oversampling: f64,
     nyquist_factor: f64,
-) -> Vec<f64> {
+) -> Result<FrequencyGrid, FdarError> {
     let n = times.len();
-    if n < 2 {
-        return vec![0.0];
-    }
 
     // Time span
     let t_min = times.iter().copied().fold(f64::INFINITY, f64::min);
@@ -292,11 +310,36 @@ pub(super) fn generate_ls_frequencies(
     // Frequency resolution with oversampling
     let df = f_min / oversampling;
 
-    // Generate frequency grid
-    let n_freq = ((f_max - f_min) / df).ceil() as usize + 1;
-    let n_freq = n_freq.min(10000); // Cap to prevent memory issues
+    let steps = ((f_max - f_min) / df).ceil();
+    if steps.is_nan() || steps >= MAX_GRID_FREQUENCIES as f64 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "oversampling",
+            message: format!(
+                "the automatic grid would have {steps} frequencies, more than {MAX_GRID_FREQUENCIES}: \
+                 use a smaller oversampling or nyquist_factor, or pass the frequencies to lomb_scargle"
+            ),
+        });
+    }
+    Ok(FrequencyGrid {
+        start: f_min,
+        step: df,
+        count: steps as usize + 1,
+    })
+}
 
-    (0..n_freq).map(|i| f_min + i as f64 * df).collect()
+/// The frequencies of the automatic grid.
+#[cfg(test)]
+pub(super) fn generate_ls_frequencies(
+    times: &[f64],
+    oversampling: f64,
+    nyquist_factor: f64,
+) -> Vec<f64> {
+    if times.len() < 2 {
+        return vec![0.0];
+    }
+    ls_grid(times, oversampling, nyquist_factor)
+        .expect("a grid of a test is small")
+        .frequencies()
 }
 
 /// Estimate number of independent frequencies (for FAP calculation).
@@ -360,7 +403,7 @@ pub(super) fn lomb_scargle_fap(power: f64, n_indep: usize, _n_data: usize) -> f6
 /// * `oversampling` - Oversampling factor. Default: 4.0
 /// * `nyquist_factor` - Maximum frequency multiplier. Default: 1.0
 ///
-/// The frequency grid has at most 10000 frequencies (see [`lomb_scargle`]).
+/// The frequency grid is the automatic one of [`lomb_scargle`].
 ///
 /// # Returns
 /// `LombScargleResult` computed from the mean curve.
@@ -380,8 +423,8 @@ pub fn lomb_scargle_fdata(
 ///
 /// - [`FdarError::InvalidDimension`] if there are no curves, fewer than 3 points or `argvals` has a
 ///   different length than the curves.
-/// - [`FdarError::InvalidParameter`] if an input is not finite, all points are equal, or a
-///   factor is not positive.
+/// - [`FdarError::InvalidParameter`] if an input is not finite, all points are equal, a
+///   factor is not positive, or the grid would have more than 2^24 frequencies.
 pub fn try_lomb_scargle_fdata(
     data: &FdMatrix,
     argvals: &[f64],

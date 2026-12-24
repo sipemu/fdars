@@ -26,6 +26,7 @@ mod autoperiod;
 mod change;
 mod checks;
 mod hilbert;
+mod lomb_grid;
 mod lomb_scargle;
 mod matrix_profile;
 mod peak;

@@ -135,6 +135,13 @@ Changed below).
     covariates this only holds on average. The docs of `generic_shap_values` said that the values
     converge to the exact ones, which is true only for linear models. The values are unchanged; use
     `generic_exact_shap_values`.
+- **`lomb_scargle` searches the whole frequency range of long series** (GH #153). The automatic grid stopped
+  after 10000 frequencies, so that a series of more than about 5000 values was not searched up to
+  `nyquist_factor`: 12000 values with a period of 2.5 could give 50. Longer grids now use FFTs,
+  which also makes them faster (12000 values: 0.02 s instead of 3 s). The false alarm
+  probability of these series counts all frequencies. Grids of up to 10000 frequencies and given
+  `frequencies` have the same bits. An automatic grid of more than 2^24 frequencies (8 million values, or
+  a very large `oversampling`) is an error in `try_lomb_scargle` and gives a NaN peak, instead of being cut.
 
 ## [0.50.0] - 2026-12-24
 
