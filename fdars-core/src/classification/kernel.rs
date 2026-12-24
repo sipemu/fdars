@@ -93,13 +93,15 @@ pub(super) fn bandwidth_candidates(dists: &[f64], n: usize) -> Vec<f64> {
         return Vec::new();
     }
     crate::helpers::sort_nan_safe(&mut all_dists);
+    // Distances this small are rounding errors.
+    let limit = 1e-15 * all_dists.last().map_or(1.0, |d| d.min(1.0));
 
     (1..=20)
         .map(|p| {
             let idx = (f64::from(p) / 20.0 * (all_dists.len() - 1) as f64) as usize;
             all_dists[idx.min(all_dists.len() - 1)]
         })
-        .filter(|&h| h > 1e-15)
+        .filter(|&h| h > limit)
         .collect()
 }
 
@@ -118,13 +120,7 @@ fn loo_accuracy_for_bandwidth(dists: &[f64], labels: &[usize], g: usize, n: usiz
     correct as f64 / n as f64
 }
 
-/// Gaussian kernel: exp(-d²/(2h²)).
-pub(super) fn gaussian_kernel(dist: f64, h: f64) -> f64 {
-    if h < 1e-15 {
-        return 0.0;
-    }
-    (-dist * dist / (2.0 * h * h)).exp()
-}
+pub(super) use crate::helpers::gaussian_kernel;
 
 /// Nonparametric kernel classifier for functional data with optional scalar covariates.
 ///
@@ -429,7 +425,7 @@ fn kernel_classify_loo(
     h_func: f64,
     h_scalar: f64,
 ) -> Result<Vec<usize>, usize> {
-    let scalar_dists = scalar_dists.filter(|_| h_scalar > 1e-15);
+    let scalar_dists = scalar_dists.filter(|_| h_scalar > 0.0);
     (0..n)
         .map(|i| {
             let func = |j: usize| func_dists[i * n + j];

@@ -25,7 +25,7 @@ use crate::error::FdarError;
 use crate::fpca_variants::gaussian_smooth_cov;
 use crate::grid::fpca_weights;
 use crate::irreg_fdata::kernels::kernel_gaussian;
-use crate::irreg_fdata::smoothing::sym_cov_irreg;
+use crate::irreg_fdata::smoothing::{distant_cov, sym_cov_irreg, weighted_mean, CenteredPoints};
 use crate::irreg_fdata::{mean_irreg, IrregFdata, KernelType};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
@@ -273,7 +273,15 @@ fn cross_cov_surface(
                     }
                 }
             }
-            data[si + ti * ns] = if sum_w > 0.0 { sum_p / sum_w } else { f64::NAN };
+            data[si + ti * ns] = weighted_mean(sum_p, sum_w, || {
+                let points = |offsets, argvals, centered| CenteredPoints {
+                    offsets,
+                    argvals,
+                    centered,
+                };
+                let (p, q) = (points(off_p, t_p, c_p), points(off_q, t_q, c_q));
+                distant_cov(p, q, (s, t), bandwidth)
+            });
         }
     }
     FdMatrix::from_column_major(data, ns, nt).expect("dimension invariant: ns*nt")

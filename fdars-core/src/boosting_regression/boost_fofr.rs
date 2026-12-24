@@ -53,7 +53,7 @@
 
 use super::{BoostFofrResult, BoostingConfig};
 use crate::error::FdarError;
-use crate::linalg::{cholesky_factor, cholesky_forward_back};
+use crate::linalg::{add_common_ridge, cholesky_factor, cholesky_forward_back};
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 
@@ -251,9 +251,7 @@ fn boost_fofr_build_learners(
         }
 
         // Ridge jitter ε·I for numerical stability (T-43-02a)
-        for i in 0..k {
-            sts[i * k + i] += 1e-10;
-        }
+        add_common_ridge(&mut sts, k, n, 1e-10);
 
         let l = cholesky_factor(&sts, k).map_err(|e| FdarError::ComputationFailed {
             operation: "boost_fofr score-space Cholesky",

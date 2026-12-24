@@ -234,7 +234,7 @@ fn check_no_constant_predictor(predictors: &FdMatrix) -> Result<(), FdarError> {
             .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &v| {
                 (lo.min(v), hi.max(v))
             });
-        let scale = lo.abs().max(hi.abs()).max(1.0);
+        let scale = lo.abs().max(hi.abs());
         if col.len() > 1 && (hi - lo) <= 1e-12 * scale {
             return Err(FdarError::InvalidParameter {
                 parameter: "predictors",

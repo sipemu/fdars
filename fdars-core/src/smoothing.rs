@@ -45,13 +45,13 @@ fn get_kernel(kernel_type: &str) -> fn(f64) -> f64 {
 
 /// A kernel, and whether it is zero outside `[-1, 1]`.
 #[derive(Clone, Copy)]
-struct Kernel {
+pub(crate) struct Kernel {
     weight: fn(f64) -> f64,
     compact: bool,
 }
 
 impl Kernel {
-    fn new(kernel_type: &str) -> Self {
+    pub(crate) fn new(kernel_type: &str) -> Self {
         let name = kernel_type.to_lowercase();
         Self {
             weight: get_kernel(kernel_type),
@@ -99,7 +99,7 @@ impl Kernel {
 }
 
 /// Sums of weights below this are not used directly, because products of them can underflow.
-const SMALLEST_WEIGHT_SUM: f64 = 1e-100;
+pub(crate) const SMALLEST_WEIGHT_SUM: f64 = 1e-100;
 
 /// Relative weight below which a point counts as outside the window of a compact kernel. A point on
 /// the edge has weight 0 or, by rounding, about 1e-16.
@@ -191,7 +191,7 @@ fn fit_from_log_weights(
 }
 
 /// Nadaraya-Watson estimate at `x0`. `None` if no observation is in the window of a compact kernel.
-fn nadaraya_watson_at(
+pub(crate) fn nadaraya_watson_at(
     x: &[f64],
     y: &[f64],
     x0: f64,
@@ -560,43 +560,46 @@ fn eliminate_below(a: &mut [f64], b: &mut [f64], p: usize, pivot_row: usize) {
     }
 }
 
-fn forward_eliminate(a: &mut [f64], b: &mut [f64], p: usize) {
+/// Returns which pivots are more than rounding errors, relative to the size `sizes[i]` of row and
+/// column `i`.
+fn forward_eliminate(a: &mut [f64], b: &mut [f64], p: usize, sizes: &[f64]) -> Vec<bool> {
+    let limit = crate::linalg::rounding_level(p);
+    let mut row_sizes = sizes.to_vec();
+    let mut used = vec![true; p];
     for i in 0..p {
         let max_idx = find_pivot(a, p, i);
         if max_idx != i {
             swap_rows(a, b, p, i, max_idx);
+            row_sizes.swap(i, max_idx);
         }
 
-        if a[i * p + i].abs() < 1e-10 {
+        if a[i * p + i].abs() <= limit * row_sizes[i] * sizes[i] {
+            used[i] = false;
             continue;
         }
 
         eliminate_below(a, b, p, i);
     }
+    used
 }
 
-/// Back substitution for an upper-triangular system.
-fn back_substitute(a: &[f64], b: &[f64], p: usize) -> Vec<f64> {
+/// Back substitution for an upper-triangular system. Coefficients without a usable pivot are 0.
+fn back_substitute(a: &[f64], b: &[f64], p: usize, used: &[bool]) -> Vec<f64> {
     let mut coefs = vec![0.0; p];
     for i in (0..p).rev() {
         let mut sum = b[i];
         for j in (i + 1)..p {
             sum -= a[i * p + j] * coefs[j];
         }
-        if a[i * p + i].abs() > 1e-10 {
+        if used[i] {
             coefs[i] = sum / a[i * p + i];
         }
     }
     coefs
 }
 
-fn solve_gaussian(a: &mut [f64], b: &mut [f64], p: usize) -> Vec<f64> {
-    forward_eliminate(a, b, p);
-    back_substitute(a, b, p)
-}
-
 /// Coefficients of a system of which only the first `determined` columns are independent. The others
-/// get 0. The steps are those of [`solve_gaussian`], without its absolute limits for the pivots.
+/// get 0. The steps are those of [`solve_normal_equations`], without its limits for the pivots.
 fn solve_leading(a: &mut [f64], b: &mut [f64], p: usize, determined: usize) -> Vec<f64> {
     for i in 0..determined {
         let max_idx = find_pivot(a, p, i);
@@ -616,13 +619,15 @@ fn solve_leading(a: &mut [f64], b: &mut [f64], p: usize, determined: usize) -> V
     coefs
 }
 
-/// Solve a linear system Ax = b via Gaussian elimination with partial pivoting.
+/// Solve normal equations `Ax = b` via Gaussian elimination with partial pivoting.
 ///
-/// Public wrapper for use by other modules (e.g., `fregre_basis_cv`).
-/// `a` is a p×p matrix in row-major order, `b` is the RHS vector of length p.
-/// Both are modified in place.
-pub(crate) fn solve_gaussian_pub(a: &mut [f64], b: &mut [f64], p: usize) -> Vec<f64> {
-    solve_gaussian(a, b, p)
+/// `a` is a symmetric positive semidefinite p×p matrix, `b` the right-hand side. Both are modified in
+/// place. The coefficient of a column that depends on the others is 0. Whether it does is decided
+/// relative to the diagonal of `a`, so the units of the columns do not matter (GH #152).
+pub(crate) fn solve_normal_equations(a: &mut [f64], b: &mut [f64], p: usize) -> Vec<f64> {
+    let sizes: Vec<f64> = (0..p).map(|i| a[i * p + i].abs().sqrt()).collect();
+    let used = forward_eliminate(a, b, p, &sizes);
+    back_substitute(a, b, p, &used)
 }
 
 /// Local polynomial regression smoother.

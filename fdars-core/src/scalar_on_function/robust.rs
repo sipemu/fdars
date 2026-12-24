@@ -282,11 +282,13 @@ enum RobustType {
 }
 
 /// Compute IRLS weights from residuals.
-fn compute_weights(residuals: &[f64], robust_type: &RobustType) -> Vec<f64> {
+///
+/// `l1_floor` is the smallest absolute residual of [`RobustType::L1`].
+fn compute_weights(residuals: &[f64], robust_type: &RobustType, l1_floor: f64) -> Vec<f64> {
     match robust_type {
         RobustType::L1 => residuals
             .iter()
-            .map(|&r| 1.0 / r.abs().max(L1_EPS))
+            .map(|&r| 1.0 / r.abs().max(l1_floor))
             .collect(),
         RobustType::Huber(k) => residuals
             .iter()
@@ -322,13 +324,17 @@ fn fregre_robust_irls(
     let fpca = fdata_to_pc(data, ncomp, argvals)?;
 
     // Step 2: Build design matrix [1, scores, scalar_covariates]
-    let design = build_design_matrix(&fpca.scores, ncomp, scalar_covariates, n);
+    let mut design = build_design_matrix(&fpca.scores, ncomp, scalar_covariates, n);
+    super::clear_rounding_scores(&mut design, 1, &fpca, ncomp);
     let p_total = design.ncols();
 
     // Step 3: Initialize with OLS solution
     let mut coeffs = ols_init(&design, y)?;
 
     // Step 4: IRLS loop
+    let y_mean = y.iter().sum::<f64>() / n as f64;
+    let y_variance = y.iter().map(|v| (v - y_mean).powi(2)).sum::<f64>() / n as f64;
+    let l1_floor = L1_EPS * crate::linalg::small_unit(y_variance).sqrt();
     let mut iterations = 0;
     let mut converged = false;
     let mut weights = vec![1.0; n];
@@ -339,7 +345,7 @@ fn fregre_robust_irls(
         let residuals: Vec<f64> = y.iter().zip(&fitted).map(|(&yi, &yh)| yi - yh).collect();
 
         // Compute weights
-        weights = compute_weights(&residuals, &robust_type);
+        weights = compute_weights(&residuals, &robust_type, l1_floor);
 
         // Solve weighted least squares
         let new_coeffs = wls_solve(&design, y, &weights)?;
@@ -364,7 +370,7 @@ fn fregre_robust_irls(
         .collect();
 
     // Recompute final weights from final residuals
-    weights = compute_weights(&residuals, &robust_type);
+    weights = compute_weights(&residuals, &robust_type, l1_floor);
 
     let (r_squared, _) = compute_r_squared(y, &residuals, p_total);
 

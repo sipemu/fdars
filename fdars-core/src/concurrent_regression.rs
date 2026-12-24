@@ -20,6 +20,7 @@
 
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
+use crate::linalg::small_unit;
 use crate::matrix::FdMatrix;
 use crate::smoothing;
 #[cfg(feature = "parallel")]
@@ -123,6 +124,26 @@ fn validate_concurrent_inputs(
     Ok((n, m, p))
 }
 
+/// Factors for the ridge of the intercept (1) and of each predictor: [`small_unit`] of its variance
+/// across curves, averaged over the grid. The scale is that of the whole predictor, so that the
+/// ridge still acts at points where all curves are near 0.
+fn predictor_ridge_units(predictors: &[FdMatrix]) -> Vec<f64> {
+    let variance = |x: &FdMatrix| {
+        let (n, m) = x.shape();
+        let ss: f64 = (0..m)
+            .map(|j| {
+                let column = x.column(j);
+                let mean = column.iter().sum::<f64>() / n as f64;
+                column.iter().map(|v| (v - mean).powi(2)).sum::<f64>()
+            })
+            .sum();
+        ss / (n * m) as f64
+    };
+    std::iter::once(1.0)
+        .chain(predictors.iter().map(|x| small_unit(variance(x))))
+        .collect()
+}
+
 /// Solve the OLS normal equations at one grid column `j`.
 ///
 /// Returns `(raw_intercept_j, raw_beta_j)`.
@@ -131,9 +152,9 @@ fn compute_ols_column(
     predictors: &[FdMatrix],
     j: usize,
     n: usize,
-    q: usize,
+    ridge_units: &[f64],
 ) -> (f64, Vec<f64>) {
-    let p = q - 1;
+    let q = ridge_units.len();
     let mut xtx = vec![0.0_f64; q * q];
     let mut xty = vec![0.0_f64; q];
     for i in 0..n {
@@ -150,12 +171,11 @@ fn compute_ols_column(
     }
     let eps = 1e-10 * (xtx[0] + 1.0);
     for d in 0..q {
-        xtx[d * q + d] += eps;
+        xtx[d * q + d] += eps * ridge_units[d];
     }
-    let coef = smoothing::solve_gaussian_pub(&mut xtx, &mut xty, q);
+    let coef = smoothing::solve_normal_equations(&mut xtx, &mut xty, q);
     let raw_intercept_j = coef[0];
     let raw_beta_j: Vec<f64> = coef[1..q].to_vec();
-    let _ = p; // consumed via coef[1..q]
     (raw_intercept_j, raw_beta_j)
 }
 
@@ -220,7 +240,8 @@ fn compute_concurrent_fitted(
 ///
 /// A small ridge regulariser (`eps = 1e-10 * (n + 1)`) is applied to the
 /// diagonal of each column's normal equations to prevent numerical blow-up
-/// when predictors are collinear at a grid point.
+/// when predictors are collinear at a grid point. For a predictor with a standard deviation below 0.1
+/// it is multiplied by the variance, so that the fit does not depend on the units of small predictors.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn concurrent_regression(
     response: &FdMatrix,
@@ -233,7 +254,7 @@ pub fn concurrent_regression(
     // 1. Input validation
     // ------------------------------------------------------------------
     let (n, m, p) = validate_concurrent_inputs(response, predictors, argvals, bandwidth)?;
-    let q = p + 1; // intercept + p slopes
+    let ridge_units = predictor_ridge_units(predictors);
 
     // Guard: with n <= p the per-column design matrix X_j ∈ R^{n×(p+1)} is
     // underdetermined (rank at most n < p+1). The ridge stabiliser is too
@@ -263,7 +284,7 @@ pub fn concurrent_regression(
     // 3. Step 1 — pointwise OLS at each grid column (parallelised)
     // ------------------------------------------------------------------
     let raw_cols: Vec<(f64, Vec<f64>)> = iter_maybe_parallel!(0..m)
-        .map(|j| compute_ols_column(response, predictors, j, n, q))
+        .map(|j| compute_ols_column(response, predictors, j, n, &ridge_units))
         .collect();
 
     // Serialise collected results into contiguous buffers.

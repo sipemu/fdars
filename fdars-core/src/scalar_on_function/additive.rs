@@ -1340,9 +1340,12 @@ pub fn variable_selection(
         let k_p = ncomp_per.min(np.min(mp).saturating_sub(1).max(1));
         let fpca_p = fdata_to_pc(pred, k_p, argvals)?;
         let k_actual = fpca_p.scores.ncols();
-        let group_scores: Vec<Vec<f64>> = (0..k_actual)
+        let mut group_scores: Vec<Vec<f64>> = (0..k_actual)
             .map(|k| (0..n).map(|i| fpca_p.scores[(i, k)]).collect())
             .collect();
+        for k in super::rounding_scores(&fpca_p, k_actual) {
+            group_scores[k].fill(0.0);
+        }
         score_groups.push(group_scores);
         fpcas.push(fpca_p);
     }
@@ -1802,7 +1805,7 @@ fn cd_group_ols_soft(group: &[Vec<f64>], partial: &[f64], k_g: usize, lambda: f6
     // Group-lasso soft threshold
     let norm_ols: f64 = beta_ols.iter().map(|&b| b * b).sum::<f64>().sqrt();
     let threshold = lambda * (k_g as f64).sqrt();
-    let scale = if norm_ols > 1e-15 {
+    let scale = if norm_ols > 0.0 {
         (1.0 - threshold / norm_ols).max(0.0)
     } else {
         0.0
@@ -1915,7 +1918,7 @@ fn group_lasso_cd(
                 let col_j: Vec<f64> = (0..n).map(|i| sc[(i, j)]).collect();
                 let xjxj: f64 = col_j.iter().map(|&v| v * v).sum();
                 let xjy: f64 = col_j.iter().zip(&partial_j).map(|(&x, &p)| x * p).sum();
-                let new_bj = if xjxj > 1e-15 { xjy / xjxj } else { 0.0 };
+                let new_bj = if xjxj > 0.0 { xjy / xjxj } else { 0.0 };
                 let delta = (new_bj - beta_scalar[j]).abs();
                 max_delta = max_delta.max(delta);
                 beta_scalar[j] = new_bj;
@@ -2071,6 +2074,12 @@ fn extract_perm_stat(fit: &FamResult, stat: PermTestStatistic) -> f64 {
             .map(|cf| cf.iter().map(|&v| v * v).sum::<f64>().sqrt())
             .sum::<f64>(),
     }
+}
+
+/// Whether values with this sum of squares around the mean differ by more than rounding errors, given
+/// their raw sum of squares.
+fn varies(centered: f64, raw: f64) -> bool {
+    centered > 1e-24 * raw
 }
 
 /// History-index scalar-on-function estimator.
@@ -2229,7 +2238,7 @@ pub fn history_index(
 
     // Compute a rough initial gamma: for each lag l, correlate x_lag[:,l] with y_centered
     // to get an initial signal for NW.
-    let gamma_signal: Vec<f64> = lag_grid
+    let lags: Vec<(f64, f64, f64)> = lag_grid
         .iter()
         .enumerate()
         .map(|(l, _)| {
@@ -2241,7 +2250,15 @@ pub fn history_index(
                 .zip(&y_centered)
                 .map(|(&x, &yc)| (x - x_mean) * yc)
                 .sum();
-            if xx > 1e-15 {
+            (xy, xx, x_col.iter().map(|v| v * v).sum::<f64>())
+        })
+        .collect();
+    let xx_max = lags.iter().map(|l| l.1).fold(0.0, f64::max);
+    let gamma_signal: Vec<f64> = lags
+        .iter()
+        .map(|&(xy, xx, raw)| {
+            // Lags at which the curves are constant up to rounding say nothing.
+            if xx > 1e-18 * xx_max && varies(xx, raw) {
                 xy / xx
             } else {
                 0.0
@@ -2269,7 +2286,11 @@ pub fn history_index(
     // Normalise gamma so that Σ_l gamma_l^2 * delta_u ≈ 1 (identifiability)
     let norm_sq: f64 = gamma_raw.iter().map(|&g| g * g).sum::<f64>() * delta_u;
     let norm = norm_sq.sqrt();
-    let gamma: Vec<f64> = if norm > 1e-15 {
+    // The slopes are of the size sd(y) / sd(x). A constant y has none.
+    let yy: f64 = y_centered.iter().map(|v| v * v).sum();
+    let y_varies = varies(yy, y.iter().map(|v| v * v).sum());
+    let slope_size = (config.window * yy / xx_max).sqrt();
+    let gamma: Vec<f64> = if y_varies && norm > 1e-15 * slope_size {
         gamma_raw.iter().map(|&g| g / norm).collect()
     } else {
         vec![1.0 / (n_lags as f64).sqrt(); n_lags]
@@ -2297,7 +2318,15 @@ pub fn history_index(
         .zip(y.iter())
         .map(|(&s, &yi)| (s - score_mean) * yi)
         .sum();
-    let slope = if sxx > 1e-15 { sxy / sxx } else { 0.0 };
+    // Sizes of the scores without cancellation between the lags.
+    let raw: f64 = x_lag
+        .iter()
+        .map(|x| {
+            let size = |(&g, &v): (&f64, &f64)| (g * v * delta_u).abs();
+            gamma.iter().zip(x).map(size).sum::<f64>().powi(2)
+        })
+        .sum();
+    let slope = if varies(sxx, raw) { sxy / sxx } else { 0.0 };
     let intercept = mu_y - slope * score_mean;
 
     let fitted_values: Vec<f64> = history_scores

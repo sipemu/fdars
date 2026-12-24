@@ -497,9 +497,16 @@ pub fn try_trapz<T: Scalar>(y: &[T], x: &[f64]) -> Result<T, FdarError> {
 /// This is the un-normalized version used by Nadaraya-Watson regression
 /// and kernel classification. For density estimation with normalization,
 /// see the smoothing module.
+///
+/// The result depends only on `d / h`, however small `h` is. It is 0 if `h` is 0 or negative.
 pub fn gaussian_kernel(d: f64, h: f64) -> f64 {
-    if h < 1e-15 {
+    if h <= 0.0 {
         return 0.0;
+    }
+    if h < 1e-15 {
+        // The squares can underflow.
+        let u = d / h;
+        return (-0.5 * u * u).exp();
     }
     (-d * d / (2.0 * h * h)).exp()
 }
@@ -538,13 +545,15 @@ pub fn bandwidth_candidates_from_dists(dists: &[f64], n: usize, n_quantiles: usi
         return Vec::new();
     }
 
+    // Distances this small are rounding errors.
+    let limit = 1e-15 * nonzero[nonzero.len() - 1].min(1.0);
     (1..=n_quantiles)
         .map(|q| {
             let p = q as f64 / (n_quantiles + 1) as f64;
             let idx = ((nonzero.len() as f64 * p) as usize).min(nonzero.len() - 1);
             nonzero[idx]
         })
-        .filter(|&h| h > 1e-15)
+        .filter(|&h| h > limit)
         .collect()
 }
 

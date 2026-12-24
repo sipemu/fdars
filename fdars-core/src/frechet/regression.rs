@@ -12,7 +12,7 @@ use super::{FrechetGlobalRegResult, FrechetLocalRegResult};
 use crate::error::FdarError;
 use crate::frechet::space::{signed_quantile_average, MetricSpace};
 use crate::helpers::{gaussian_kernel, NUMERICAL_EPS};
-use crate::linalg::{cholesky_factor, cholesky_forward_back, cholesky_solve};
+use crate::linalg::{cholesky_factor, cholesky_forward_back, cholesky_solve, small_unit};
 use crate::matrix::FdMatrix;
 
 /// Compute the Petersen–Müller global-linear regression weights for each `xout`
@@ -111,8 +111,10 @@ pub(crate) fn compute_local_weights(
     for v in mu2.iter_mut() {
         *v /= n as f64;
     }
+    // The local moments are of the size of the squared bandwidth.
+    let ridge = 1e-6 * small_unit(bandwidth * bandwidth);
     for j in 0..p {
-        mu2[j * p + j] += 1e-6;
+        mu2[j * p + j] += ridge;
     }
     let a_vec = cholesky_solve(&mu2, &mu1, p)?; // μ₂⁻¹ μ₁
 
@@ -169,7 +171,7 @@ fn compute_covariance_chol(
         *v /= denom;
     }
     for j in 0..p {
-        sigma[j * p + j] += 1e-6;
+        sigma[j * p + j] += 1e-6 * small_unit(sigma[j * p + j]);
     }
     let chol = cholesky_factor(&sigma, p)?;
     Ok((x_bar, chol))

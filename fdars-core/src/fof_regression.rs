@@ -128,7 +128,8 @@ fn fof_solve_coef_matrix(
     // double-FPCA regression; see Ivanescu et al. 2015).
     let ridge = 1e-8 * (0..ncomp_x).map(|k| xtx[k * ncomp_x + k]).sum::<f64>() / ncomp_x as f64;
     for k in 0..ncomp_x {
-        xtx[k * ncomp_x + k] += ridge.max(1e-12);
+        // Scores of constant curves are all 0.
+        xtx[k * ncomp_x + k] += if ridge > 0.0 { ridge } else { 1e-12 };
     }
     let l = cholesky_factor(&xtx, ncomp_x)?;
 

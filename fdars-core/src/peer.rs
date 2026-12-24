@@ -59,7 +59,7 @@ use crate::function_on_scalar::penalty_matrix;
 use crate::grid::fpca_weights;
 #[cfg(test)]
 use crate::helpers::simpsons_weights;
-use crate::linalg::{cholesky_factor, cholesky_forward_back, cholesky_solve};
+use crate::linalg::{add_common_ridge, cholesky_factor, cholesky_forward_back, cholesky_solve};
 use crate::matrix::FdMatrix;
 use nalgebra::DMatrix;
 
@@ -1078,9 +1078,7 @@ fn reml_init_alpha(yc: &[f64], z_null: &[f64], n: usize, s: usize) -> Vec<f64> {
             ztz_null[b * s + a] = sv;
         }
     }
-    for diag in 0..s {
-        ztz_null[diag * s + diag] += 1e-10;
-    }
+    add_common_ridge(&mut ztz_null, s, n, 1e-10);
     let zty_null: Vec<f64> = (0..s)
         .map(|col| (0..n).map(|i| z_null[i * s + col] * yc[i]).sum())
         .collect();
@@ -1272,9 +1270,7 @@ fn reml_gls_null_update(
     }
 
     // Add ridge for numerical stability
-    for diag in 0..s {
-        gls_lhs[diag * s + diag] += 1e-10;
-    }
+    add_common_ridge(&mut gls_lhs, s, n, 1e-10);
 
     cholesky_solve(&gls_lhs, &gls_rhs, s).unwrap_or_else(|_| alpha.to_vec())
 }

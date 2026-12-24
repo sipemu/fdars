@@ -200,6 +200,27 @@ Changed below).
     changes all fields of the result. In a simulation with the identity link the error for new curves fell from 0.98
     to 0.09.
   - **Changed results:** predictions ignored `ScalarOnShapeConfig::dp_lambda`.
+- **Results no longer depend on the units of the data through absolute limits** (GH #152).
+  - Regression on FPC scores (`fregre_lm`, `fregre_huber`, `fregre_l1`, `fregre_lm_multi`, `functional_logistic`, the functional
+    GLMs, cross-validation) and `fosr` rejected valid designs in small units as singular, such as 12 curves
+    in units of 1e-6 with 5 components, and accepted singular ones in large units. All Cholesky factorizations now
+    compare a pivot with its diagonal element (1e-12 of it). Components beyond the rank of the curves are singular in any units. A covariate
+    whose mean is more than about 1e6 times its standard deviation, such as a time stamp in seconds, can now be rejected;
+    centre it.
+  - `concurrent_regression`, `fregre_basis_cv`, `fof_regression`, `boost_fofr`, `fmm`, `lpeer`, `frechet_global_reg`,
+    `frechet_local_reg` and LIME gave wrong results for curves or covariates in small units, because a ridge or a pivot limit
+    was too large for them. Ridges are now multiplied by the mean square of a predictor if it is below 0.01 (for local
+    Fréchet regression: the squared bandwidth).
+  - `helpers::gaussian_kernel` was 0 for bandwidths below 1e-15. It now depends on `d / h` only. The bandwidths
+    that kernel regression and kernel classification try are no longer cut off at 1e-15 or 1e-10 either.
+  - `ssvd` did not smooth for bandwidths up to 1e-10, whatever the grid. Now only a bandwidth of 0 means no smoothing.
+  - The mixed models behind `fmm` and `lpeer` had lower limits for the variances that were wrong for curves in small units.
+  - `history_index` dropped lags with a sum of squares below 1e-15.
+  - `mean_irreg`, `cov_irreg`, `face_covariance` and `mface_covariance` lost digits at points about 21 to 38 bandwidths from the data, where the
+    Gaussian weights are close to underflow. NaN still means that there are no data near: all weights are 0.
+  - **Changed results** for data on usual scales: `functional_logistic` and the binomial GLM for perfectly separated classes,
+    which have no finite solution, run on instead of stopping at a limit, and their standard errors are then very large instead of NaN.
+    `lpeer` and mixed models with small covariates change by up to about 3e-9 (relative), since the ridge is smaller.
 
 ## [0.50.0] - 2026-12-24
 

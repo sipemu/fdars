@@ -1,5 +1,6 @@
 //! ALE (Accumulated Local Effects) and LIME helpers.
 
+use crate::linalg::small_unit;
 use crate::matrix::FdMatrix;
 use crate::scalar_on_function::{cholesky_factor, cholesky_forward_back};
 use rand::prelude::*;
@@ -174,8 +175,12 @@ pub(crate) fn compute_lime(
         }
     }
 
-    for j in 0..p {
-        ata[j * p + j] += 1e-10;
+    // The scores share the units of the curves. ata[0] is the sum of the weights.
+    let largest = (1..p).map(|j| ata[j * p + j]).fold(0.0, f64::max);
+    let ridge = 1e-10 * small_unit(largest / ata[0]);
+    ata[0] += 1e-10;
+    for j in 1..p {
+        ata[j * p + j] += ridge;
     }
 
     let l = cholesky_factor(&ata, p).ok()?;

@@ -603,6 +603,39 @@ pub(crate) fn build_design_matrix(
     design
 }
 
+/// Components whose scores are only rounding errors of the curves: the curves have fewer components.
+///
+/// Such a column is independent of the others, so [`cholesky_factor`] does not find it.
+fn rounding_scores(fpca: &crate::regression::FpcaResult, ncomp: usize) -> Vec<usize> {
+    let n = fpca.scores.nrows() as f64;
+    let ss: Vec<f64> = (0..ncomp)
+        .map(|k| fpca.scores.column(k).iter().map(|v| v * v).sum())
+        .collect();
+    let largest = ss.iter().copied().fold(0.0, f64::max);
+    let mean_ss: f64 = fpca
+        .mean
+        .iter()
+        .zip(&fpca.weights)
+        .map(|(v, w)| n * v * v * w)
+        .sum();
+    // Squares of 1e-10 and 1e-14.
+    let limit = (1e-20 * largest).max(1e-28 * mean_ss);
+    (0..ncomp).filter(|&k| ss[k] <= limit).collect()
+}
+
+/// Set the score columns of [`rounding_scores`] to 0 in a design matrix, in which they start at
+/// column `first`. The design is singular then.
+fn clear_rounding_scores(
+    design: &mut FdMatrix,
+    first: usize,
+    fpca: &crate::regression::FpcaResult,
+    ncomp: usize,
+) {
+    for k in rounding_scores(fpca, ncomp) {
+        design.column_mut(first + k).fill(0.0);
+    }
+}
+
 /// Recover functional coefficient β(t) = Σ_k γ_k φ_k(t).
 fn recover_beta_t(fpc_coeffs: &[f64], rotation: &FdMatrix, m: usize) -> Vec<f64> {
     let ncomp = fpc_coeffs.len();

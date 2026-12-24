@@ -115,6 +115,7 @@ fn build_multi_design(
                 design[(i, col_offset + k)] = s;
             }
         }
+        super::clear_rounding_scores(&mut design, col_offset, fpca, nc);
         col_offset += nc;
     }
     if let Some(sc) = scalar_covariates {

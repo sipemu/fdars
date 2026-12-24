@@ -280,7 +280,8 @@ pub fn functional_logistic_with_argvals(
 
     let ncomp = ncomp.min(n - 1).min(m);
     let fpca = fdata_to_pc(data, ncomp, argvals)?;
-    let design = build_design_matrix(&fpca.scores, ncomp, scalar_covariates, n);
+    let mut design = build_design_matrix(&fpca.scores, ncomp, scalar_covariates, n);
+    super::clear_rounding_scores(&mut design, 1, &fpca, ncomp);
 
     let max_iter = if max_iter == 0 { 25 } else { max_iter };
     let tol = if tol <= 0.0 { 1e-6 } else { tol };

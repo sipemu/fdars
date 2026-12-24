@@ -37,7 +37,7 @@ fn compute_penalized_ols(
             xtx[j * k + l] += lam * penalty[j * k + l];
         }
     }
-    crate::smoothing::solve_gaussian_pub(&mut xtx, &mut xty_vec, k)
+    crate::smoothing::solve_normal_equations(&mut xtx, &mut xty_vec, k)
 }
 
 /// Evaluate test-set MSE given OLS coefficients and test data.
@@ -234,6 +234,12 @@ pub fn fregre_basis_cv(
 // Nonparametric regression bandwidth CV (R's fregre.np.cv)
 // ---------------------------------------------------------------------------
 
+/// The largest distance if it is below 1, otherwise 1: factor for limits that are meant for distances
+/// around 1.
+pub(super) fn smallest_scale(sorted: &[f64]) -> f64 {
+    sorted.last().map_or(1.0, |&largest| largest.min(1.0))
+}
+
 /// Build default bandwidth grid from 20 quantiles of pairwise distances.
 fn select_default_bandwidth_grid(func_dists: &[f64], n: usize) -> Result<Vec<f64>, FdarError> {
     let mut nonzero: Vec<f64> = Vec::new();
@@ -257,7 +263,7 @@ fn select_default_bandwidth_grid(func_dists: &[f64], n: usize) -> Result<Vec<f64
         .map(|qi| {
             let q = 0.05 + 0.90 * f64::from(qi - 1) / 19.0;
             let idx = ((nonzero.len() as f64 * q) as usize).min(nonzero.len() - 1);
-            nonzero[idx].max(1e-10)
+            nonzero[idx].max(1e-10 * smallest_scale(&nonzero))
         })
         .collect())
 }

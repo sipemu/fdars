@@ -6,6 +6,7 @@ use crate::helpers::{lp_order_is_valid, max_abs_nan, validate_lp_order};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::new_data::nan_matrix;
+use crate::smoothing::SMALLEST_WEIGHT_SUM;
 use crate::{iter_maybe_parallel, slice_maybe_parallel};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -121,6 +122,77 @@ pub fn norm_lp_irreg(ifd: &IrregFdata, p: f64) -> Vec<f64> {
 // Covariance Estimation
 // =============================================================================
 
+/// The points of all curves with their centered values.
+#[derive(Clone, Copy)]
+pub(super) struct CenteredPoints<'a> {
+    pub(super) offsets: &'a [usize],
+    pub(super) argvals: &'a [f64],
+    pub(super) centered: &'a [f64],
+}
+
+impl<'a> CenteredPoints<'a> {
+    fn new(ifd: &'a IrregFdata, centered: &'a [f64]) -> Self {
+        Self {
+            offsets: &ifd.offsets,
+            argvals: &ifd.argvals,
+            centered,
+        }
+    }
+
+    /// Kernel-weighted sums for curve `i` at `t`, relative to the largest weight: half the squared
+    /// distance (in bandwidths) of the nearest point, the sum of the weights and that of the values.
+    fn relative_sums(self, i: usize, t: f64, bandwidth: f64) -> (f64, f64, f64) {
+        let range = self.offsets[i]..self.offsets[i + 1];
+        let half_square = |x: &f64| 0.5 * ((x - t) / bandwidth).powi(2);
+        let points = &self.argvals[range.clone()];
+        let nearest = points.iter().map(half_square).fold(f64::INFINITY, f64::min);
+        let (mut weights, mut values) = (0.0, 0.0);
+        for (x, v) in points.iter().zip(&self.centered[range]) {
+            let w = (nearest - half_square(x)).exp();
+            weights += w;
+            values += w * v;
+        }
+        (nearest, weights, values)
+    }
+}
+
+/// `sum / weights`. NaN if the weights are 0: no data near. `distant` if they are so small that they
+/// lose digits.
+pub(super) fn weighted_mean(sum: f64, weights: f64, distant: impl Fn() -> f64) -> f64 {
+    if weights > SMALLEST_WEIGHT_SUM {
+        sum / weights
+    } else if weights > 0.0 {
+        distant()
+    } else {
+        f64::NAN
+    }
+}
+
+/// Covariance of `p` and `q` at `(s, t)` with the Gaussian weights taken relative to the largest one,
+/// for points so far from the data that the weights themselves lose digits.
+pub(super) fn distant_cov(
+    p: CenteredPoints,
+    q: CenteredPoints,
+    (s, t): (f64, f64),
+    bandwidth: f64,
+) -> f64 {
+    let curves: Vec<(f64, f64, f64)> = (0..p.offsets.len() - 1)
+        .map(|i| {
+            let (d_p, w_p, v_p) = p.relative_sums(i, s, bandwidth);
+            let (d_q, w_q, v_q) = q.relative_sums(i, t, bandwidth);
+            (d_p + d_q, w_p * w_q, v_p * v_q)
+        })
+        .collect();
+    let nearest = curves.iter().map(|c| c.0).fold(f64::INFINITY, f64::min);
+    let (mut weights, mut products) = (0.0, 0.0);
+    for (d, w, v) in curves {
+        let factor = (nearest - d).exp();
+        weights += factor * w;
+        products += factor * v;
+    }
+    products / weights
+}
+
 /// Estimate covariance at a grid of points using local linear smoothing.
 ///
 /// A pair of grid points without two observations of one curve near it gets NaN. Everything is NaN if
@@ -196,11 +268,10 @@ fn checked_cov_irreg(ifd: &IrregFdata, s_grid: &[f64], t_grid: &[f64], bandwidth
                     }
                 }
             }
-            cov[si + ti * ns] = if sum_weights > 0.0 {
-                sum_products / sum_weights
-            } else {
-                f64::NAN
-            };
+            cov[si + ti * ns] = weighted_mean(sum_products, sum_weights, || {
+                let points = CenteredPoints::new(ifd, &centered);
+                distant_cov(points, points, (s_grid[si], t_grid[ti]), bandwidth)
+            });
         }
     }
 
@@ -278,11 +349,10 @@ pub(crate) fn sym_cov_irreg(ifd: &IrregFdata, grid: &[f64], bandwidth: f64) -> F
                     }
                 }
             }
-            let val = if sum_weights > 0.0 {
-                sum_products / sum_weights
-            } else {
-                f64::NAN
-            };
+            let val = weighted_mean(sum_products, sum_weights, || {
+                let points = CenteredPoints::new(ifd, &centered);
+                distant_cov(points, points, (grid[si], grid[ti]), bandwidth)
+            });
             cov[si + ti * m] = val;
             cov[ti + si * m] = val; // bit-copy mirror
         }

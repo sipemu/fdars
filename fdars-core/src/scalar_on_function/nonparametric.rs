@@ -191,7 +191,7 @@ pub(super) fn select_bandwidth_loo(
     for qi in 1..=n_cand {
         let q = f64::from(qi) / f64::from(n_cand + 1);
         let idx = ((nonzero_dists.len() as f64 * q) as usize).min(nonzero_dists.len() - 1);
-        let h = nonzero_dists[idx].max(1e-10);
+        let h = nonzero_dists[idx].max(1e-10 * super::cv::smallest_scale(&nonzero_dists));
         let cv = loo_cv_error(dists, y, n, h);
         if cv < best_cv {
             best_cv = cv;

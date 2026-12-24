@@ -131,7 +131,8 @@ pub fn fregre_lm_with_argvals(
     let ncomp = resolve_ncomp(ncomp, data, y, argvals, scalar_covariates, n, m)?;
 
     let fpca = fdata_to_pc(data, ncomp, argvals)?;
-    let design = build_design_matrix(&fpca.scores, ncomp, scalar_covariates, n);
+    let mut design = build_design_matrix(&fpca.scores, ncomp, scalar_covariates, n);
+    super::clear_rounding_scores(&mut design, 1, &fpca, ncomp);
     let p_total = design.ncols();
     let (coeffs, hat_diag) = ols_solve(&design, y)?;
 

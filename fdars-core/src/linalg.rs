@@ -194,6 +194,43 @@ pub(crate) fn log_det_from_cholesky(l: &[f64], d: usize) -> f64 {
     2.0 * s
 }
 
+/// Relative size of what rounding leaves in a computation with matrices of dimension `dim`.
+pub(crate) fn rounding_level(dim: usize) -> f64 {
+    16.0 * f64::EPSILON * dim.max(16) as f64
+}
+
+/// Factor for a ridge meant for columns with a mean square around 1: the mean square itself if it is
+/// so small (below 0.01) that the ridge would dominate, otherwise 1.
+///
+/// A ridge that is too small for large columns does no harm, because [`cholesky_factor`] detects
+/// singular matrices relative to their size.
+pub(crate) fn small_unit(mean_square: f64) -> f64 {
+    if mean_square > 0.0 && mean_square < 0.01 {
+        mean_square
+    } else {
+        1.0
+    }
+}
+
+/// Add `ridge` to the diagonal of `a = X'X` (p × p) with `n` rows of `X`, times [`small_unit`] of each
+/// column, for columns with units of their own.
+pub(crate) fn add_ridge(a: &mut [f64], p: usize, n: usize, ridge: f64) {
+    for j in 0..p {
+        let diag = &mut a[j * p + j];
+        *diag += ridge * small_unit(*diag / n as f64);
+    }
+}
+
+/// [`add_ridge`] for columns with the same units: [`small_unit`] is that of the largest column, so that
+/// the ridge also stabilises columns that are 0 up to rounding.
+pub(crate) fn add_common_ridge(a: &mut [f64], p: usize, n: usize, ridge: f64) {
+    let largest = (0..p).map(|j| a[j * p + j]).fold(0.0, f64::max);
+    let ridge = ridge * small_unit(largest / n as f64);
+    for j in 0..p {
+        a[j * p + j] += ridge;
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Unified Cholesky / OLS helpers (consolidation of duplicated code from
 // scalar_on_function, function_on_scalar, function_on_scalar_2d, famm)
@@ -207,7 +244,9 @@ pub(crate) fn log_det_from_cholesky(l: &[f64], d: usize) -> f64 {
 /// # Errors
 ///
 /// Returns [`FdarError::ComputationFailed`] if the matrix is singular or
-/// near-singular (diagonal element <= 1e-12 during factorization).
+/// near-singular: a pivot, the part of a diagonal element left after elimination of the columns before
+/// it, is at most 1e-12 of that element. For `A = X'X` this is one minus the R² of a column on those
+/// before it, so that the units of the columns do not matter (GH #152).
 pub(crate) fn cholesky_factor(a: &[f64], p: usize) -> Result<Vec<f64>, FdarError> {
     let mut l = vec![0.0; p * p];
     for j in 0..p {
@@ -215,7 +254,7 @@ pub(crate) fn cholesky_factor(a: &[f64], p: usize) -> Result<Vec<f64>, FdarError
         for k in 0..j {
             diag -= l[j * p + k] * l[j * p + k];
         }
-        if diag <= 1e-12 {
+        if diag <= 1e-12 * a[j * p + j] {
             return Err(FdarError::ComputationFailed {
                 operation: "Cholesky factorization",
                 detail: "matrix is singular or near-singular; try reducing ncomp or check for collinear FPC scores".into(),

@@ -14,7 +14,7 @@ use crate::error::FdarError;
 use crate::grid::{relative_cell_widths, unit_grid, validate_argvals};
 use crate::iter_maybe_parallel;
 use crate::linalg::{
-    cholesky_factor as linalg_cholesky_factor,
+    add_ridge, cholesky_factor as linalg_cholesky_factor,
     cholesky_forward_back as linalg_cholesky_forward_back,
 };
 use crate::matrix::FdMatrix;
@@ -307,6 +307,17 @@ pub(crate) struct ScalarMixedResult {
     pub(crate) sigma2_eps: f64, // residual variance
 }
 
+impl ScalarMixedResult {
+    /// The result for the response multiplied by `unit`.
+    fn in_units_of(mut self, unit: f64) -> Self {
+        self.gamma.iter_mut().for_each(|v| *v *= unit);
+        self.u_hat.iter_mut().for_each(|v| *v *= unit);
+        self.sigma2_u *= unit * unit;
+        self.sigma2_eps *= unit * unit;
+        self
+    }
+}
+
 /// Precomputed subject structure for the mixed model.
 pub(crate) struct SubjectStructure {
     pub(crate) counts: Vec<usize>,
@@ -378,9 +389,7 @@ fn gls_update_gamma(
         );
     }
 
-    for j in 0..p {
-        xtvinvx[j * p + j] += 1e-10;
-    }
+    add_ridge(&mut xtvinvx, p, y.len(), 1e-10);
     cholesky_solve(&xtvinvx, &xtvinvy, p)
 }
 
@@ -469,6 +478,17 @@ fn reml_variance_update(
     )
 }
 
+/// Size of the response if it is so small that the lower limits for the variances (1e-15) matter,
+/// otherwise 1. The mixed models are fitted to the response divided by it.
+fn response_unit(y: &[f64]) -> f64 {
+    let mean_square = y.iter().map(|v| v * v).sum::<f64>() / y.len() as f64;
+    if mean_square > 0.0 && mean_square < 1e-6 {
+        mean_square.sqrt()
+    } else {
+        1.0
+    }
+}
+
 /// Fit scalar mixed model: y_ij = x_i'γ + u_i + e_ij.
 ///
 /// Uses iterative GLS for fixed effects + REML EM for variance components,
@@ -482,6 +502,12 @@ pub(crate) fn fit_scalar_mixed_model(
     p: usize,
 ) -> ScalarMixedResult {
     let n = y.len();
+    let unit = response_unit(y);
+    if unit < 1.0 {
+        let scaled: Vec<f64> = y.iter().map(|v| v / unit).collect();
+        return fit_scalar_mixed_model(&scaled, subject_map, n_subjects, covariates, p)
+            .in_units_of(unit);
+    }
     let ss = SubjectStructure::new(subject_map, n_subjects, n);
 
     // Initialize from OLS + Henderson's ANOVA
@@ -565,9 +591,7 @@ fn estimate_fixed_effects(
         }
     }
     // Regularize
-    for j in 0..p {
-        xtx[j * p + j] += 1e-8;
-    }
+    add_ridge(&mut xtx, p, n, 1e-8);
 
     cholesky_solve(&xtx, &xty, p).unwrap_or(vec![0.0; p])
 }
@@ -1370,6 +1394,21 @@ fn fit_scalar_mixed_model_tracked(
     tol: f64,
 ) -> ScalarMixedResultWithMeta {
     let n = y.len();
+    let unit = response_unit(y);
+    if unit < 1.0 {
+        let y: Vec<f64> = y.iter().map(|v| v / unit).collect();
+        let mut fit = fit_scalar_mixed_model_tracked(
+            &y,
+            subject_map,
+            n_subjects,
+            covariates,
+            p,
+            max_iter,
+            tol,
+        );
+        fit.result = fit.result.in_units_of(unit);
+        return fit;
+    }
     let ss = SubjectStructure::new(subject_map, n_subjects, n);
 
     let gamma_init = estimate_fixed_effects(y, covariates, p, n);
@@ -1955,12 +1994,12 @@ fn compute_xtx_inv_diag(covariates: Option<&FdMatrix>, p: usize, n: usize) -> Ve
             }
         }
     }
-    for j in 0..p {
-        xtx[j * p + j] += 1e-8;
-    }
+    add_ridge(&mut xtx, p, n, 1e-8);
     // Invert via Cholesky; fall back to reciprocal diagonal if singular
     if let Some(inv) = cholesky_invert(&xtx, p) {
-        (0..p).map(|j| inv[j * p + j].max(1e-15)).collect()
+        (0..p)
+            .map(|j| inv[j * p + j].max(f64::MIN_POSITIVE))
+            .collect()
     } else {
         // Fallback: diagonal only
         (0..p)

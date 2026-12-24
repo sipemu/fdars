@@ -18,7 +18,7 @@ use nalgebra::{DMatrix, DVector, Dyn, SymmetricEigen, SVD};
 /// Largest accepted `‖A − U S Vᵀ‖ / ‖A‖` and `‖QᵀQ − I‖` (Frobenius) for a matrix whose
 /// larger dimension is `dim`.
 fn tolerance(dim: usize) -> f64 {
-    16.0 * f64::EPSILON * dim.max(16) as f64
+    super::rounding_level(dim)
 }
 
 /// Iteration limit for nalgebra, which needs about two iterations per singular value.

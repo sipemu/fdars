@@ -789,10 +789,9 @@ pub(crate) fn gaussian_smooth_cov(cov: &FdMatrix, argvals: &[f64], bandwidth: f6
             kernel[a + b * m] = kv;
             row_sum += kv;
         }
-        if row_sum > 1e-15 {
-            for b in 0..m {
-                kernel[a + b * m] /= row_sum;
-            }
+        // The weight of the point itself is 1.
+        for b in 0..m {
+            kernel[a + b * m] /= row_sum;
         }
     }
     // Row pass: tmp = K · cov.
@@ -830,7 +829,7 @@ pub(crate) fn gaussian_smooth_cov(cov: &FdMatrix, argvals: &[f64], bandwidth: f6
 /// [`FpcaResult`] with the same field conventions as [`fdata_to_pc`], so the two
 /// are directly comparable.
 ///
-/// A `bandwidth <= 1e-10` is treated as **no smoothing** (identity smoother): the
+/// A `bandwidth` of 0 is **no smoothing** (identity smoother), the limit of small bandwidths: the
 /// empirical covariance is decomposed directly. In this dense limit the result
 /// agrees with [`fdata_to_pc`] within a small tolerance (~1e-4 on the singular
 /// values). Note this special-case is required because the underlying
@@ -911,7 +910,7 @@ pub fn ssvd(
     let emp = fdata::functional_covariance(data)?;
 
     // Smoothing: identity in the dense limit, separable Gaussian otherwise.
-    let smooth_cov = if bandwidth <= 1e-10 {
+    let smooth_cov = if bandwidth <= 0.0 {
         emp
     } else {
         gaussian_smooth_cov(&emp, argvals, bandwidth)

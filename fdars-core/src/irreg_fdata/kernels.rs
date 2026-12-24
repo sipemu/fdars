@@ -3,6 +3,7 @@
 use crate::error::FdarError;
 use crate::linalg::check_finite_input;
 use crate::slice_maybe_parallel;
+use crate::smoothing::{nadaraya_watson_at, Kernel, SMALLEST_WEIGHT_SUM};
 use crate::utility::{check_not_zero, check_positive};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -45,6 +46,14 @@ impl KernelType {
     }
 }
 
+/// The kernel of the scatterplot smoothers with the same weights up to a constant.
+fn smoothing_kernel(kernel_type: KernelType) -> Kernel {
+    Kernel::new(match kernel_type {
+        KernelType::Epanechnikov => "epanechnikov",
+        KernelType::Gaussian => "gaussian",
+    })
+}
+
 /// Require observations at finite points and a positive bandwidth. The values are not checked: a NaN
 /// value gives NaN.
 pub(super) fn check_smoothing_input(ifd: &IrregFdata, bandwidth: f64) -> Result<(), FdarError> {
@@ -58,7 +67,8 @@ pub(super) fn check_smoothing_input(ifd: &IrregFdata, bandwidth: f64) -> Result<
 /// Uses local weighted averaging (Nadaraya-Watson estimator) at each target point:
 /// mu_hat(t) = sum_{i,j} K_h(t - t_{ij}) x_{ij} / sum_{i,j} K_h(t - t_{ij})
 ///
-/// A target without observations within reach of the kernel gets NaN. Everything is NaN if `ifd` has no
+/// A target without observations within reach of the kernel gets NaN. For the Gaussian kernel the reach
+/// is about 38 bandwidths, where the weights become 0 in floating point. Everything is NaN if `ifd` has no
 /// observations or a point that is not finite, or `bandwidth` is not finite and positive.
 /// [`try_mean_irreg`] returns an error in the last two cases, and if a value or target is not finite.
 ///
@@ -98,8 +108,13 @@ pub fn mean_irreg(
                 }
             }
 
-            if sum_weights > 0.0 {
+            if sum_weights > SMALLEST_WEIGHT_SUM {
                 sum_values / sum_weights
+            } else if sum_weights > 0.0 {
+                // The weights are losing digits: compare them with the largest one.
+                let kernel = smoothing_kernel(kernel_type);
+                nadaraya_watson_at(&ifd.argvals, &ifd.values, t, bandwidth, kernel)
+                    .unwrap_or(f64::NAN)
             } else {
                 f64::NAN
             }
