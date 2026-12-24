@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-24T18:22:23.888Z"
+last_updated: "2026-12-24T19:19:34.815Z"
 last_activity: 2026-12-24
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 5bdd9d248e90901dcb921d428b587733123652fc
+state_head: eda11ae6cff1347b7716fe90711e5bb4cea14264
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-24 - Completed quick task 261224-pvs: GH #124: explanations use the scalar covariates of the model
+Last activity: 2026-12-24 - Completed quick task 261224-rfp: GH #153, #147: long series and periods between FFT frequencies
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -263,6 +263,7 @@ Decisions relevant to current work (v0.47.0):
 | 261224-ln4 | GH #122: smoothers return no made-up value where there are no data | 2026-12-24 | 5a28f4c5 | [261224-ln4-gh-122-smoothers-return-no-made-up-value](./quick/261224-ln4-gh-122-smoothers-return-no-made-up-value/) |
 | 261224-orr | GH #123: decompositions use trend_method, STL uses l_window | 2026-12-24 | 88f6c653 | [261224-orr-gh-123-decompositions-use-trend-method-s](./quick/261224-orr-gh-123-decompositions-use-trend-method-s/) |
 | 261224-pvs | GH #124: explanations use the scalar covariates of the model | 2026-12-24 | 5bdd9d24 | [261224-pvs-gh-124-explanations-with-scalar-covariat](./quick/261224-pvs-gh-124-explanations-with-scalar-covariat/) |
+| 261224-rfp | GH #153, #147: lomb_scargle searches long series completely, sinusoids removed at their own period | 2026-12-24 | eda11ae6 | [261224-rfp-gh-153-147-long-series-and-periods-betwe](./quick/261224-rfp-gh-153-147-long-series-and-periods-betwe/) |
 
 ## Deferred Items
 
