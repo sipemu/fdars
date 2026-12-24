@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-24T16:42:50.907Z"
+last_updated: "2026-12-24T17:35:03.511Z"
 last_activity: 2026-12-24
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 5a28f4c5c82ae1dd761974be0097144d30c7922b
+state_head: 88f6c6530652d235aa087da453d55ebdbeabcc9f
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-24 - Completed quick task 261224-ln4: GH #122, smoothers return no made-up value where there are no data
+Last activity: 2026-12-24 - Completed quick task 261224-orr: GH #123: decompositions use trend_method, STL uses l_window
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -261,6 +261,7 @@ Decisions relevant to current work (v0.47.0):
 | 261224-gsq | GH #127: remaining input checks, no plausible results or panics for bad input | 2026-12-24 | 9064c604 | [261224-gsq-gh-127-remaining-input-checks](./quick/261224-gsq-gh-127-remaining-input-checks/) |
 | 261224-jd1 | GH #121: classifiers no longer fall back to an arbitrary class | 2026-12-24 | 47581b92 | [261224-jd1-classifiers-no-longer-fall-back-to-an-ar](./quick/261224-jd1-classifiers-no-longer-fall-back-to-an-ar/) |
 | 261224-ln4 | GH #122: smoothers return no made-up value where there are no data | 2026-12-24 | 5a28f4c5 | [261224-ln4-gh-122-smoothers-return-no-made-up-value](./quick/261224-ln4-gh-122-smoothers-return-no-made-up-value/) |
+| 261224-orr | GH #123: decompositions use trend_method, STL uses l_window | 2026-12-24 | 88f6c653 | [261224-orr-gh-123-decompositions-use-trend-method-s](./quick/261224-orr-gh-123-decompositions-use-trend-method-s/) |
 
 ## Deferred Items
 
