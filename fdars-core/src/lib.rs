@@ -123,6 +123,7 @@ pub mod streaming_depth;
 pub mod tolerance;
 pub mod utility;
 pub mod validation;
+pub(crate) mod warp_grid;
 pub mod warping;
 pub mod wavelet;
 pub(crate) mod wire;

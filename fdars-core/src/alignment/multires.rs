@@ -9,7 +9,10 @@ use super::pairwise::elastic_align_pair;
 use super::srsf::{reparameterize_curve_unchecked, srsf_single};
 use super::{dp_alignment_core, AlignmentResult};
 use crate::error::FdarError;
-use crate::helpers::{l2_distance, linear_interp, simpsons_weights};
+use crate::grid::fpca_weights;
+#[cfg(test)]
+use crate::helpers::simpsons_weights;
+use crate::helpers::{l2_distance, linear_interp};
 use crate::linalg::check_finite_input;
 use crate::utility::check_not_negative;
 use crate::warping::normalize_warp;
@@ -133,7 +136,7 @@ pub fn elastic_align_pair_multires(
     // ── Final alignment ──
     let f_aligned = reparameterize_curve_unchecked(f2, argvals, &gamma);
     let q_aligned = srsf_single(&f_aligned, argvals);
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let distance = l2_distance(&q1, &q_aligned, &weights);
 
     Ok(AlignmentResult {
@@ -227,7 +230,7 @@ fn refine_gamma(
         f2,
         argvals,
         q1,
-        weights: simpsons_weights(argvals),
+        weights: fpca_weights(argvals),
         lambda: config.lambda,
         h: 1.0 / (m as f64 * 10.0),
         step_size: config.step_size,

@@ -12,8 +12,11 @@ use super::{
     WarpObjectivePenalty,
 };
 use crate::error::FdarError;
-use crate::grid::validate_argvals;
-use crate::helpers::{cumulative_trapz, l2_distance, simpsons_weights};
+use crate::grid::{
+    fpca_weights, scale_columns, sqrt_cell_widths, uneven_cell_widths, unscale_columns,
+    validate_argvals,
+};
+use crate::helpers::{cumulative_integral_stable, l2_distance};
 use crate::iter_maybe_parallel;
 use crate::linalg::check_finite_input;
 use crate::matrix::{FdCurveSet, FdMatrix};
@@ -191,7 +194,7 @@ pub fn srsf_inverse_nd(q: &[Vec<f64>], argvals: &[f64], f0: &[f64]) -> Vec<Vec<f
     let mut result = Vec::with_capacity(d);
     for k in 0..d {
         let integrand: Vec<f64> = (0..m).map(|j| q[k][j] * norms[j]).collect();
-        let integral = cumulative_trapz(&integrand, argvals);
+        let integral = cumulative_integral_stable(&integrand, argvals);
         let curve: Vec<f64> = integral.iter().map(|&v| f0[k] + v).collect();
         result.push(curve);
     }
@@ -619,7 +622,7 @@ where
         FdCurveSet { dims }
     };
     let q_aligned = srsf_transform_nd(&f_aligned_set, argvals);
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     let mut dist_sq = 0.0;
     for k in 0..d {
@@ -722,7 +725,7 @@ fn relative_change_nd(old: &[Vec<f64>], new: &[Vec<f64>]) -> f64 {
 /// Select the curve whose SRSF is closest to the pointwise mean SRSF.
 ///
 /// Returns the index of the template curve.
-fn select_template_nd(data: &[FdCurveSet], srsfs: &[Vec<Vec<f64>>]) -> usize {
+fn select_template_nd(data: &[FdCurveSet], srsfs: &[Vec<Vec<f64>>], argvals: &[f64]) -> usize {
     let n = data.len();
     let d = srsfs[0].len();
     let m = srsfs[0][0].len();
@@ -743,13 +746,15 @@ fn select_template_nd(data: &[FdCurveSet], srsfs: &[Vec<Vec<f64>>]) -> usize {
     }
 
     // Find curve closest to mean
+    let widths = uneven_cell_widths(argvals);
+    let weighted = |j: usize, v: f64| widths.as_ref().map_or(v, |w| w[j] * v);
     let mut min_dist = f64::INFINITY;
     let mut min_idx = 0;
     for (i, q) in srsfs.iter().enumerate() {
         let mut dist_sq = 0.0;
         for k in 0..d {
             for j in 0..m {
-                dist_sq += (q[k][j] - mean_q[k][j]).powi(2);
+                dist_sq += weighted(j, (q[k][j] - mean_q[k][j]).powi(2));
             }
         }
         if dist_sq < min_dist {
@@ -1018,7 +1023,7 @@ where
     let srsfs: Vec<Vec<Vec<f64>>> = curves.iter().map(|c| srsf_single_nd(c, argvals)).collect();
 
     // Select template (closest to mean SRSF)
-    let template_idx = select_template_nd(data, &srsfs);
+    let template_idx = select_template_nd(data, &srsfs, argvals);
     let mut mu_q = srsfs[template_idx].clone();
     let mut mu_f = curves[template_idx].clone();
 
@@ -1279,7 +1284,12 @@ pub fn pca_nd(
     let dm = d * m;
     let nf = (n - 1) as f64;
 
-    let stacked = build_centered_stacked(result, n, d, m);
+    let mut stacked = build_centered_stacked(result, n, d, m);
+    // On an uneven grid each point counts with the width of its cell.
+    let sqrt_widths = sqrt_cell_widths(argvals);
+    if let Some(w) = &sqrt_widths {
+        scale_columns(&mut stacked, &w.repeat(d));
+    }
     let gram = compute_gram(&stacked, n, dm);
 
     // Eigen-decompose Gram matrix via nalgebra SVD (symmetric, so SVD = eigendecomposition)
@@ -1292,7 +1302,10 @@ pub fn pca_nd(
     let eigenvalues: Vec<f64> = svd.singular_values.iter().take(ncomp).copied().collect();
 
     let scores = compute_pca_scores(u, &eigenvalues, n, ncomp, nf);
-    let components = compute_pca_loadings(u, &eigenvalues, &stacked, n, d, m, dm, ncomp, nf);
+    let mut components = compute_pca_loadings(u, &eigenvalues, &stacked, n, d, m, dm, ncomp, nf);
+    for component in &mut components {
+        unscale_columns(component, sqrt_widths.as_deref());
+    }
 
     // Cumulative variance
     let total_var: f64 = svd.singular_values.iter().sum();

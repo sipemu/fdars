@@ -7,7 +7,9 @@ use super::srsf::{invert_warp, reparameterize_curve_unchecked, srsf_inverse_unch
 use super::KarcherMeanResult;
 use crate::elastic_fpca::{horiz_fpca, sphere_karcher_mean, vert_fpca, warps_to_normalized_psi};
 use crate::error::FdarError;
+use crate::grid::middle_index;
 use crate::matrix::FdMatrix;
+use crate::warp_grid::WarpGrid;
 use crate::warping::{exp_map_sphere, normalize_warp, psi_to_gam};
 
 use rand::prelude::*;
@@ -40,7 +42,7 @@ fn reconstruct_curve_from_aug_srsf(q_new: &[f64], argvals: &[f64], m: usize) -> 
     let aug_val = q_new[m];
     let f_mid = aug_val.signum() * aug_val * aug_val;
     let mut f_new = srsf_inverse_unchecked(&q_new[..m], argvals, 0.0);
-    let shift = f_mid - f_new[m / 2];
+    let shift = f_mid - f_new[middle_index(argvals, m / 2)];
     for val in f_new.iter_mut() {
         *val += shift;
     }
@@ -165,7 +167,7 @@ pub fn gauss_model(
     let t0 = argvals[0];
     let t1 = argvals[m - 1];
     let domain = t1 - t0;
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+    let time = WarpGrid::new(argvals).time;
 
     // Get the mean psi on the sphere for phase generation
     let psis = warps_to_normalized_psi(&karcher.gammas, argvals);
@@ -423,7 +425,7 @@ pub fn joint_gauss_model(
     let t0 = argvals[0];
     let t1 = argvals[m - 1];
     let domain = t1 - t0;
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+    let time = WarpGrid::new(argvals).time;
 
     let psis = warps_to_normalized_psi(&karcher.gammas, argvals);
     let mu_psi = sphere_karcher_mean(&psis, &time, 50);

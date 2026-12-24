@@ -3,6 +3,9 @@
 //! Closed curves have a natural ambiguity in the choice of starting point.
 //! These functions optimize over circular rotations of the parameterization
 //! in addition to the standard elastic warping.
+//!
+//! The curve is rotated by whole grid points. On an uneven grid a rotation also changes the spacing
+//! that a sample sees, and `gamma` contains the compensating change of parameter.
 
 use super::checks::{check_alignment_grid, check_curve_set};
 use super::dp_alignment_core;
@@ -11,7 +14,8 @@ use super::pairwise::{elastic_align_pair, elastic_align_pair_with_config};
 use super::periodic_refine::{grid_golden_offset_search, periodic_spline_shift};
 use super::srsf::{reparameterize_curve_unchecked, srsf_single};
 use crate::error::FdarError;
-use crate::helpers::{l2_distance, simpsons_weights};
+use crate::grid::fpca_weights;
+use crate::helpers::l2_distance;
 use crate::iter_maybe_parallel;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
@@ -171,7 +175,7 @@ where
     }
 
     let q1 = srsf_single(f1, argvals);
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let rotation_distance = |k: usize| -> f64 {
         let f2_rot = circular_shift(f2, k);
         let q2 = srsf_single(&f2_rot, argvals);

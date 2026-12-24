@@ -71,7 +71,8 @@ use crate::inference::permanova::{
 use crate::inference::permdisp::{permdisp_blocked, PermdispResult, PermdispType};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
-use crate::warping::{gam_to_psi, inner_product_l2, l2_norm_l2};
+use crate::warp_grid::WarpGrid;
+use crate::warping::{inner_product_l2, l2_norm_l2};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -301,16 +302,12 @@ fn template_amplitude_distances(aligned: &FdMatrix, argvals: &[f64]) -> FdMatrix
 }
 
 /// Unit-norm `ψᵢ = √γᵢ'` of every warp, on the normalised `[0, 1]` grid.
-fn unit_psis(gammas: &FdMatrix, argvals: &[f64], time: &[f64]) -> Vec<Vec<f64>> {
+fn unit_psis(gammas: &FdMatrix, grid: &WarpGrid) -> Vec<Vec<f64>> {
     let (n, m) = gammas.shape();
-    let t0 = argvals[0];
-    let domain = argvals[m - 1] - t0;
-    let h = 1.0 / (m - 1) as f64;
     (0..n)
         .map(|i| {
-            let gam01: Vec<f64> = (0..m).map(|j| (gammas[(i, j)] - t0) / domain).collect();
-            let psi = gam_to_psi(&gam01, h);
-            let norm = l2_norm_l2(&psi, time);
+            let psi = grid.psi(&grid.to_unit(&gammas.row(i)));
+            let norm = l2_norm_l2(&psi, &grid.time);
             if norm > 1e-12 {
                 psi.iter().map(|&p| p / norm).collect()
             } else {
@@ -322,11 +319,10 @@ fn unit_psis(gammas: &FdMatrix, argvals: &[f64], time: &[f64]) -> Vec<Vec<f64>> 
 
 /// Fisher–Rao (Hilbert-sphere geodesic) distances between the warps.
 fn phase_distances(gammas: &FdMatrix, argvals: &[f64]) -> FdMatrix {
-    let m = gammas.ncols();
-    let time: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
-    let psis = unit_psis(gammas, argvals, &time);
+    let grid = WarpGrid::new(argvals);
+    let psis = unit_psis(gammas, &grid);
     symmetric_from_pairs(psis.len(), |i, j| {
-        inner_product_l2(&psis[i], &psis[j], &time)
+        inner_product_l2(&psis[i], &psis[j], &grid.time)
             .clamp(-1.0, 1.0)
             .acos()
     })

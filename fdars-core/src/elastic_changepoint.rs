@@ -14,8 +14,9 @@ use crate::elastic_fpca::{
     horiz_fpca, joint_fpca, shooting_vectors_from_psis, sphere_karcher_mean, vert_fpca,
     warps_to_normalized_psi,
 };
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::matrix::FdMatrix;
+use crate::warp_grid::WarpGrid;
 use nalgebra::DMatrix;
 use rand::rngs::StdRng;
 use rand::seq::SliceRandom;
@@ -100,7 +101,7 @@ pub fn elastic_amp_changepoint(
     let km = try_karcher_mean(data, argvals, max_iter, 1e-4, lambda)?;
 
     // CUSUM on aligned curves
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let cusum_values = functional_cusum(&km.aligned_data, &weights);
 
     let (changepoint, test_statistic) = find_max_cusum(&cusum_values);
@@ -145,7 +146,7 @@ pub fn elastic_ph_changepoint(
 
     let km = try_karcher_mean(data, argvals, max_iter, 1e-4, lambda)?;
 
-    // Compute shooting vectors from warps (live on uniform [0,1] grid, not argvals)
+    // Compute shooting vectors from warps (they live on argvals rescaled to [0, 1])
     let shooting = compute_shooting_vectors(&km, argvals).ok_or_else(|| {
         crate::FdarError::ComputationFailed {
             operation: "compute_shooting_vectors",
@@ -153,8 +154,8 @@ pub fn elastic_ph_changepoint(
         }
     })?;
 
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
-    let weights = simpsons_weights(&time);
+    // Simpson weights on an even grid; some of them can be negative on an uneven one.
+    let weights = fpca_weights(&WarpGrid::new(argvals).time);
     let cusum_values = functional_cusum(&shooting, &weights);
     let (changepoint, test_statistic) = find_max_cusum(&cusum_values);
 
@@ -255,7 +256,7 @@ fn compute_shooting_vectors(km: &KarcherMeanResult, argvals: &[f64]) -> Option<F
     if n < 2 || m < 2 {
         return None;
     }
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+    let time = WarpGrid::new(argvals).time;
     let psis = warps_to_normalized_psi(&km.gammas, argvals);
     let mu_psi = sphere_karcher_mean(&psis, &time, 30);
     Some(shooting_vectors_from_psis(&psis, &mu_psi, &time))

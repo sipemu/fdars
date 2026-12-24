@@ -8,7 +8,9 @@ use crate::elastic_fpca::{
     warps_to_normalized_psi, JointFpcaResult,
 };
 use crate::error::FdarError;
+use crate::grid::{middle_index, uneven_cell_widths, weighted_point_sum};
 use crate::matrix::FdMatrix;
+use crate::warp_grid::WarpGrid;
 
 /// Configuration for [`elastic_pca_tolerance_region`]. Defaults follow fdasrvf
 /// 2.6.0 `pcaTB(m = 4, B = 1e5, a = 0.05, p = 0.99)`.
@@ -278,7 +280,7 @@ pub fn elastic_pca_tolerance_region_from_karcher(
 
     let aug = cfg
         .augmentation_index
-        .unwrap_or_else(|| fdasrvf_aug_index(m));
+        .unwrap_or_else(|| middle_index(argvals, fdasrvf_aug_index(m)));
     let core = joint_fpca_from_alignment_core(
         &karcher.aligned_data,
         karcher.aligned_srsfs.as_ref(),
@@ -446,7 +448,8 @@ impl ElasticPcaToleranceRegion {
                 actual: format!("{:?} and {:?}", aligned.shape(), gammas.shape()),
             });
         }
-        let time: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+        let time = WarpGrid::new(&self.argvals).time;
+        let widths = uneven_cell_widths(&self.argvals);
         let psis = warps_to_normalized_psi(gammas, &self.argvals);
         let shooting = shooting_vectors_from_psis(&psis, &self.mean_psi, &time);
         let qn = srsf_transform(aligned, &self.argvals);
@@ -456,12 +459,12 @@ impl ElasticPcaToleranceRegion {
         let mut scores = FdMatrix::zeros(n, p);
         for i in 0..n {
             for k in 0..p {
-                let amp: f64 = (0..=m)
-                    .map(|j| (q_aug[(i, j)] - self.mean_q[j]) * self.joint.vert_component[(k, j)])
-                    .sum();
-                let phase: f64 = (0..m)
-                    .map(|j| shooting[(i, j)] * self.joint.horiz_component[(k, j)])
-                    .sum();
+                let vert =
+                    |j: usize| (q_aug[(i, j)] - self.mean_q[j]) * self.joint.vert_component[(k, j)];
+                let amp = weighted_point_sum(m, widths.as_deref(), vert) + vert(m);
+                let phase = weighted_point_sum(m, widths.as_deref(), |j| {
+                    shooting[(i, j)] * self.joint.horiz_component[(k, j)]
+                });
                 scores[(i, k)] = amp + c * phase;
             }
         }

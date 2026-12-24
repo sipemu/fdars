@@ -168,13 +168,12 @@ pub(super) fn apply_warps_to_srsfs(
     argvals: &[f64],
 ) -> FdMatrix {
     let (n, m) = q_all.shape();
-    let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
     let mut q_aligned = FdMatrix::zeros(n, m);
     for i in 0..n {
         let qi: Vec<f64> = (0..m).map(|j| q_all[(i, j)]).collect();
         let gam: Vec<f64> = (0..m).map(|j| gammas[(i, j)]).collect();
         let q_warped = reparameterize_curve_unchecked(&qi, argvals, &gam);
-        let gam_deriv = crate::helpers::gradient_uniform(&gam, h);
+        let gam_deriv = crate::warp_grid::gradient_on_grid(&gam, argvals);
         for j in 0..m {
             q_aligned[(i, j)] = q_warped[j] * gam_deriv[j].max(0.0).sqrt();
         }

@@ -7,8 +7,10 @@
 use super::checks::check_alignment_grid;
 use crate::elastic_fpca::{sphere_karcher_mean, warps_to_normalized_psi};
 use crate::error::FdarError;
+use crate::grid::{scale_columns, sqrt_cell_widths};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::warp_grid::WarpGrid;
 use crate::warping::{exp_map_sphere, inner_product_l2, inv_exp_map_sphere, l2_norm_l2};
 
 use super::KarcherMeanResult;
@@ -154,6 +156,8 @@ fn project_to_subsphere(
 /// * `argvals` — Evaluation points (length m)
 /// * `ncomp` — Number of principal nested sphere components to extract
 ///
+/// On an uneven grid each point counts with the width of its cell relative to the mean spacing.
+///
 /// # Errors
 /// Returns `FdarError` if inputs are invalid.
 /// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
@@ -179,7 +183,8 @@ pub fn horiz_fpns(
     check_finite_input(karcher.gammas.as_slice(), "karcher.gammas")?;
     let ncomp = ncomp.min(n - 1).min(m);
 
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+    let time = WarpGrid::new(argvals).time;
+    let sqrt_widths = sqrt_cell_widths(argvals);
 
     // Step 1: Convert warps to psi on Hilbert sphere
     let psis = warps_to_normalized_psi(&karcher.gammas, argvals);
@@ -206,7 +211,15 @@ pub fn horiz_fpns(
         }
 
         // Step 4a: Find principal direction via power iteration on shooting vectors
-        let e_k = top_singular_vector(&shooting, n, m);
+        let e_k = match &sqrt_widths {
+            None => top_singular_vector(&shooting, n, m),
+            Some(w) => {
+                let mut weighted = shooting.clone();
+                scale_columns(&mut weighted, w);
+                let e = top_singular_vector(&weighted, n, m);
+                e.iter().zip(w).map(|(e, w)| e / w).collect()
+            }
+        };
 
         // Store component
         for j in 0..m {

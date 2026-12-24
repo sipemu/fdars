@@ -45,7 +45,7 @@ const DRAW_STREAM: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// Map a tangent vector `v` at `mu_psi` to a warp on the `argvals` domain.
 ///
-/// `time` is the uniform `[0, 1]` grid the ψ-sphere geometry lives on.
+/// `time` is `argvals` rescaled to `[0, 1]`, the grid the ψ-sphere geometry lives on.
 pub(super) fn tangent_to_warp(
     mu_psi: &[f64],
     v: &[f64],

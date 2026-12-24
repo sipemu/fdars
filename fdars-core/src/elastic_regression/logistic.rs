@@ -1,8 +1,7 @@
 //! Elastic logistic regression for binary classification.
 
 use crate::alignment::{dp_alignment_core, srsf_transform};
-use crate::grid::validate_argvals;
-use crate::helpers::simpsons_weights;
+use crate::grid::{fpca_weights, validate_argvals};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_curve_length, check_grid_length, NO_LABEL};
@@ -83,7 +82,7 @@ pub fn elastic_logistic(
     validate_argvals(argvals, m)?;
     check_finite_input(data.as_slice(), "data")?;
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let q_all = srsf_transform(data, argvals);
     let mut gammas = init_identity_warps(n, argvals);
     let mut beta = vec![0.0; m];
@@ -210,7 +209,7 @@ pub fn try_predict_elastic_logistic(
 ) -> Result<Vec<f64>, crate::FdarError> {
     check_grid_length(new_data, fit.beta.len(), "new_data")?;
     check_curve_length(argvals.len(), fit.beta.len(), "argvals")?;
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let q_new = srsf_transform(new_data, argvals);
     let eta = srsf_fitted_values(&q_new, &fit.beta, &weights, fit.alpha);
     Ok(eta.iter().map(|&e| 1.0 / (1.0 + (-e).exp())).collect())

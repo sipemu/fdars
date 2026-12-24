@@ -5,11 +5,13 @@ use super::dp_alignment_core;
 use super::nd::{srsf_transform_nd, try_elastic_align_pair_nd};
 use super::srsf::{reparameterize_curve_unchecked, srsf_inverse_unchecked, srsf_single};
 use crate::error::FdarError;
-use crate::helpers::{l2_distance, simpsons_weights};
+use crate::grid::fpca_weights;
+use crate::helpers::l2_distance;
 use crate::linalg::check_finite_input;
 use crate::matrix::{FdCurveSet, FdMatrix};
 use crate::utility::check_not_negative;
-use crate::warping::{exp_map_sphere, gam_to_psi, inv_exp_map_sphere, normalize_warp, psi_to_gam};
+use crate::warp_grid::WarpGrid;
+use crate::warping::{exp_map_sphere, inv_exp_map_sphere, normalize_warp, psi_to_gam};
 
 /// A geodesic path between two 1-D curves in the elastic metric.
 #[derive(Debug, Clone, PartialEq)]
@@ -112,16 +114,14 @@ pub fn curve_geodesic(
     // ── Phase geodesic setup ────────────────────────────────────────────
     let t0 = argvals[0];
     let domain = argvals[m - 1] - t0;
-    let time_01: Vec<f64> = (0..m).map(|j| (j as f64) / (m - 1) as f64).collect();
-    let binsize = 1.0 / (m - 1) as f64;
-
-    let gamma_01: Vec<f64> = gamma.iter().map(|&g| (g - t0) / domain).collect();
-    let psi = gam_to_psi(&gamma_01, binsize);
-    let psi_id = gam_to_psi(&time_01, binsize);
+    let grid = WarpGrid::new(argvals);
+    let psi = grid.psi(&grid.to_unit(&gamma));
+    let psi_id = grid.psi(&grid.time);
+    let time_01 = grid.time;
     let v = inv_exp_map_sphere(&psi_id, &psi, &time_01);
 
     // ── Integration weights for distance computation ────────────────────
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     // ── Interpolation ───────────────────────────────────────────────────
     let parameter_values: Vec<f64> = (0..n_points)
@@ -261,16 +261,14 @@ pub fn curve_geodesic_nd(
     // ── Phase geodesic setup (shared across dimensions) ─────────────────
     let t0 = argvals[0];
     let domain = argvals[m - 1] - t0;
-    let time_01: Vec<f64> = (0..m).map(|j| (j as f64) / (m - 1) as f64).collect();
-    let binsize = 1.0 / (m - 1) as f64;
-
-    let gamma_01: Vec<f64> = gamma.iter().map(|&g| (g - t0) / domain).collect();
-    let psi = gam_to_psi(&gamma_01, binsize);
-    let psi_id = gam_to_psi(&time_01, binsize);
+    let grid = WarpGrid::new(argvals);
+    let psi = grid.psi(&grid.to_unit(gamma));
+    let psi_id = grid.psi(&grid.time);
+    let time_01 = grid.time;
     let v = inv_exp_map_sphere(&psi_id, &psi, &time_01);
 
     // ── Integration weights ─────────────────────────────────────────────
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     // ── Interpolation ───────────────────────────────────────────────────
     let parameter_values: Vec<f64> = (0..n_points)

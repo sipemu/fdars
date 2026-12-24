@@ -57,11 +57,13 @@
 
 use crate::alignment::{align_to_target, srsf_inverse_unchecked, srsf_transform, try_karcher_mean};
 use crate::elastic_fpca::{
-    build_augmented_srsfs, center_matrix, horiz_fpca, joint_fpca, shooting_vectors_from_psis,
+    augment_srsfs, center_matrix, horiz_fpca, joint_fpca, shooting_vectors_from_psis,
     warps_to_normalized_psi, JointFpcaResult,
 };
+use crate::grid::uneven_cell_widths;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::warp_grid::WarpGrid;
 use crate::warping::{exp_map_sphere, psi_to_gam};
 use crate::FdarError;
 
@@ -253,7 +255,7 @@ pub fn jfpca_fit(
         Some(srsfs) => srsfs.clone(),
         None => srsf_transform(&karcher.aligned_data, argvals),
     };
-    let q_aug = build_augmented_srsfs(&qn, &karcher.aligned_data, n_k, m_k);
+    let q_aug = augment_srsfs(&qn, &karcher.aligned_data, argvals);
     let (_, mean_q) = center_matrix(&q_aug, n_k, m_aug);
 
     // Step 5: Clamped ncomp from the joint_result (joint_fpca clamps to n-1)
@@ -327,13 +329,13 @@ impl JfpcaModel {
         let aln = align_to_target(new_curves, &self.karcher_mean, &self.argvals, self.lambda);
 
         // Step 2: Psi-space shooting vectors for new warps.
-        let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+        let time = WarpGrid::new(&self.argvals).time;
         let psis = warps_to_normalized_psi(&aln.gammas, &self.argvals);
         let shooting = shooting_vectors_from_psis(&psis, &self.mean_psi, &time);
 
         // Step 3: Augmented SRSF matrix for the newly aligned curves.
         let qn_new = srsf_transform(&aln.aligned_data, &self.argvals);
-        let q_aug = build_augmented_srsfs(&qn_new, &aln.aligned_data, n_new, m);
+        let q_aug = augment_srsfs(&qn_new, &aln.aligned_data, &self.argvals);
 
         // Step 4: Center with the TRAINED mean_q — do NOT recompute from new data.
         let m_aug = m + 1;
@@ -390,12 +392,12 @@ impl JfpcaModel {
             });
         }
 
-        let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+        let time = WarpGrid::new(&self.argvals).time;
         let psis = warps_to_normalized_psi(&self.training_gammas, &self.argvals);
         let shooting = shooting_vectors_from_psis(&psis, &self.mean_psi, &time);
 
         let qn = srsf_transform(&self.training_aligned, &self.argvals);
-        let q_aug = build_augmented_srsfs(&qn, &self.training_aligned, n_tr, m);
+        let q_aug = augment_srsfs(&qn, &self.training_aligned, &self.argvals);
         let m_aug = m + 1;
         let mut q_aug_centered = q_aug;
         for i in 0..n_tr {
@@ -458,7 +460,7 @@ impl JfpcaModel {
         let sigma_j = self.eigenvalues[pc_index].max(0.0).sqrt();
 
         // Normalized time grid [0, 1] for sphere operations
-        let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+        let time = WarpGrid::new(&self.argvals).time;
         let domain = self.argvals[m - 1] - self.argvals[0];
 
         let mut amplitude_curves = FdMatrix::zeros(n_c, m);
@@ -510,19 +512,23 @@ impl JfpcaModel {
     /// `score_i_k = dot(q_aug_centered_i, vert_component[k]) + balance_c * dot(shooting_i, horiz_component[k])`
     fn project_joint(&self, q_aug_centered: &FdMatrix, shooting: &FdMatrix, n: usize) -> FdMatrix {
         let m = self.argvals.len();
-        let m_aug = m + 1;
         let ncomp = self.ncomp;
+        // On an uneven grid each point counts with the width of its cell, as in the FPCA.
+        let widths = uneven_cell_widths(&self.argvals);
+        let weighted = |j: usize, v: f64| widths.as_ref().map_or(v, |w| w[j] * v);
         let mut scores = FdMatrix::zeros(n, ncomp);
         for k in 0..ncomp {
             for i in 0..n {
                 let mut s = 0.0;
-                // Amplitude part: (m+1) dimensions
-                for j in 0..m_aug {
-                    s += q_aug_centered[(i, j)] * self.vert_component[(k, j)];
+                // Amplitude part: m points and the level of the curve
+                for j in 0..m {
+                    s += weighted(j, q_aug_centered[(i, j)] * self.vert_component[(k, j)]);
                 }
+                s += q_aug_centered[(i, m)] * self.vert_component[(k, m)];
                 // Phase part: m dimensions scaled by balance_c
                 for j in 0..m {
-                    s += self.balance_c * shooting[(i, j)] * self.horiz_component[(k, j)];
+                    let v = self.balance_c * shooting[(i, j)] * self.horiz_component[(k, j)];
+                    s += weighted(j, v);
                 }
                 scores[(i, k)] = s;
             }

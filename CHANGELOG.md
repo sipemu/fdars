@@ -125,6 +125,27 @@ Changed below).
 
 ### Fixed
 
+- **Elastic methods were wrong on unevenly spaced `argvals`** (GH #139). Many steps took the grid as
+  even, as fdasrvf and fdasrsf do. For three identical curves on `t = u²` the Karcher mean was off by
+  more than the height of the curve and the warps by half the domain; now the warps are the identity
+  and the mean is the curve up to discretisation error. All steps now use the time points.
+  **Results on even grids do not change, bit for bit**, on any domain and also if the grid is even
+  only up to rounding. On uneven grids these results change:
+  - `karcher_mean*`, `karcher_mean_nd`, `karcher_median`, `robust_karcher_mean`, `tsrvf_*` and
+    everything built on a Karcher mean. Above 50 points the mean no longer starts on every fourth
+    point if the grid is uneven, so it takes longer there.
+  - `phase_distance`, `warp_complexity` and `warp_smoothness`, which were not 0 for the identity warp,
+    and warp statistics, phase box plots, geodesics, shape and generative models.
+  - `vert_fpca`, `horiz_fpca`, `joint_fpca`, `horiz_fpns`, `pca_nd` and the joint FPCA model. Each point
+    counts with the width of its cell, and eigenfunctions `φ` have `Σ_j w_j φ_j² = 1` with relative
+    cell widths `w`. The level of the curve is taken next to the middle of the domain.
+  - `elastic_regression`, `elastic_logistic`, `elastic_pcr`, their predictions, attribution and
+    conformal intervals, the elastic changepoint tests, the elastic tolerance bands and elastic SPM.
+  - Distances where neighbouring steps differ by a factor of 2 or more. Simpson's rule then has
+    negative weights, and a distance could be far too large or NaN; the elastic functions now use the
+    trapezoidal rule there, and so does `srsf_inverse` for the pairs of steps concerned.
+- `ElasticPcrResult` has a field `argvals`, the grid of the fit; `elastic_pcr_attribution` needs it
+  (GH #139).
 - **Invalid input no longer gives results that look valid** (GH #118). This applies to the whole
   crate; the next entries give the details by area. A function that does not return `Result` gives
   NaN of the usual shape, one that returns `Option` gives `None`, and one that returns `Result` gives

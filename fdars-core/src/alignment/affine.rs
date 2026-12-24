@@ -57,6 +57,7 @@
 use super::shift_iterative::{eval_extrapolated, validate_data_grid};
 use super::{ShiftExtrapolation, ShiftTemplate};
 use crate::error::FdarError;
+use crate::grid::uneven_cell_widths;
 use crate::helpers::linear_interp;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
@@ -297,10 +298,18 @@ fn trapz(x: &[f64], y: &[f64]) -> f64 {
         .sum()
 }
 
-fn pearson_distance(v1: &[f64], v2: &[f64]) -> f64 {
+/// On an uneven `grid` each point counts with the width of its cell.
+fn pearson_distance(grid: &[f64], v1: &[f64], v2: &[f64]) -> f64 {
     let m = v1.len();
-    let s1: f64 = v1[1..].iter().map(|v| v * v).sum();
-    let s2: f64 = v2[1..].iter().map(|v| v * v).sum();
+    let widths = uneven_cell_widths(grid);
+    let sum = |f: &dyn Fn(usize) -> f64| -> f64 {
+        match &widths {
+            None => (1..m).map(f).sum(),
+            Some(w) => (0..m).map(|j| w[j] * f(j)).sum(),
+        }
+    };
+    let s1 = sum(&|j| v1[j] * v1[j]);
+    let s2 = sum(&|j| v2[j] * v2[j]);
     let eps = f64::EPSILON.sqrt();
     if s1 < eps && s2 < eps {
         return 0.0;
@@ -308,16 +317,12 @@ fn pearson_distance(v1: &[f64], v2: &[f64]) -> f64 {
     if s1 == 0.0 || s2 == 0.0 {
         return 0.5;
     }
-    let denom = (m - 1) as f64;
+    let denom = widths.as_ref().map_or((m - 1) as f64, |w| w.iter().sum());
     let (r1, r2) = ((s1 / denom).sqrt(), (s2 / denom).sqrt());
-    let sq: f64 = v1[1..]
-        .iter()
-        .zip(&v2[1..])
-        .map(|(a, b)| {
-            let d = a / r1 - b / r2;
-            d * d
-        })
-        .sum();
+    let sq = sum(&|j| {
+        let d = v1[j] / r1 - v2[j] / r2;
+        d * d
+    });
     (sq / denom).sqrt() / 2.0
 }
 
@@ -335,7 +340,7 @@ fn metric_value(metric: AffineMetric, grid: &[f64], v1: &[f64], v2: &[f64]) -> f
             }
             trapz(grid, &diff_sq).max(0.0).sqrt() / (n1.max(0.0).sqrt() + n2.max(0.0).sqrt())
         }
-        AffineMetric::Pearson => pearson_distance(v1, v2),
+        AffineMetric::Pearson => pearson_distance(grid, v1, v2),
     }
 }
 

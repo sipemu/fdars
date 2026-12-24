@@ -11,7 +11,8 @@
 //! [`least_squares_shift_registration`] for caveats.
 
 use crate::error::FdarError;
-use crate::helpers::{linear_interp, simpsons_weights};
+use crate::grid::fpca_weights;
+use crate::helpers::linear_interp;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
@@ -211,7 +212,7 @@ pub fn least_squares_shift_registration(
     }
 
     // Pre-compute shared mean and integration weights
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let mean = crate::fdata::mean_1d(data);
 
     // Parallel per-curve shift estimation + re-evaluation

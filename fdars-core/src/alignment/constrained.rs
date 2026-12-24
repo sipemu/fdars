@@ -13,7 +13,8 @@ use super::{
     WarpObjectivePenalty,
 };
 use crate::error::FdarError;
-use crate::helpers::{l2_distance, linear_interp, simpsons_weights};
+use crate::grid::fpca_weights;
+use crate::helpers::{l2_distance, linear_interp};
 use crate::matrix::FdMatrix;
 use crate::warping::normalize_warp;
 
@@ -399,7 +400,7 @@ fn finish_constrained(
         FdMatrix::from_slice(&f_aligned, 1, m).expect("dimension invariant: data.len() == n * m");
     let q_aligned_mat = srsf_transform(&f_aligned_mat, argvals);
     let q_aligned: Vec<f64> = q_aligned_mat.row(0);
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let distance = l2_distance(q1, &q_aligned, &weights);
 
     let enforced: Vec<(f64, f64)> = waypoints[1..waypoints.len() - 1]

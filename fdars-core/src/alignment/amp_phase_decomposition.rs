@@ -6,7 +6,7 @@
 
 use super::checks::check_alignment_grid;
 use crate::error::FdarError;
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 
@@ -117,7 +117,7 @@ pub fn amplitude_phase_decomposition(
 ) -> Result<AmplitudePhaseDecomposition, FdarError> {
     let (n, m) = data.shape();
     validate_inputs(data, registered, argvals)?;
-    let w = simpsons_weights(argvals);
+    let w = fpca_weights(argvals);
     let x_mean = crate::fdata::mean_1d(data);
     let y_mean = crate::fdata::mean_1d(registered);
 

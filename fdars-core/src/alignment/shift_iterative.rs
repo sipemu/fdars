@@ -39,7 +39,8 @@
 //! * The returned template is evaluated on the full `argvals` grid.
 
 use crate::error::FdarError;
-use crate::helpers::{gradient_nonuniform, linear_interp, simpsons_weights};
+use crate::grid::fpca_weights;
+use crate::helpers::{gradient_nonuniform, linear_interp};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
@@ -534,7 +535,7 @@ fn newton_iteration(
             detail: "restricted domain has fewer than 2 grid points".to_string(),
         });
     }
-    let weights = simpsons_weights(&argvals[start..end]);
+    let weights = fpca_weights(&argvals[start..end]);
     let steps: Vec<f64> = iter_maybe_parallel!(0..data.nrows())
         .map(|i| {
             newton_step(

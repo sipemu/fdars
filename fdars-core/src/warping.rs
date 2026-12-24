@@ -22,6 +22,7 @@ use crate::linalg::check_finite_input;
 use crate::new_data::{check_finite_curve, nan_scalar};
 use crate::smoothing::nadaraya_watson;
 use crate::utility::{check_length, check_not_zero, check_positive};
+use crate::warp_grid::WarpGrid;
 
 /// A decrease of a warp by less than this fraction of its range is rounding.
 const WARP_ROUNDING: f64 = 1e-9;
@@ -80,7 +81,7 @@ fn check_vectors(vectors: [(&[f64], &'static str); 2], time: &[f64]) -> Result<(
 }
 
 /// `sqrt(max(x, 0))` that keeps NaN (`f64::max` would turn it into 0).
-fn sqrt_or_zero(x: f64) -> f64 {
+pub(crate) fn sqrt_or_zero(x: f64) -> f64 {
     if x.is_nan() {
         x
     } else {
@@ -134,6 +135,7 @@ pub fn try_normalize_warp(gamma: &mut [f64], argvals: &[f64]) -> Result<(), Fdar
 
 /// Convert warping function to Hilbert sphere representation: ψ = √γ'.
 ///
+/// `gam` must be sampled at evenly spaced points with step `h`: the derivative works on the index.
 /// Where γ decreases, ψ is 0. A step `h` that is not finite and positive gives NaN, a NaN in γ
 /// gives NaN at the points that use it; [`try_gam_to_psi`] returns an error instead.
 pub fn gam_to_psi(gam: &[f64], h: f64) -> Vec<f64> {
@@ -169,6 +171,8 @@ pub fn try_gam_to_psi(gam: &[f64], h: f64) -> Result<Vec<f64>, FdarError> {
 /// Like [`gam_to_psi`], but smooths γ before differentiating to remove
 /// DP grid kinks. Matches Python fdasrsf's `SqrtMean(smooth=True)` which
 /// uses spline smoothing (s=1e-4) before computing ψ = √γ'.
+///
+/// `gam` must be a warp of `[0, 1]` sampled at evenly spaced points, with `h = 1/(m - 1)`.
 ///
 /// We use Nadaraya-Watson kernel smoothing on γ with bandwidth proportional
 /// to the grid spacing, then differentiate the smoothed result. This prevents
@@ -428,7 +432,8 @@ pub(crate) fn invert_gamma_unchecked(gam: &[f64], time: &[f64]) -> Vec<f64> {
 
 /// Geodesic distance from a warping function to the identity on the Hilbert sphere.
 ///
-/// Computes `arccos(⟨ψ/‖ψ‖, 1/‖1‖⟩_L2)` where `ψ = √γ'`.
+/// Computes `arccos(⟨ψ/‖ψ‖, 1/‖1‖⟩_L2)` where `ψ = √γ'`. The derivative and the inner product use
+/// the time points `argvals`, which need not be evenly spaced.
 ///
 /// # Arguments
 /// * `gamma` — Warping function values (length m)
@@ -478,20 +483,13 @@ pub(crate) fn phase_distance_unchecked(gamma: &[f64], argvals: &[f64]) -> f64 {
         return 0.0;
     }
 
-    let t0 = argvals[0];
-    let t1 = argvals[m - 1];
-    let domain = t1 - t0;
-
     // Work on [0,1] internally
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
-    let binsize = 1.0 / (m - 1) as f64;
-
-    // Convert gamma to [0,1] and compute psi
-    let gam_01: Vec<f64> = (0..m).map(|j| (gamma[j] - t0) / domain).collect();
-    let psi = gam_to_psi(&gam_01, binsize);
+    let grid = WarpGrid::new(argvals);
+    let time = &grid.time;
+    let psi = grid.psi(&grid.to_unit(gamma));
 
     // Normalize psi to unit sphere
-    let psi_norm = l2_norm_l2(&psi, &time);
+    let psi_norm = l2_norm_l2(&psi, time);
     if psi_norm < 1e-10 {
         return 0.0;
     }
@@ -499,11 +497,11 @@ pub(crate) fn phase_distance_unchecked(gamma: &[f64], argvals: &[f64]) -> f64 {
 
     // Identity warp psi = constant 1, normalized
     let id_raw = vec![1.0; m];
-    let id_norm = l2_norm_l2(&id_raw, &time);
+    let id_norm = l2_norm_l2(&id_raw, time);
     let id_unit: Vec<f64> = id_raw.iter().map(|&v| v / id_norm).collect();
 
     // Geodesic distance = arccos(inner product)
-    let ip = inner_product_l2(&psi_unit, &id_unit, &time).clamp(-1.0, 1.0);
+    let ip = inner_product_l2(&psi_unit, &id_unit, time).clamp(-1.0, 1.0);
     ip.acos()
 }
 

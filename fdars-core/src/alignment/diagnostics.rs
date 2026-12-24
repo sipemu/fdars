@@ -4,7 +4,7 @@ use super::checks::{check_alignment_grid, check_curve_set, check_karcher};
 use super::quality::warp_smoothness_unchecked;
 use super::{AlignmentResult, KarcherMeanResult};
 use crate::error::FdarError;
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::utility::check_length;
@@ -222,7 +222,7 @@ pub fn diagnose_alignment(
         check_curve_set(data, argvals)?;
         check_karcher(karcher, argvals)?;
     }
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     let mut diagnostics = Vec::with_capacity(n);
     let mut flagged_indices = Vec::new();
@@ -317,7 +317,7 @@ pub fn try_diagnose_pairwise(
         check_length(values.len(), m, parameter)?;
         check_finite_input(values, parameter)?;
     }
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     // Pre-alignment L2 distance
     let pre_distance = weighted_l2(f1, f2, &weights);

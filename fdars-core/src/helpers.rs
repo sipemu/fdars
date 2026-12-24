@@ -350,6 +350,21 @@ pub fn try_linear_interp(x: &[f64], y: &[f64], t: f64) -> Result<f64, FdarError>
 /// If the lengths differ, all values are NaN. That `x` increases is not checked, because this runs in inner loops;
 /// [`try_cumulative_trapz`] checks it and returns an error.
 pub fn cumulative_trapz(y: &[f64], x: &[f64]) -> Vec<f64> {
+    cumulative_integral(y, x, f64::INFINITY)
+}
+
+/// [`cumulative_trapz`] with the trapezoidal rule for each pair of intervals whose widths differ by
+/// more than a factor of 2.
+///
+/// Simpson's rule has a negative weight on such a pair, and its error grows with the ratio of the
+/// widths. On an even grid the result is that of [`cumulative_trapz`].
+pub(crate) fn cumulative_integral_stable(y: &[f64], x: &[f64]) -> Vec<f64> {
+    cumulative_integral(y, x, 2.0)
+}
+
+/// Cumulative Simpson integration; pairs of intervals with a width ratio above `max_ratio` use the
+/// trapezoidal rule.
+fn cumulative_integral(y: &[f64], x: &[f64], max_ratio: f64) -> Vec<f64> {
     let n = y.len();
     if x.len() != n {
         return vec![f64::NAN; n];
@@ -376,7 +391,11 @@ pub fn cumulative_trapz(y: &[f64], x: &[f64]) -> Vec<f64> {
             // First sub-interval: use trapezoidal for the intermediate value
             0.5 * (y[k] + y[k - 1]) * h1
         };
-        out[k + 1] = out[k - 1] + integral;
+        out[k + 1] = if h1.max(h2) > max_ratio * h1.min(h2) {
+            out[k] + 0.5 * (y[k + 1] + y[k]) * h2
+        } else {
+            out[k - 1] + integral
+        };
         k += 2;
     }
 

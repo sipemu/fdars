@@ -2,6 +2,7 @@
 
 use crate::error::FdarError;
 use crate::helpers::simpsons_weights;
+use crate::matrix::FdMatrix;
 
 /// Uniform grid on `[0, 1]` with `m` points: the grid assumed by the functions
 /// that take no `argvals`.
@@ -106,7 +107,7 @@ pub(crate) fn validate_weight_grid(argvals: &[f64], m: usize) -> Result<(), Fdar
     Ok(())
 }
 
-/// Integration weights for FPCA, which needs `sqrt(w)`: Simpson weights, or
+/// Positive integration weights, for FPCA (which needs `sqrt(w)`) and norms: Simpson weights, or
 /// trapezoidal ones where Simpson's rule gives a weight that is not positive.
 ///
 /// The generalized Simpson rule does so when neighbouring spacings differ by a
@@ -154,9 +155,106 @@ pub(crate) fn relative_cell_widths(argvals: &[f64]) -> Option<Vec<f64>> {
     (!uniform).then_some(ratios)
 }
 
+/// Whether the grid is evenly spaced up to rounding, so that index-based formulas are exact.
+///
+/// The criterion of [`relative_cell_widths`], widened by the rounding of the grid values
+/// themselves: evenly spaced time stamps far from zero (years, seconds since 1970) carry an error
+/// of up to one unit in the last place each, which can exceed `1e-9` of a step.
+pub(crate) fn is_even_grid(argvals: &[f64]) -> bool {
+    let m = argvals.len();
+    if m < 3 {
+        return true;
+    }
+    let mean = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
+    let largest = argvals[0].abs().max(argvals[m - 1].abs());
+    let tolerance = 1e-9 + 2.0 * f64::EPSILON * largest / mean.abs();
+    argvals
+        .windows(2)
+        .all(|w| ((w[1] - w[0]) / mean - 1.0).abs() < tolerance)
+}
+
+/// [`relative_cell_widths`] for the elastic methods: `None` on a grid that is even by
+/// [`is_even_grid`].
+pub(crate) fn uneven_cell_widths(argvals: &[f64]) -> Option<Vec<f64>> {
+    if is_even_grid(argvals) {
+        return None;
+    }
+    relative_cell_widths(argvals)
+}
+
+/// Square roots of [`uneven_cell_widths`].
+///
+/// A component analysis of curves scaled by them sums over the domain instead of over the points.
+pub(crate) fn sqrt_cell_widths(argvals: &[f64]) -> Option<Vec<f64>> {
+    uneven_cell_widths(argvals).map(|w| w.iter().map(|w| w.sqrt()).collect())
+}
+
+/// Multiply column `j` of `mat` by `factors[j]`; columns beyond `factors` stay as they are.
+pub(crate) fn scale_columns(mat: &mut FdMatrix, factors: &[f64]) {
+    for (j, &f) in factors.iter().enumerate() {
+        for v in mat.column_mut(j) {
+            *v *= f;
+        }
+    }
+}
+
+/// Divide column `j` of `mat` by `factors[j]`; columns beyond `factors` stay as they are.
+pub(crate) fn unscale_columns(mat: &mut FdMatrix, factors: Option<&[f64]>) {
+    if let Some(factors) = factors {
+        let inverse: Vec<f64> = factors.iter().map(|f| 1.0 / f).collect();
+        scale_columns(mat, &inverse);
+    }
+}
+
+/// `Σ_j w_j·f(j)` over `m` grid points, with the plain sum for `None` (even grid).
+pub(crate) fn weighted_point_sum(
+    m: usize,
+    weights: Option<&[f64]>,
+    f: impl Fn(usize) -> f64,
+) -> f64 {
+    let mut sum = 0.0;
+    match weights {
+        None => (0..m).for_each(|j| sum += f(j)),
+        Some(w) => (0..m).for_each(|j| sum += w[j] * f(j)),
+    }
+    sum
+}
+
+/// Index of the grid point in the middle of the domain: `even` on an even grid, else the point
+/// closest to the midpoint.
+pub(crate) fn middle_index(argvals: &[f64], even: usize) -> usize {
+    if is_even_grid(argvals) {
+        return even;
+    }
+    let mid = 0.5 * (argvals[0] + argvals[argvals.len() - 1]);
+    let distance = |j: &usize| (argvals[*j] - mid).abs();
+    (0..argvals.len())
+        .min_by(|a, b| distance(a).total_cmp(&distance(b)))
+        .unwrap_or(even)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn even_grid_up_to_rounding() {
+        for start in [0.0, -7.3, 1990.0, 1.7e9] {
+            for step in [0.1, 1.0 / 12.0, 3.7] {
+                let t: Vec<f64> = (0..60).map(|j| start + f64::from(j) * step).collect();
+                assert!(is_even_grid(&t), "start {start} step {step}");
+                assert!(uneven_cell_widths(&t).is_none());
+                assert_eq!(middle_index(&t, 30), 30);
+                let mut u = t.clone();
+                u[20] += 1e-3 * step;
+                assert!(!is_even_grid(&u), "start {start} step {step}");
+            }
+        }
+        let t: Vec<f64> = (0..41).map(|j| (f64::from(j) / 40.0).powi(2)).collect();
+        assert!(!is_even_grid(&t));
+        // u² = 0.5 at u = 0.707, index 28.3
+        assert_eq!(middle_index(&t, 20), 28);
+    }
 
     #[test]
     fn fpca_weights_positive_and_integrate_on_quadratic_grid() {

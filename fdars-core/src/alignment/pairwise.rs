@@ -6,7 +6,8 @@ use super::optim::{check_grid, optimal_warp, WarpOptimConfig};
 use super::srsf::{reparameterize_curve_unchecked, srsf_single, srsf_transform};
 use super::{band_radius, AlignmentResult};
 use crate::error::FdarError;
-use crate::helpers::{l2_distance, simpsons_weights};
+use crate::grid::fpca_weights;
+use crate::helpers::l2_distance;
 use crate::iter_maybe_parallel;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
@@ -497,7 +498,7 @@ fn elastic_align_pair_from_srsf(
     // Compute elastic distance: L2 distance between q1 and aligned q2 SRSF
     let q_aligned = srsf_single(&f_aligned, argvals);
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let distance = l2_distance(q1, &q_aligned, &weights);
 
     AlignmentResult {
@@ -698,7 +699,7 @@ fn self_distance_matrix_impl(
 
     // Pre-compute all SRSF transforms and the integration weights once
     let srsfs = srsf_transform(data, argvals);
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     let upper_vals: Vec<f64> = iter_maybe_parallel!(0..n)
         .flat_map(|i| {
@@ -888,7 +889,7 @@ fn cross_distance_matrix_impl(
     // Pre-compute all SRSF transforms and the integration weights once
     let srsfs1 = srsf_transform(data1, argvals);
     let srsfs2 = srsf_transform(data2, argvals);
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     let vals: Vec<f64> = iter_maybe_parallel!(0..n1)
         .flat_map(|i| {
@@ -1212,7 +1213,7 @@ fn align_pair_penalized(
     let f_aligned = reparameterize_curve_unchecked(f2, argvals, &gamma_smooth);
     let q1 = srsf_single(f1, argvals);
     let q_aligned = srsf_single(&f_aligned, argvals);
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let distance = l2_distance(&q1, &q_aligned, &weights);
 
     AlignmentResult {

@@ -7,12 +7,14 @@
 
 use crate::alignment::srsf_transform;
 use crate::elastic_fpca::{
-    build_augmented_srsfs, center_matrix, shooting_vectors_from_psis, sphere_karcher_mean,
+    augment_srsfs, center_matrix, shooting_vectors_from_psis, sphere_karcher_mean,
     warps_to_normalized_psi,
 };
 use crate::elastic_regression::{ElasticPcrResult, PcaMethod};
 use crate::error::FdarError;
+use crate::grid::{is_even_grid, scale_columns, uneven_cell_widths, unit_grid};
 use crate::matrix::FdMatrix;
+use crate::warp_grid::WarpGrid;
 use rand::prelude::*;
 
 /// Result of elastic amplitude/phase attribution.
@@ -155,23 +157,31 @@ fn attribution_joint(
     let (n, m) = km.aligned_data.shape();
     let m_aug = m + 1;
 
+    // The contributions do not depend on the scale of the domain, so an even grid stays on [0, 1].
+    let argvals = if is_even_grid(&result.argvals) {
+        unit_grid(m)
+    } else {
+        result.argvals.clone()
+    };
     let qn = match &km.aligned_srsfs {
         Some(srsfs) => srsfs.clone(),
-        None => {
-            let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
-            srsf_transform(&km.aligned_data, &argvals)
-        }
+        None => srsf_transform(&km.aligned_data, &argvals),
     };
 
-    let q_aug = build_augmented_srsfs(&qn, &km.aligned_data, n, m);
-    let (_, mean_q) = center_matrix(&q_aug, n, m_aug);
+    let mut q_aug = augment_srsfs(&qn, &km.aligned_data, &argvals);
+    let (_, mut mean_q) = center_matrix(&q_aug, n, m_aug);
 
     // Compute shooting vectors using shared helpers
-    let argvals: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+    let time = WarpGrid::new(&argvals).time;
     let psis = warps_to_normalized_psi(&km.gammas, &argvals);
     let mu_psi = sphere_karcher_mean(&psis, &time, 50);
-    let shooting = shooting_vectors_from_psis(&psis, &mu_psi, &time);
+    let mut shooting = shooting_vectors_from_psis(&psis, &mu_psi, &time);
+    // On an uneven grid each point counts with the width of its cell, as in the FPCA.
+    if let Some(widths) = uneven_cell_widths(&argvals) {
+        scale_columns(&mut q_aug, &widths);
+        mean_q.iter_mut().zip(&widths).for_each(|(v, w)| *v *= w);
+        scale_columns(&mut shooting, &widths);
+    }
 
     let c = joint.balance_c;
     let (amp_scores, phase_scores) = decompose_joint_scores(

@@ -8,9 +8,9 @@ use super::checks::check_alignment_grid;
 use crate::error::FdarError;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::warp_grid::WarpGrid;
 use crate::warping::{
-    exp_map_sphere, gam_to_psi, inv_exp_map_sphere, l2_norm_l2, phase_distance_unchecked,
-    psi_to_gam,
+    exp_map_sphere, inv_exp_map_sphere, l2_norm_l2, phase_distance_unchecked, psi_to_gam,
 };
 
 /// Statistics computed on a set of warping functions.
@@ -154,19 +154,13 @@ pub fn warp_statistics(
     let t1 = argvals[m - 1];
     let domain = t1 - t0;
 
-    // Uniform time grid on [0,1]
-    let time_01: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
-    let h = 1.0 / (m - 1) as f64;
-
     // Convert all warps to psi representation
-    let mut psis: Vec<Vec<f64>> = Vec::with_capacity(n);
-    for i in 0..n {
-        let row = gammas.row(i);
-        let gam_01: Vec<f64> = row.iter().map(|&g| (g - t0) / domain).collect();
-        psis.push(gam_to_psi(&gam_01, h));
-    }
+    let grid = WarpGrid::new(argvals);
+    let psis: Vec<Vec<f64>> = (0..n)
+        .map(|i| grid.psi(&grid.to_unit(&gammas.row(i))))
+        .collect();
 
-    let karcher_mean_warp = karcher_mean_psi_to_warp(&psis, &time_01, nf, t0, domain, argvals);
+    let karcher_mean_warp = karcher_mean_psi_to_warp(&psis, &grid.time, nf, t0, domain, argvals);
 
     // ── Step 4: Geodesic distances ──
 

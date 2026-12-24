@@ -452,7 +452,7 @@ fn predict_elastic_logistic_probs(
     argvals: &[f64],
 ) -> Vec<Vec<f64>> {
     let (n_new, m) = new_data.shape();
-    let weights = crate::helpers::simpsons_weights(argvals);
+    let weights = crate::grid::fpca_weights(argvals);
     let q_new = crate::alignment::srsf_transform(new_data, argvals);
 
     (0..n_new)
@@ -460,8 +460,7 @@ fn predict_elastic_logistic_probs(
             let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
             let gam = crate::alignment::dp_alignment_core(&result.beta, &qi, argvals, 0.0);
             let q_warped = crate::alignment::reparameterize_curve_unchecked(&qi, argvals, &gam);
-            let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
-            let gam_deriv = crate::helpers::gradient_uniform(&gam, h);
+            let gam_deriv = crate::warp_grid::gradient_on_grid(&gam, argvals);
 
             let mut eta = result.alpha;
             for j in 0..m {

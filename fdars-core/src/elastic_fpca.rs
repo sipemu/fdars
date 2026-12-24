@@ -8,11 +8,22 @@
 //! - [`vert_fpca`] — Amplitude FPCA in augmented SRSF space
 //! - [`horiz_fpca`] — Phase FPCA via shooting vectors on the Hilbert sphere
 //! - [`joint_fpca`] — Combined amplitude + phase FPCA
+//!
+//! # Grids
+//!
+//! On an even grid the eigenvectors have unit length, `Σ_j φ_j² = 1`, as in fdasrvf. On an uneven
+//! grid each point counts with `w_j`, the width of its cell relative to the mean spacing: scores are
+//! `Σ_j w_j (q_j − q̄_j) φ_j` and eigenfunctions have `Σ_j w_j φ_j² = 1`. The results are then those of
+//! an even grid with the same number of points, up to discretisation error. The level of the curve
+//! that is appended to the SRSF has weight 1; it is taken at the grid point next to the middle of
+//! the domain.
 
 use crate::alignment::{srsf_inverse_unchecked, srsf_transform, KarcherMeanResult};
+use crate::grid::{middle_index, scale_columns, sqrt_cell_widths, unscale_columns};
 use crate::iter_maybe_parallel;
 use crate::linalg::{check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
+use crate::warp_grid::WarpGrid;
 use crate::warping::{
     exp_map_sphere, inv_exp_map_sphere, invert_gamma_unchecked, l2_norm_l2, psi_to_gam,
 };
@@ -58,7 +69,8 @@ where
 pub struct VertFpcaResult {
     /// PC scores (n × ncomp).
     pub scores: FdMatrix,
-    /// Eigenfunctions in augmented SRSF space (ncomp × (m+1)).
+    /// Eigenfunctions in augmented SRSF space (ncomp × (m+1)); for their length on an uneven grid see
+    /// the [module documentation](self).
     pub eigenfunctions_q: FdMatrix,
     /// Eigenfunctions in function space (ncomp × m).
     pub eigenfunctions_f: FdMatrix,
@@ -76,7 +88,8 @@ pub struct VertFpcaResult {
 pub struct HorizFpcaResult {
     /// PC scores (n × ncomp).
     pub scores: FdMatrix,
-    /// Eigenfunctions in ψ space (ncomp × m).
+    /// Eigenfunctions in ψ space (ncomp × m); for their length on an uneven grid see the
+    /// [module documentation](self).
     pub eigenfunctions_psi: FdMatrix,
     /// Eigenfunctions as warping functions (ncomp × m).
     pub eigenfunctions_gam: FdMatrix,
@@ -127,79 +140,12 @@ pub fn vert_fpca(
     argvals: &[f64],
     ncomp: usize,
 ) -> Result<VertFpcaResult, crate::FdarError> {
-    let (n, m) = karcher.aligned_data.shape();
-    if n < 2 || m < 2 || ncomp < 1 || argvals.len() != m {
-        return Err(crate::FdarError::InvalidDimension {
-            parameter: "aligned_data/argvals",
-            expected: "n >= 2, m >= 2, ncomp >= 1, argvals.len() == m".to_string(),
-            actual: format!(
-                "n={}, m={}, ncomp={}, argvals.len()={}",
-                n,
-                m,
-                ncomp,
-                argvals.len()
-            ),
-        });
-    }
-    let ncomp = ncomp.min(n - 1).min(m);
-    let m_aug = m + 1;
-
-    let qn = match &karcher.aligned_srsfs {
-        Some(srsfs) => srsfs.clone(),
-        None => srsf_transform(&karcher.aligned_data, argvals),
-    };
-
-    let q_aug = build_augmented_srsfs(&qn, &karcher.aligned_data, n, m);
-
-    // Covariance matrix K (m_aug × m_aug) and SVD
-    let (_, mean_q) = center_matrix(&q_aug, n, m_aug);
-    let k_mat = build_symmetric_covariance(&q_aug, &mean_q, n, m_aug);
-
-    let svd = svd_checked(k_mat, true, true, "vertical FPCA SVD")?;
-    let u_cov = svd
-        .u
-        .as_ref()
-        .ok_or_else(|| crate::FdarError::ComputationFailed {
-            operation: "SVD",
-            detail: "SVD failed to compute U matrix; check for constant or zero-variance aligned functions".to_string(),
-        })?;
-
-    let eigenvalues: Vec<f64> = svd.singular_values.iter().take(ncomp).copied().collect();
-    let cumulative_variance = cumulative_variance_from_eigenvalues(&eigenvalues);
-
-    // Eigenfunctions = columns of U from svd(K)
-    let mut eigenfunctions_q = FdMatrix::zeros(ncomp, m_aug);
-    for k in 0..ncomp {
-        for j in 0..m_aug {
-            eigenfunctions_q[(k, j)] = u_cov[(j, k)];
-        }
-    }
-
-    // Scores: project centered data onto eigenvectors
-    let scores = project_onto_eigenvectors(&q_aug, &mean_q, u_cov, n, m_aug, ncomp);
-
-    // Convert eigenfunctions to function domain via srsf_inverse
-    let mut eigenfunctions_f = FdMatrix::zeros(ncomp, m);
-    for k in 0..ncomp {
-        let q_k: Vec<f64> = (0..m)
-            .map(|j| mean_q[j] + eigenfunctions_q[(k, j)])
-            .collect();
-        let aug_val = mean_q[m] + eigenfunctions_q[(k, m)];
-        let f0 = aug_val.signum() * aug_val * aug_val;
-        let f_k = srsf_inverse_unchecked(&q_k, argvals, f0);
-        for j in 0..m {
-            eigenfunctions_f[(k, j)] = f_k[j];
-        }
-    }
-
-    Ok(VertFpcaResult {
-        scores,
-        eigenfunctions_q,
-        eigenfunctions_f,
-        eigenvalues,
-        cumulative_variance,
-        mean_q,
-    })
+    vert_fpca_from_alignment(
+        &karcher.aligned_data,
+        karcher.aligned_srsfs.as_ref(),
+        argvals,
+        ncomp,
+    )
 }
 
 // ─── Horizontal FPCA ────────────────────────────────────────────────────────
@@ -220,82 +166,7 @@ pub fn horiz_fpca(
     argvals: &[f64],
     ncomp: usize,
 ) -> Result<HorizFpcaResult, crate::FdarError> {
-    let (n, m) = karcher.gammas.shape();
-    if n < 2 || m < 2 || ncomp < 1 || argvals.len() != m {
-        return Err(crate::FdarError::InvalidDimension {
-            parameter: "gammas/argvals",
-            expected: "n >= 2, m >= 2, ncomp >= 1, argvals.len() == m".to_string(),
-            actual: format!(
-                "n={}, m={}, ncomp={}, argvals.len()={}",
-                n,
-                m,
-                ncomp,
-                argvals.len()
-            ),
-        });
-    }
-    // The ψ transform clamps slopes at zero, which would turn a NaN into a valid warp.
-    check_finite_input(karcher.gammas.as_slice(), "gammas")?;
-    check_finite_input(argvals, "argvals")?;
-    let ncomp = ncomp.min(n - 1).min(m);
-
-    let t0 = argvals[0];
-    let domain = argvals[m - 1] - t0;
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
-
-    let psis = warps_to_normalized_psi(&karcher.gammas, argvals);
-    let mu_psi = sphere_karcher_mean(&psis, &time, 50);
-    let shooting = shooting_vectors_from_psis(&psis, &mu_psi, &time);
-
-    // PCA on shooting vectors (tangent space → standard PCA)
-    let (centered, _mean_v) = center_matrix(&shooting, n, m);
-
-    let svd = svd_checked(centered.to_dmatrix(), true, true, "horizontal FPCA SVD")?;
-    let v_t = svd
-        .v_t
-        .as_ref()
-        .ok_or_else(|| crate::FdarError::ComputationFailed {
-            operation: "SVD",
-            detail:
-                "SVD failed to compute V^T matrix; check for constant or zero-variance functions"
-                    .to_string(),
-        })?;
-    let (scores, eigenvalues) = svd_scores_and_eigenvalues(&svd, ncomp, n).ok_or_else(|| {
-        crate::FdarError::ComputationFailed {
-            operation: "SVD",
-            detail: "SVD failed to compute scores; try reducing ncomp or check for degenerate input data".to_string(),
-        }
-    })?;
-    let cumulative_variance = cumulative_variance_from_eigenvalues(&eigenvalues);
-
-    // Eigenfunctions in ψ space
-    let mut eigenfunctions_psi = FdMatrix::zeros(ncomp, m);
-    for k in 0..ncomp {
-        for j in 0..m {
-            eigenfunctions_psi[(k, j)] = v_t[(k, j)];
-        }
-    }
-
-    // Convert eigenfunctions to warping functions
-    let mut eigenfunctions_gam = FdMatrix::zeros(ncomp, m);
-    for k in 0..ncomp {
-        let v_k: Vec<f64> = (0..m).map(|j| eigenfunctions_psi[(k, j)]).collect();
-        let psi_k = exp_map_sphere(&mu_psi, &v_k, &time);
-        let gam_k = psi_to_gam(&psi_k, &time);
-        for j in 0..m {
-            eigenfunctions_gam[(k, j)] = t0 + gam_k[j] * domain;
-        }
-    }
-
-    Ok(HorizFpcaResult {
-        scores,
-        eigenfunctions_psi,
-        eigenfunctions_gam,
-        eigenvalues,
-        cumulative_variance,
-        mean_psi: mu_psi,
-        shooting_vectors: shooting,
-    })
+    horiz_fpca_from_alignment(&karcher.gammas, argvals, ncomp)
 }
 
 // ─── Joint FPCA ─────────────────────────────────────────────────────────────
@@ -317,81 +188,16 @@ pub fn joint_fpca(
     ncomp: usize,
     balance_c: Option<f64>,
 ) -> Result<JointFpcaResult, crate::FdarError> {
-    let (n, m) = karcher.aligned_data.shape();
-    if n < 2 || m < 2 || ncomp < 1 || argvals.len() != m {
-        return Err(crate::FdarError::InvalidDimension {
-            parameter: "aligned_data/argvals",
-            expected: "n >= 2, m >= 2, ncomp >= 1, argvals.len() == m".to_string(),
-            actual: format!(
-                "n={}, m={}, ncomp={}, argvals.len()={}",
-                n,
-                m,
-                ncomp,
-                argvals.len()
-            ),
-        });
-    }
-
+    // Reports a failed amplitude decomposition.
     let _vert = vert_fpca(karcher, argvals, ncomp)?;
-    let horiz = horiz_fpca(karcher, argvals, ncomp)?;
-
-    let m_aug = m + 1;
-    let ncomp = ncomp.min(n - 1);
-
-    let qn = match &karcher.aligned_srsfs {
-        Some(srsfs) => srsfs.clone(),
-        None => srsf_transform(&karcher.aligned_data, argvals),
-    };
-    let q_aug = build_augmented_srsfs(&qn, &karcher.aligned_data, n, m);
-    let (q_centered, mean_q) = center_matrix(&q_aug, n, m_aug);
-
-    let shooting = &horiz.shooting_vectors;
-    let c = match balance_c {
-        Some(c) => c,
-        None => optimize_balance_c_raw(&BalanceCProblem::new(
-            &q_centered,
-            &mean_q,
-            shooting,
-            &horiz.mean_psi,
-            &qn,
-            &karcher.gammas,
-            argvals,
-            ncomp,
-        )),
-    };
-
-    // Concatenate: g_i = [qn_aug_centered_i; C * v_i]
-    let combined = build_combined_representation(&q_centered, shooting, c, n, m_aug, m);
-
-    let svd = svd_checked(combined.to_dmatrix(), true, true, "joint FPCA SVD")?;
-    let v_t = svd
-        .v_t
-        .as_ref()
-        .ok_or_else(|| crate::FdarError::ComputationFailed {
-            operation: "SVD",
-            detail:
-                "SVD failed to compute V^T matrix; check for constant or zero-variance functions"
-                    .to_string(),
-        })?;
-    let (scores, eigenvalues) = svd_scores_and_eigenvalues(&svd, ncomp, n).ok_or_else(|| {
-        crate::FdarError::ComputationFailed {
-            operation: "SVD",
-            detail: "SVD failed to compute scores; try reducing ncomp or check for degenerate input data".to_string(),
-        }
-    })?;
-    let cumulative_variance = cumulative_variance_from_eigenvalues(&eigenvalues);
-
-    // Split eigenvectors into amplitude and phase parts
-    let (vert_component, horiz_component) = split_joint_eigenvectors(v_t, ncomp, m_aug, m);
-
-    Ok(JointFpcaResult {
-        scores,
-        eigenvalues,
-        cumulative_variance,
-        balance_c: c,
-        vert_component,
-        horiz_component,
-    })
+    joint_fpca_from_alignment(
+        &karcher.aligned_data,
+        karcher.aligned_srsfs.as_ref(),
+        &karcher.gammas,
+        argvals,
+        ncomp,
+        balance_c,
+    )
 }
 
 // ─── From-alignment wrappers ───────────────────────────────────────────────
@@ -440,10 +246,17 @@ pub fn vert_fpca_from_alignment(
         None => srsf_transform(aligned_data, argvals),
     };
 
-    let q_aug = build_augmented_srsfs(&qn, aligned_data, n, m);
+    let mut q_aug = augment_srsfs(&qn, aligned_data, argvals);
 
     let (_, mean_q) = center_matrix(&q_aug, n, m_aug);
-    let k_mat = build_symmetric_covariance(&q_aug, &mean_q, n, m_aug);
+    // On an uneven grid each point counts with the width of its cell.
+    let sqrt_widths = sqrt_cell_widths(argvals);
+    let mut mean_scaled = mean_q.clone();
+    if let Some(w) = &sqrt_widths {
+        scale_columns(&mut q_aug, w);
+        mean_scaled.iter_mut().zip(w).for_each(|(v, w)| *v *= w);
+    }
+    let k_mat = build_symmetric_covariance(&q_aug, &mean_scaled, n, m_aug);
 
     let svd = svd_checked(k_mat, true, true, "vertical FPCA SVD")?;
     let u_cov = svd
@@ -463,8 +276,9 @@ pub fn vert_fpca_from_alignment(
             eigenfunctions_q[(k, j)] = u_cov[(j, k)];
         }
     }
+    unscale_columns(&mut eigenfunctions_q, sqrt_widths.as_deref());
 
-    let scores = project_onto_eigenvectors(&q_aug, &mean_q, u_cov, n, m_aug, ncomp);
+    let scores = project_onto_eigenvectors(&q_aug, &mean_scaled, u_cov, n, m_aug, ncomp);
 
     let mut eigenfunctions_f = FdMatrix::zeros(ncomp, m);
     for k in 0..ncomp {
@@ -524,13 +338,18 @@ pub fn horiz_fpca_from_alignment(
 
     let t0 = argvals[0];
     let domain = argvals[m - 1] - t0;
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+    let time = WarpGrid::new(argvals).time;
 
     let psis = warps_to_normalized_psi(gammas, argvals);
     let mu_psi = sphere_karcher_mean(&psis, &time, 50);
     let shooting = shooting_vectors_from_psis(&psis, &mu_psi, &time);
 
-    let (centered, _mean_v) = center_matrix(&shooting, n, m);
+    let (mut centered, _mean_v) = center_matrix(&shooting, n, m);
+    // On an uneven grid each point counts with the width of its cell.
+    let sqrt_widths = sqrt_cell_widths(argvals);
+    if let Some(w) = &sqrt_widths {
+        scale_columns(&mut centered, w);
+    }
 
     let svd = svd_checked(centered.to_dmatrix(), true, true, "horizontal FPCA SVD")?;
     let v_t = svd
@@ -556,6 +375,7 @@ pub fn horiz_fpca_from_alignment(
             eigenfunctions_psi[(k, j)] = v_t[(k, j)];
         }
     }
+    unscale_columns(&mut eigenfunctions_psi, sqrt_widths.as_deref());
 
     let mut eigenfunctions_gam = FdMatrix::zeros(ncomp, m);
     for k in 0..ncomp {
@@ -620,7 +440,7 @@ pub fn joint_fpca_from_alignment(
         argvals,
         ncomp,
         balance_c,
-        m / 2,
+        middle_index(argvals, m / 2),
     )
     .map(|core| core.result)
 }
@@ -677,7 +497,8 @@ pub(crate) fn joint_fpca_from_alignment_core(
         )),
     };
 
-    let combined = build_combined_representation(&q_centered, shooting, c, n, m_aug, m);
+    let sqrt_widths = sqrt_cell_widths(argvals);
+    let combined = build_combined_representation(&q_centered, shooting, c, sqrt_widths.as_deref());
 
     let svd = svd_checked(combined.to_dmatrix(), true, true, "joint FPCA SVD")?;
     let v_t = svd
@@ -697,7 +518,9 @@ pub(crate) fn joint_fpca_from_alignment_core(
     })?;
     let cumulative_variance = cumulative_variance_from_eigenvalues(&eigenvalues);
 
-    let (vert_component, horiz_component) = split_joint_eigenvectors(v_t, ncomp, m_aug, m);
+    let (mut vert_component, mut horiz_component) = split_joint_eigenvectors(v_t, ncomp, m_aug, m);
+    unscale_columns(&mut vert_component, sqrt_widths.as_deref());
+    unscale_columns(&mut horiz_component, sqrt_widths.as_deref());
 
     Ok(JointFpcaCore {
         result: JointFpcaResult {
@@ -734,22 +557,13 @@ fn cumulative_variance_from_eigenvalues(eigenvalues: &[f64]) -> Vec<f64> {
 /// Convert warping functions to normalized ψ vectors on the Hilbert sphere.
 pub(crate) fn warps_to_normalized_psi(gammas: &FdMatrix, argvals: &[f64]) -> Vec<Vec<f64>> {
     let (n, m) = gammas.shape();
-    let t0 = argvals[0];
-    let domain = argvals[m - 1] - t0;
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
-    let binsize = 1.0 / (m - 1) as f64;
+    let grid = WarpGrid::new(argvals);
 
     // Per-curve, independent: (parallel) map, collected in index order.
     map_indexed(n, 8 * n * m, |i| {
-        let gam_01: Vec<f64> = (0..m).map(|j| (gammas[(i, j)] - t0) / domain).collect();
-        let mut grad = vec![0.0; m];
-        grad[0] = (gam_01[1] - gam_01[0]) / binsize;
-        for j in 1..m - 1 {
-            grad[j] = (gam_01[j + 1] - gam_01[j - 1]) / (2.0 * binsize);
-        }
-        grad[m - 1] = (gam_01[m - 1] - gam_01[m - 2]) / binsize;
+        let grad = grid.np_gradient(&grid.to_unit(&gammas.row(i)));
         let mut psi: Vec<f64> = grad.iter().map(|&g| g.max(0.0).sqrt()).collect();
-        let norm = l2_norm_l2(&psi, &time);
+        let norm = l2_norm_l2(&psi, &grid.time);
         if norm > 1e-10 {
             for v in &mut psi {
                 *v /= norm;
@@ -814,6 +628,13 @@ pub(crate) fn shooting_vectors_from_psis(
 }
 
 /// Build augmented SRSF matrix: original SRSFs + sign(f(id))*sqrt(|f(id)|) column.
+pub(crate) fn augment_srsfs(qn: &FdMatrix, aligned_data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
+    let (n, m) = qn.shape();
+    build_augmented_srsfs_at(qn, aligned_data, n, m, middle_index(argvals, m / 2))
+}
+
+/// [`augment_srsfs`] on an even grid.
+#[cfg(test)]
 pub(crate) fn build_augmented_srsfs(
     qn: &FdMatrix,
     aligned_data: &FdMatrix,
@@ -823,7 +644,7 @@ pub(crate) fn build_augmented_srsfs(
     build_augmented_srsfs_at(qn, aligned_data, n, m, m / 2)
 }
 
-/// [`build_augmented_srsfs`] with an explicit 0-based augmentation index `id`.
+/// [`augment_srsfs`] with an explicit 0-based augmentation index `id`.
 pub(crate) fn build_augmented_srsfs_at(
     qn: &FdMatrix,
     aligned_data: &FdMatrix,
@@ -1045,10 +866,10 @@ pub(crate) fn build_combined_representation(
     q_centered: &FdMatrix,
     shooting: &FdMatrix,
     c: f64,
-    n: usize,
-    m_aug: usize,
-    m: usize,
+    sqrt_widths: Option<&[f64]>,
 ) -> FdMatrix {
+    let (n, m_aug) = q_centered.shape();
+    let m = shooting.ncols();
     let combined_dim = m_aug + m;
     let mut combined = FdMatrix::zeros(n, combined_dim);
     for i in 0..n {
@@ -1058,6 +879,12 @@ pub(crate) fn build_combined_representation(
         for j in 0..m {
             combined[(i, m_aug + j)] = c * shooting[(i, j)];
         }
+    }
+    if let Some(w) = sqrt_widths {
+        let mut factors = w.to_vec();
+        factors.push(1.0); // the level of the curve is not a function of time
+        factors.extend_from_slice(w);
+        scale_columns(&mut combined, &factors);
     }
     combined
 }
@@ -1077,21 +904,23 @@ struct BalanceCProblem<'a> {
     q0: Vec<Vec<f64>>,
     /// Evaluation grid (length m).
     argvals: &'a [f64],
-    /// Uniform \[0,1\] grid (length m).
-    time: Vec<f64>,
+    /// `argvals` rescaled to \[0,1\] (length m).
+    grid: WarpGrid,
+    /// Column scales of the uneven grid, see [`sqrt_cell_widths`].
+    sqrt_widths: Option<Vec<f64>>,
     /// Number of joint components used in the reconstruction.
     ncomp: usize,
 }
 
 /// SRSF group action `(q, γ) = (q ∘ γ)·√γ̇` for a warp `gam01` given on the
 /// normalised \[0,1\] grid `time`; `q` is sampled on `argvals`.
-fn warp_srsf_01(q: &[f64], argvals: &[f64], gam01: &[f64], time: &[f64]) -> Vec<f64> {
+fn warp_srsf_01(q: &[f64], argvals: &[f64], gam01: &[f64], grid: &WarpGrid) -> Vec<f64> {
     let m = q.len();
     let t0 = argvals[0];
     let domain = argvals[m - 1] - t0;
     let gam_abs: Vec<f64> = gam01.iter().map(|&g| t0 + g * domain).collect();
     let q_warped = crate::alignment::reparameterize_curve_unchecked(q, argvals, &gam_abs);
-    let gdot = crate::helpers::gradient_uniform(gam01, time[1] - time[0]);
+    let gdot = grid.gradient(gam01);
     q_warped
         .iter()
         .zip(gdot.iter())
@@ -1114,13 +943,10 @@ impl<'a> BalanceCProblem<'a> {
         ncomp: usize,
     ) -> Self {
         let (n, m) = qn.shape();
-        let t0 = argvals[0];
-        let domain = argvals[m - 1] - t0;
-        let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+        let grid = WarpGrid::new(argvals);
         let q0 = map_indexed(n, 8 * n * m, |i| {
-            let gam01: Vec<f64> = (0..m).map(|j| (gammas[(i, j)] - t0) / domain).collect();
-            let gam_inv = invert_gamma_unchecked(&gam01, &time);
-            warp_srsf_01(&qn.row(i), argvals, &gam_inv, &time)
+            let gam_inv = invert_gamma_unchecked(&grid.to_unit(&gammas.row(i)), &grid.time);
+            warp_srsf_01(&qn.row(i), argvals, &gam_inv, &grid)
         });
         Self {
             q_centered,
@@ -1129,7 +955,8 @@ impl<'a> BalanceCProblem<'a> {
             mu_psi,
             q0,
             argvals,
-            time,
+            sqrt_widths: sqrt_cell_widths(argvals),
+            grid,
             ncomp,
         }
     }
@@ -1157,24 +984,25 @@ impl<'a> BalanceCProblem<'a> {
         let m_aug = self.q_centered.ncols();
         let q_hat: Vec<f64> = (0..m).map(|j| self.mean_q[j] + rec[j]).collect();
         let v_hat: Vec<f64> = (0..m).map(|j| rec[m_aug + j] / c).collect();
-        let psi_hat = exp_map_sphere(self.mu_psi, &v_hat, &self.time);
-        let gam_hat = psi_to_gam(&psi_hat, &self.time);
-        let gam_inv = invert_gamma_unchecked(&gam_hat, &self.time);
-        let q_tilde = warp_srsf_01(&q_hat, self.argvals, &gam_inv, &self.time);
+        let time = &self.grid.time;
+        let psi_hat = exp_map_sphere(self.mu_psi, &v_hat, time);
+        let gam_hat = psi_to_gam(&psi_hat, time);
+        let gam_inv = invert_gamma_unchecked(&gam_hat, time);
+        let q_tilde = warp_srsf_01(&q_hat, self.argvals, &gam_inv, &self.grid);
         let diff2: Vec<f64> = q_tilde
             .iter()
             .zip(self.q0[i].iter())
             .map(|(&a, &b)| (a - b) * (a - b))
             .collect();
-        crate::helpers::trapz(&diff2, &self.time)
+        crate::helpers::trapz(&diff2, time)
     }
 
     /// fdasrsf `find_C` objective `Σᵢ dᵢ² / N` at balance weight `c > 0`.
     fn objective(&self, c: f64) -> f64 {
         let (n, m_aug) = self.q_centered.shape();
         let m = self.shooting.ncols();
-        let combined =
-            build_combined_representation(self.q_centered, self.shooting, c, n, m_aug, m);
+        let scale = self.sqrt_widths.as_deref();
+        let combined = build_combined_representation(self.q_centered, self.shooting, c, scale);
         // A non-finite `c` or representation gets the worst score; the final SVD reports it.
         let Ok(svd) = svd_checked(combined.to_dmatrix(), true, true, "joint FPCA SVD") else {
             return f64::INFINITY;
@@ -1186,7 +1014,7 @@ impl<'a> BalanceCProblem<'a> {
         let dim = m_aug + m;
         let mut total = 0.0;
         for i in 0..n {
-            let rec: Vec<f64> = (0..dim)
+            let mut rec: Vec<f64> = (0..dim)
                 .map(|j| {
                     let mut s = 0.0;
                     for r in 0..k {
@@ -1195,6 +1023,11 @@ impl<'a> BalanceCProblem<'a> {
                     s
                 })
                 .collect();
+            if let Some(w) = scale {
+                let (amplitude, phase) = rec.split_at_mut(m_aug);
+                amplitude.iter_mut().zip(w).for_each(|(v, w)| *v /= w);
+                phase.iter_mut().zip(w).for_each(|(v, w)| *v /= w);
+            }
             let d = self.curve_error(i, &rec, c);
             total += d * d;
         }

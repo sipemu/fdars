@@ -34,6 +34,8 @@ pub struct ElasticPcrResult {
     pub horiz_fpca: Option<HorizFpcaResult>,
     /// Joint FPCA result (stored when method is Joint).
     pub joint_fpca: Option<JointFpcaResult>,
+    /// Evaluation points of the curves, length m.
+    pub argvals: Vec<f64>,
 }
 
 /// Elastic principal component regression.
@@ -133,6 +135,7 @@ pub fn elastic_pcr(
         vert_fpca: stored_vert,
         horiz_fpca: stored_horiz,
         joint_fpca: stored_joint,
+        argvals: argvals.to_vec(),
     })
 }
 

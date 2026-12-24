@@ -7,13 +7,15 @@ use super::srsf::{reparameterize_curve_unchecked, srsf_inverse_unchecked, srsf_t
 use super::{band_radius, KarcherMeanResult};
 use crate::error::FdarError;
 use crate::fdata::mean_1d;
-use crate::helpers::{gradient_uniform, linear_interp};
+use crate::grid::{is_even_grid, uneven_cell_widths, weighted_point_sum};
+use crate::helpers::linear_interp;
 use crate::iter_maybe_parallel;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::utility::check_not_negative;
+use crate::warp_grid::{gradient_on_grid, WarpGrid};
 use crate::warping::{
-    exp_map_sphere, gam_to_psi, inv_exp_map_sphere, invert_gamma_unchecked, l2_norm_l2, psi_to_gam,
+    exp_map_sphere, inv_exp_map_sphere, invert_gamma_unchecked, l2_norm_l2, psi_to_gam,
 };
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -48,21 +50,18 @@ fn karcher_sphere_step(mu: &mut Vec<f64>, psis: &[Vec<f64>], time: &[f64], step_
 }
 
 /// Karcher mean of warping functions on the Hilbert sphere, then invert.
-/// Port of fdasrvf's `SqrtMeanInverse`.
+/// Port of fdasrvf's `SqrtMeanInverse`, which takes every grid as even; here an uneven grid uses
+/// its time points (GH #139).
 pub(crate) fn sqrt_mean_inverse(gammas: &FdMatrix, argvals: &[f64]) -> Vec<f64> {
     let (n, m) = gammas.shape();
     let t0 = argvals[0];
     let t1 = argvals[m - 1];
     let domain = t1 - t0;
 
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
-    let binsize = 1.0 / (m - 1) as f64;
-
+    let grid = WarpGrid::new(argvals);
+    let time = &grid.time;
     let psis: Vec<Vec<f64>> = (0..n)
-        .map(|i| {
-            let gam_01: Vec<f64> = (0..m).map(|j| (gammas[(i, j)] - t0) / domain).collect();
-            gam_to_psi(&gam_01, binsize)
-        })
+        .map(|i| grid.psi(&grid.to_unit(&gammas.row(i))))
         .collect();
 
     let mut mu = vec![0.0; m];
@@ -76,13 +75,13 @@ pub(crate) fn sqrt_mean_inverse(gammas: &FdMatrix, argvals: &[f64]) -> Vec<f64> 
     }
 
     for _ in 0..501 {
-        if karcher_sphere_step(&mut mu, &psis, &time, 0.3) {
+        if karcher_sphere_step(&mut mu, &psis, time, 0.3) {
             break;
         }
     }
 
-    let gam_mu = psi_to_gam(&mu, &time);
-    let gam_inv = invert_gamma_unchecked(&gam_mu, &time);
+    let gam_mu = psi_to_gam(&mu, time);
+    let gam_inv = invert_gamma_unchecked(&gam_mu, time);
     gam_inv.iter().map(|&g| t0 + g * domain).collect()
 }
 
@@ -179,16 +178,18 @@ fn accumulate_alignments(
 fn select_template(srsf_mat: &FdMatrix, data: &FdMatrix, argvals: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let (n, m) = srsf_mat.shape();
     let mnq = mean_1d(srsf_mat);
+    let widths = uneven_cell_widths(argvals);
     let mut min_dist = f64::INFINITY;
     let mut min_idx = 0;
     for i in 0..n {
-        let dist_sq: f64 = (0..m).map(|j| (srsf_mat[(i, j)] - mnq[j]).powi(2)).sum();
+        let dist_sq = weighted_point_sum(m, widths.as_deref(), |j| {
+            (srsf_mat[(i, j)] - mnq[j]).powi(2)
+        });
         if dist_sq < min_dist {
             min_dist = dist_sq;
             min_idx = i;
         }
     }
-    let _ = argvals; // kept for API consistency
     (srsf_mat.row(min_idx), data.row(min_idx))
 }
 
@@ -232,8 +233,7 @@ fn post_center_results(
 ) -> (Vec<f64>, Vec<f64>, FdMatrix) {
     let (n, m) = data.shape();
     let gam_inv = sqrt_mean_inverse(final_gammas, argvals);
-    let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
-    let gam_inv_dev = gradient_uniform(&gam_inv, h);
+    let gam_inv_dev = gradient_on_grid(&gam_inv, argvals);
 
     let mu_q_warped = reparameterize_curve_unchecked(mu_q, argvals, &gam_inv);
     let mu_q_centered: Vec<f64> = mu_q_warped
@@ -305,6 +305,12 @@ fn upsample_to_fine(coarse: &[f64], argvals_coarse: &[f64], argvals_fine: &[f64]
 /// [`KarcherMeanResult::aligned_mean`] for the pointwise mean of `aligned_data`
 /// (see [`KarcherMeanResult::mean`]).
 ///
+/// `argvals` need not be evenly spaced: centring, derivatives and distances use the time points.
+/// fdasrvf and fdasrsf take every grid as even, so their mean on an uneven grid is another, wrong
+/// one. The coarse start on every fourth point is used on even grids only. Across a gap the warp can
+/// bend only at grid points, and the mean is rebuilt from the slopes at both ends, so a gap that is
+/// wide compared with the features of the curves limits the accuracy.
+///
 /// Input that [`try_karcher_mean`] rejects gives a result of the usual shape with every value NaN,
 /// `n_iter = 0` and `converged = false`.
 ///
@@ -374,7 +380,8 @@ pub fn try_karcher_mean(
 /// Sakoe–Chiba band.
 ///
 /// Identical to [`karcher_mean`] but each curve-to-mean alignment is restricted
-/// to a diagonal corridor of half-width `band_frac` (fraction of the domain),
+/// to a diagonal corridor of half-width `band_frac` (fraction of the domain; on an
+/// uneven grid a fraction of the grid points),
 /// which bounds the per-alignment DP cost. The band is applied on every grid
 /// (including the internal coarse-to-fine downsampled grid). `band_frac ≤ 0` or
 /// `≥ 1` reproduces the unbanded [`karcher_mean`].
@@ -568,8 +575,13 @@ pub(super) fn karcher_mean_impl(
     let mut final_gammas = FdMatrix::zeros(n, m);
 
     // Coarse-to-fine strategy: run initial iterations on downsampled grid
-    // Only worthwhile for large grids with enough iterations to split
-    let coarse_factor = if m > 50 && max_iter >= 10 { 4 } else { 1 };
+    // Only worthwhile for large grids with enough iterations to split. On an uneven grid every
+    // fourth point is too coarse where the grid is sparse, and leaves a rough start.
+    let coarse_factor = if m > 50 && max_iter >= 10 && is_even_grid(argvals) {
+        4
+    } else {
+        1
+    };
     let coarse_iters = if coarse_factor > 1 { max_iter / 2 } else { 0 };
     let fine_iters = max_iter - coarse_iters;
 

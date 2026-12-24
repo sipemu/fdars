@@ -35,10 +35,13 @@ use super::optim::{optimal_warp, WarpOptimConfig};
 use super::robust_karcher::{karcher_median, RobustKarcherConfig};
 use super::srsf::{reparameterize_curve_unchecked, srsf_transform};
 use crate::error::FdarError;
+#[cfg(test)]
+use crate::grid::unit_grid;
 use crate::helpers::trapz;
 use crate::iter_maybe_parallel;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::warp_grid::WarpGrid;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
@@ -671,18 +674,6 @@ fn classify_tangents(
 
 // ─── Phase box plot ─────────────────────────────────────────────────────────
 
-/// `numpy.gradient` with uniform spacing (second-order interior, first-order edges).
-fn np_gradient(y: &[f64], h: f64) -> Vec<f64> {
-    let m = y.len();
-    let mut g = vec![0.0; m];
-    g[0] = (y[1] - y[0]) / h;
-    g[m - 1] = (y[m - 1] - y[m - 2]) / h;
-    for j in 1..m - 1 {
-        g[j] = (y[j + 1] - y[j - 1]) / (2.0 * h);
-    }
-    g
-}
-
 /// `scipy.integrate.cumulative_trapezoid(y, t, initial=0)`.
 fn cumtrapz(y: &[f64], t: &[f64]) -> Vec<f64> {
     let mut out = vec![0.0; y.len()];
@@ -766,22 +757,15 @@ fn sqrt_median(psis: &[Vec<f64>], t: &[f64]) -> (Vec<f64>, usize) {
 
 /// Warps rescaled to the unit interval and their sphere representation.
 fn warps_to_psi(gammas: &FdMatrix, argvals: &[f64]) -> Vec<Vec<f64>> {
-    let m = gammas.ncols();
-    let (t0, t1) = (argvals[0], argvals[m - 1]);
-    let h = 1.0 / (m - 1) as f64;
+    let grid = WarpGrid::new(argvals);
     (0..gammas.nrows())
         .map(|i| {
-            let g: Vec<f64> = (0..m).map(|j| (gammas[(i, j)] - t0) / (t1 - t0)).collect();
-            np_gradient(&g, h)
+            grid.np_gradient(&grid.to_unit(&gammas.row(i)))
                 .iter()
                 .map(|x| x.max(0.0).sqrt())
                 .collect()
         })
         .collect()
-}
-
-fn unit_grid(m: usize) -> Vec<f64> {
-    (0..m).map(|j| j as f64 / (m - 1) as f64).collect()
 }
 
 /// Build the elastic phase box plot of a set of warping functions.
@@ -833,7 +817,7 @@ pub fn elastic_phase_boxplot(
 ) -> Result<ElasticPhaseBoxplot, FdarError> {
     let (n, m) = gammas.shape();
     validate_config(n, m, argvals, config)?;
-    let t = unit_grid(m);
+    let t = WarpGrid::new(argvals).time;
     let psis = warps_to_psi(gammas, argvals);
     let (median_psi, median_iter) = sqrt_median(&psis, &t);
     let vs: Vec<Vec<f64>> = psis
@@ -910,7 +894,7 @@ impl ElasticPhaseBoxplot {
     ) -> Result<BoxplotClassification, FdarError> {
         let m = self.median_psi.len();
         check_new_shape(gammas.ncols(), argvals.len(), m)?;
-        let t = unit_grid(m);
+        let t = WarpGrid::new(argvals).time;
         let v3 = self.shooting_vectors.row(self.q3_index);
         let tangents: Vec<Vec<f64>> = warps_to_psi(gammas, argvals)
             .iter()

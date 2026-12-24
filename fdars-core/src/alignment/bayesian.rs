@@ -4,12 +4,12 @@ use super::checks::check_alignment_grid;
 use super::dp_alignment_core;
 use super::srsf::{reparameterize_curve_unchecked, srsf_single};
 use crate::error::FdarError;
-use crate::helpers::simpsons_weights;
+use crate::grid::{fpca_weights, uneven_cell_widths};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::warp_grid::WarpGrid;
 use crate::warping::{
-    exp_map_sphere, gam_to_psi, inner_product_l2, inv_exp_map_sphere, l2_norm_l2, normalize_warp,
-    psi_to_gam,
+    exp_map_sphere, inner_product_l2, inv_exp_map_sphere, l2_norm_l2, normalize_warp, psi_to_gam,
 };
 
 use rand::prelude::*;
@@ -223,27 +223,29 @@ pub fn bayesian_align_pair(
     let t0 = argvals[0];
     let t1 = argvals[m - 1];
     let domain = t1 - t0;
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
-    let binsize = 1.0 / (m - 1) as f64;
+    let grid = WarpGrid::new(argvals);
+    // White noise has the same variance per unit of time on every grid.
+    let noise_scale: Option<Vec<f64>> =
+        uneven_cell_widths(argvals).map(|w| w.iter().map(|w| 1.0 / w.sqrt()).collect());
 
     // Compute SRSFs
     let q1 = srsf_single(f1, argvals);
     let q2 = srsf_single(f2, argvals);
 
     // Simpson's weights for log-likelihood
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     // Identity warp psi on sphere: constant 1, normalized
     let psi_id: Vec<f64> = {
         let raw = vec![1.0; m];
-        let norm = l2_norm_l2(&raw, &time);
+        let norm = l2_norm_l2(&raw, &grid.time);
         raw.iter().map(|&v| v / norm).collect()
     };
 
     // DP initialization
     let gamma_dp = dp_alignment_core(&q1, &q2, argvals, 0.0);
-    let gam_01: Vec<f64> = gamma_dp.iter().map(|&g| (g - t0) / domain).collect();
-    let mut psi_curr = gam_to_psi(&gam_01, binsize);
+    let mut psi_curr = grid.psi(&grid.to_unit(&gamma_dp));
+    let time = grid.time;
     let psi_norm = l2_norm_l2(&psi_curr, &time);
     if psi_norm > 1e-10 {
         for v in &mut psi_curr {
@@ -265,9 +267,12 @@ pub fn bayesian_align_pair(
 
     for iter in 0..total_iter {
         // Generate random tangent vector at identity
-        let xi_raw: Vec<f64> = (0..m)
+        let mut xi_raw: Vec<f64> = (0..m)
             .map(|_| rng.sample::<f64, _>(StandardNormal))
             .collect();
+        if let Some(scale) = &noise_scale {
+            xi_raw.iter_mut().zip(scale).for_each(|(x, s)| *x *= s);
+        }
         let xi_tangent = project_to_tangent(&xi_raw, &psi_id, &time);
         let xi_scaled: Vec<f64> = xi_tangent
             .iter()

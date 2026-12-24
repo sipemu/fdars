@@ -52,7 +52,7 @@ use crate::inference::{
 use crate::matrix::FdMatrix;
 use crate::regions::{difference_regions, DifferenceRegion, SignificanceDirection};
 use crate::tolerance::MultiplierDistribution;
-use crate::warping::gam_to_psi;
+use crate::warp_grid::WarpGrid;
 
 /// Local two-sample test used by [`elastic_local_difference_test`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -443,9 +443,7 @@ fn split_groups(
 fn phase_quantity(gammas: &FdMatrix, argvals: &[f64], repr: PhaseRepresentation) -> FdMatrix {
     let (n, m) = gammas.shape();
     let mut out = FdMatrix::zeros(n, m);
-    let t0 = argvals[0];
-    let domain = argvals[m - 1] - t0;
-    let h = 1.0 / (m - 1) as f64;
+    let grid = WarpGrid::new(argvals);
     for i in 0..n {
         match repr {
             PhaseRepresentation::Displacement => {
@@ -454,8 +452,8 @@ fn phase_quantity(gammas: &FdMatrix, argvals: &[f64], repr: PhaseRepresentation)
                 }
             }
             PhaseRepresentation::Psi => {
-                let gam01: Vec<f64> = (0..m).map(|j| (gammas[(i, j)] - t0) / domain).collect();
-                for (j, v) in gam_to_psi(&gam01, h).into_iter().enumerate() {
+                let psi = grid.psi(&grid.to_unit(&gammas.row(i)));
+                for (j, v) in psi.into_iter().enumerate() {
                     out[(i, j)] = v;
                 }
             }

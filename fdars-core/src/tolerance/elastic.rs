@@ -10,6 +10,7 @@ use crate::elastic_fpca::{
 };
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
+use crate::warp_grid::WarpGrid;
 
 // ─── Validation Helper ─────────────────────────────────────────────────────
 
@@ -170,9 +171,8 @@ pub(super) fn phase_band_from_karcher(
     band_type: BandType,
     seed: u64,
 ) -> Result<PhaseToleranceBand, FdarError> {
-    let m = argvals.len();
     let n = karcher.gammas.nrows();
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+    let time = WarpGrid::new(argvals).time;
 
     // Step 1: Convert warps γ → ψ = √γ' (normalized to Hilbert sphere)
     let psis = warps_to_normalized_psi(&karcher.gammas, argvals);

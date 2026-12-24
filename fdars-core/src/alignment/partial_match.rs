@@ -8,9 +8,11 @@
 use super::checks::check_alignment_grid;
 use super::srsf::srsf_single;
 use crate::error::FdarError;
-use crate::helpers::{l2_distance, simpsons_weights};
+use crate::grid::fpca_weights;
+use crate::helpers::l2_distance;
 use crate::linalg::check_finite_input;
 use crate::utility::check_not_negative;
+use crate::warp_grid::WarpGrid;
 
 // ─── Types ──────────────────────────────────────────────────────────────────
 
@@ -138,6 +140,7 @@ pub fn elastic_partial_match(
             .collect()
     };
 
+    let template_grid = WarpGrid::new(argvals_template);
     for &win_size in &sizes {
         let step = (win_size / 10).max(1);
         let mut start = 0;
@@ -145,13 +148,11 @@ pub fn elastic_partial_match(
             let end = start + win_size - 1;
 
             // Extract sub-argvals and sub-curve
-            let sub_argvals: Vec<f64> = (0..m_t)
-                .map(|i| {
-                    argvals_target[start]
-                        + (argvals_target[end] - argvals_target[start]) * i as f64
-                            / (m_t - 1) as f64
-                })
-                .collect();
+            let sub_argvals = stretched_grid(
+                &template_grid,
+                argvals_target[start],
+                argvals_target[end] - argvals_target[start],
+            );
 
             // Interpolate target onto sub_argvals
             let sub_target: Vec<f64> = sub_argvals
@@ -176,7 +177,7 @@ pub fn elastic_partial_match(
                 })
                 .collect();
             let q_aligned = srsf_single(&sub_aligned, argvals_template);
-            let weights = simpsons_weights(argvals_template);
+            let weights = fpca_weights(argvals_template);
             let dist = l2_distance(&q_template, &q_aligned, &weights);
 
             if dist < best_dist {
@@ -240,6 +241,17 @@ fn interp_target(values: &[f64], grid: &[f64], t: f64) -> f64 {
 /// 1-D elastic DP (fdasrvf 2.6.0's `nbhd_dim = 10`, piecewise-linear cost).
 fn dp_align_partial(q1: &[f64], q2: &[f64], argvals: &[f64], lambda: f64) -> Vec<f64> {
     super::dp_alignment_core(q1, q2, argvals, lambda)
+}
+
+/// The template grid moved and stretched linearly onto `[start, start + width]`.
+fn stretched_grid(template: &WarpGrid, start: f64, width: f64) -> Vec<f64> {
+    let m = template.time.len();
+    if template.is_even() {
+        return (0..m)
+            .map(|i| start + width * i as f64 / (m - 1) as f64)
+            .collect();
+    }
+    template.time.iter().map(|u| start + width * u).collect()
 }
 
 #[cfg(test)]

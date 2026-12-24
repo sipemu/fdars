@@ -7,8 +7,11 @@ use crate::elastic_regression::{
 };
 use crate::error::FdarError;
 use crate::explain::subsample_rows;
+use crate::grid::{uneven_cell_widths, weighted_point_sum};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
+use crate::warp_grid::gradient_on_grid;
+use crate::warping::sqrt_or_zero;
 
 use super::{
     build_regression_result, conformal_split, validate_split_inputs, ConformalConfig,
@@ -250,21 +253,19 @@ fn project_vert_pca(
             detail: "vertical FPCA result missing".to_string(),
         })?;
     let ncomp = fpca.scores.ncols();
+    let widths = uneven_cell_widths(argvals);
     let mut sc = FdMatrix::zeros(n_new, ncomp);
     for i in 0..n_new {
         let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
         let gam = crate::alignment::dp_alignment_core(mean_srsf, &qi, argvals, 0.0);
         let q_warped = crate::alignment::reparameterize_curve_unchecked(&qi, argvals, &gam);
-        let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
-        let gam_deriv = crate::helpers::gradient_uniform(&gam, h);
+        let gam_deriv = gradient_on_grid(&gam, argvals);
         for k in 0..ncomp {
-            let mut s = 0.0;
-            for j in 0..m {
+            sc[(i, k)] = weighted_point_sum(m, widths.as_deref(), |j| {
                 let q_aligned = q_warped[j] * gam_deriv[j].max(0.0).sqrt();
                 let centered = q_aligned - mean_srsf[j.min(mean_srsf.len() - 1)];
-                s += centered * fpca.eigenfunctions_q[(k, j)];
-            }
-            sc[(i, k)] = s;
+                centered * fpca.eigenfunctions_q[(k, j)]
+            });
         }
     }
     Ok(sc)
@@ -286,19 +287,18 @@ fn project_horiz_pca(
             detail: "horizontal FPCA result missing".to_string(),
         })?;
     let ncomp = fpca.scores.ncols().min(result.coefficients.len());
+    let widths = uneven_cell_widths(argvals);
     let mut sc = FdMatrix::zeros(n_new, ncomp);
     for i in 0..n_new {
         let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
         let gam = crate::alignment::dp_alignment_core(mean_srsf, &qi, argvals, 0.0);
-        let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
-        let psi = crate::warping::gam_to_psi(&gam, h);
+        let gam_deriv = gradient_on_grid(&gam, argvals);
+        let psi: Vec<f64> = gam_deriv.iter().map(|&g| sqrt_or_zero(g)).collect();
         for k in 0..ncomp {
-            let mut s = 0.0;
-            for j in 0..m {
+            sc[(i, k)] = weighted_point_sum(m, widths.as_deref(), |j| {
                 let centered = psi[j] - fpca.mean_psi[j];
-                s += centered * fpca.eigenfunctions_psi[(k, j)];
-            }
-            sc[(i, k)] = s;
+                centered * fpca.eigenfunctions_psi[(k, j)]
+            });
         }
     }
     Ok(sc)
@@ -320,21 +320,19 @@ fn project_joint_pca(
             detail: "joint FPCA result missing".to_string(),
         })?;
     let ncomp = fpca.scores.ncols().min(result.coefficients.len());
+    let widths = uneven_cell_widths(argvals);
     let mut sc = FdMatrix::zeros(n_new, ncomp);
     for i in 0..n_new {
         let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
         let gam = crate::alignment::dp_alignment_core(mean_srsf, &qi, argvals, 0.0);
         let q_warped = crate::alignment::reparameterize_curve_unchecked(&qi, argvals, &gam);
-        let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
-        let gam_deriv = crate::helpers::gradient_uniform(&gam, h);
+        let gam_deriv = gradient_on_grid(&gam, argvals);
         for k in 0..ncomp {
-            let mut s = 0.0;
-            for j in 0..m {
+            sc[(i, k)] = weighted_point_sum(m, widths.as_deref(), |j| {
                 let q_aligned = q_warped[j] * gam_deriv[j].max(0.0).sqrt();
                 let centered = q_aligned - mean_srsf[j.min(mean_srsf.len() - 1)];
-                s += centered * fpca.vert_component[(k, j.min(fpca.vert_component.ncols() - 1))];
-            }
-            sc[(i, k)] = s;
+                centered * fpca.vert_component[(k, j.min(fpca.vert_component.ncols() - 1))]
+            });
         }
     }
     Ok(sc)
@@ -352,16 +350,15 @@ fn predict_elastic_reg(
     use rayon::iter::ParallelIterator;
 
     let (n_new, m) = new_data.shape();
-    let weights = crate::helpers::simpsons_weights(argvals);
+    let weights = crate::grid::fpca_weights(argvals);
     let q_new = crate::alignment::srsf_transform(new_data, argvals);
-    let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
 
     iter_maybe_parallel!(0..n_new)
         .map(|i| {
             let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
             let gam = crate::alignment::dp_alignment_core(&result.beta, &qi, argvals, 0.0);
             let q_warped = crate::alignment::reparameterize_curve_unchecked(&qi, argvals, &gam);
-            let gam_deriv = crate::helpers::gradient_uniform(&gam, h);
+            let gam_deriv = gradient_on_grid(&gam, argvals);
 
             let mut pred = result.alpha;
             for j in 0..m {

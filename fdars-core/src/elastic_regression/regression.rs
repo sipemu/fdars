@@ -2,7 +2,7 @@
 
 use crate::alignment::{dp_alignment_core, reparameterize_curve_unchecked, sqrt_mean_inverse};
 use crate::basis::bspline_basis;
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_curve_length, check_grid_length};
@@ -96,7 +96,7 @@ pub fn elastic_regression(
     check_finite_input(y, "y")?;
     check_finite_input(argvals, "argvals")?;
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let q_all = srsf_transform(data, argvals);
 
     let (b_mat, r_trimmed, actual_nbasis) = build_basis_and_penalty(argvals, ncomp_beta, m);
@@ -224,7 +224,7 @@ pub fn try_predict_elastic_regression(
 ) -> Result<Vec<f64>, crate::FdarError> {
     check_grid_length(new_data, fit.beta.len(), "new_data")?;
     check_curve_length(argvals.len(), fit.beta.len(), "argvals")?;
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let q_new = srsf_transform(new_data, argvals);
     Ok(srsf_fitted_values(&q_new, &fit.beta, &weights, fit.alpha))
 }
@@ -265,7 +265,7 @@ fn regression_warp(
     y_i: f64,
     lambda: f64,
 ) -> Vec<f64> {
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     // Align to +β
     let gam_pos = dp_alignment_core(beta, q_i, argvals, lambda);
@@ -299,8 +299,7 @@ fn compute_predicted_y(
 ) -> f64 {
     let m = argvals.len();
     let q_warped = reparameterize_curve_unchecked(q_i, argvals, gam);
-    let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
-    let gam_deriv = crate::helpers::gradient_uniform(gam, h);
+    let gam_deriv = crate::warp_grid::gradient_on_grid(gam, argvals);
 
     let mut y_hat = alpha;
     for j in 0..m {

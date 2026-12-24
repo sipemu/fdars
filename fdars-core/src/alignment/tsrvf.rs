@@ -13,8 +13,8 @@ use crate::iter_maybe_parallel;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::new_data::nan_matrix;
-use crate::smoothing::nadaraya_watson;
 use crate::utility::{check_finite_value, check_length};
+use crate::warp_grid::WarpGrid;
 use crate::warping::{exp_map_sphere, inv_exp_map_sphere, l2_norm_l2};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -63,17 +63,15 @@ pub enum TransportMethod {
 /// Uses Nadaraya-Watson kernel smoothing (Gaussian, bandwidth = 2 grid spacings)
 /// on each SRSF row. This removes the derivative spikes from DP warp kinks
 /// without affecting alignment results or the Karcher mean.
-fn smooth_aligned_srsfs(srsf: &FdMatrix, m: usize) -> FdMatrix {
-    let n = srsf.nrows();
-    let time: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
-    let bandwidth = 2.0 / (m - 1) as f64;
+///
+/// On an uneven grid a local linear smoother with the same bandwidth takes the time points into
+/// account ([`WarpGrid::smooth`]).
+fn smooth_aligned_srsfs(srsf: &FdMatrix, grid: &WarpGrid) -> FdMatrix {
+    let (n, m) = srsf.shape();
 
     let mut smoothed = FdMatrix::zeros(n, m);
     for i in 0..n {
-        let qi = srsf.row(i);
-        // nadaraya_watson cannot fail here: time/qi are non-empty (m > 0) and bandwidth > 0.
-        let qi_smooth = nadaraya_watson(&time, &qi, &time, bandwidth, "gaussian")
-            .expect("smoothing valid SRSF data should not fail");
+        let qi_smooth = grid.smooth(&srsf.row(i));
         for j in 0..m {
             smoothed[(i, j)] = qi_smooth[j];
         }
@@ -167,7 +165,8 @@ pub(super) fn parallel_transport_pole(
 /// * `tol` — Convergence tolerance for Karcher mean
 ///
 /// # Returns
-/// [`TsrvfResult`] containing tangent vectors and associated metadata. Input that
+/// [`TsrvfResult`] containing tangent vectors and associated metadata. `argvals` need not be evenly
+/// spaced: norms, transport and the smoothing of the aligned SRSFs use the time points. Input that
 /// [`try_tsrvf_transform`] rejects makes every value NaN, with `converged = false`.
 pub fn tsrvf_transform(
     data: &FdMatrix,
@@ -274,15 +273,14 @@ fn log_map_tsrvf(karcher: &KarcherMeanResult, argvals: &[f64]) -> TsrvfResult {
     // Python's fdasrsf mitigates this via spline smoothing (s=1e-4) in SqrtMean.
     // We smooth the aligned SRSFs before tangent vector computation — this only
     // affects TSRVF output and does not change the alignment or Karcher mean.
-    let aligned_srsf = smooth_aligned_srsfs(&aligned_srsf, m);
+    let grid = WarpGrid::new(argvals);
+    let aligned_srsf = smooth_aligned_srsfs(&aligned_srsf, &grid);
 
     // Step 2: Smooth and normalize mean SRSF to unit sphere.
     // The mean SRSF must be smoothed consistently with the aligned SRSFs
     // so that a single curve (which IS the mean) produces a zero tangent vector.
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
-    let bandwidth = 2.0 / (m - 1) as f64;
-    let mean_srsf_smooth = nadaraya_watson(&time, &karcher.mean_srsf, &time, bandwidth, "gaussian")
-        .expect("smoothing valid mean SRSF should not fail");
+    let mean_srsf_smooth = grid.smooth(&karcher.mean_srsf);
+    let time = grid.time;
     let mean_norm = l2_norm_l2(&mean_srsf_smooth, &time);
 
     let mu_unit: Vec<f64> = if mean_norm > 1e-10 {
@@ -384,7 +382,7 @@ pub fn try_tsrvf_inverse(tsrvf: &TsrvfResult, argvals: &[f64]) -> Result<FdMatri
 fn tsrvf_inverse_unchecked(tsrvf: &TsrvfResult, argvals: &[f64]) -> FdMatrix {
     let (n, m) = tsrvf.tangent_vectors.shape();
 
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
+    let time = WarpGrid::new(argvals).time;
 
     // Normalize mean SRSF to unit sphere
     let mu_unit: Vec<f64> = if tsrvf.mean_srsf_norm > 1e-10 {
@@ -501,11 +499,10 @@ fn ladder_tsrvf(
 ) -> TsrvfResult {
     let (n, m) = karcher.aligned_data.shape();
     let aligned_srsf = srsf_transform(&karcher.aligned_data, argvals);
-    let aligned_srsf = smooth_aligned_srsfs(&aligned_srsf, m);
-    let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1) as f64).collect();
-    let bandwidth = 2.0 / (m - 1) as f64;
-    let mean_srsf_smooth = nadaraya_watson(&time, &karcher.mean_srsf, &time, bandwidth, "gaussian")
-        .expect("smoothing valid mean SRSF should not fail");
+    let grid = WarpGrid::new(argvals);
+    let aligned_srsf = smooth_aligned_srsfs(&aligned_srsf, &grid);
+    let mean_srsf_smooth = grid.smooth(&karcher.mean_srsf);
+    let time = grid.time;
     let mean_norm = l2_norm_l2(&mean_srsf_smooth, &time);
 
     let mu_unit: Vec<f64> = if mean_norm > 1e-10 {

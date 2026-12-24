@@ -7,10 +7,12 @@ use super::pairwise::align_pair_cfg;
 use super::srsf::compose_warps_unchecked;
 use super::KarcherMeanResult;
 use crate::error::FdarError;
-use crate::helpers::{gradient_uniform, l2_distance, simpsons_weights};
+use crate::grid::{fpca_weights, uneven_cell_widths};
+use crate::helpers::{gradient_uniform, l2_distance};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::utility::check_not_negative;
+use crate::warp_grid::gradient_on_grid;
 use crate::warping::{phase_distance_unchecked, try_phase_distance};
 
 /// Comprehensive alignment quality assessment.
@@ -83,6 +85,8 @@ pub fn try_warp_complexity(gamma: &[f64], argvals: &[f64]) -> Result<f64, FdarEr
 
 /// Compute warp smoothness (bending energy): ∫(γ'')² dt.
 ///
+/// The derivatives use the time points `argvals`, which need not be evenly spaced.
+///
 /// A warp on 2 points is linear and gives 0. NaN for input that [`try_warp_smoothness`] rejects.
 pub fn warp_smoothness(gamma: &[f64], argvals: &[f64]) -> f64 {
     try_warp_smoothness(gamma, argvals).unwrap_or(f64::NAN)
@@ -108,9 +112,8 @@ pub(super) fn warp_smoothness_unchecked(gamma: &[f64], argvals: &[f64]) -> f64 {
         return 0.0;
     }
 
-    let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
-    let gam_prime = gradient_uniform(gamma, h);
-    let gam_pprime = gradient_uniform(&gam_prime, h);
+    let gam_prime = gradient_on_grid(gamma, argvals);
+    let gam_pprime = gradient_on_grid(&gam_prime, argvals);
 
     let integrand: Vec<f64> = gam_pprime.iter().map(|&g| g * g).collect();
     crate::helpers::trapz(&integrand, argvals)
@@ -144,8 +147,9 @@ pub(super) fn warp_smoothness_unchecked(gamma: &[f64], argvals: &[f64]) -> f64 {
 /// trapezoidal integrals of pointwise sample variances (`n − 1`) of the aligned
 /// curves and of the warped mean `f̄∘γᵢ`.)
 ///
-/// Integrals use Simpson weights ([`simpsons_weights`]); the pointwise ratio and
-/// variances use the `1/n` divisor.
+/// Integrals use Simpson weights ([`simpsons_weights`](crate::helpers::simpsons_weights)), or
+/// trapezoidal ones on an uneven grid where a Simpson weight would be negative; the pointwise ratio
+/// and variances use the `1/n` divisor.
 ///
 /// # Arguments
 /// * `data` — Original functional data (n × m)
@@ -218,7 +222,7 @@ fn alignment_quality_unchecked(
     argvals: &[f64],
 ) -> AlignmentQuality {
     let (n, m) = data.shape();
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
 
     // Per-curve warp complexity and smoothness
     let wc: Vec<f64> = (0..n)
@@ -296,7 +300,14 @@ fn alignment_quality_unchecked(
         };
     }
 
-    let mean_vr = pw_ratio.iter().sum::<f64>() / m as f64;
+    // The mean over the domain: on an uneven grid each point counts with the width of its cell.
+    let mean_vr = match uneven_cell_widths(argvals) {
+        None => pw_ratio.iter().sum::<f64>() / m as f64,
+        Some(w) => {
+            let sum: f64 = pw_ratio.iter().zip(&w).map(|(r, w)| r * w).sum();
+            sum / w.iter().sum::<f64>()
+        }
+    };
 
     AlignmentQuality {
         warp_complexity: wc,
@@ -397,7 +408,7 @@ pub fn try_pairwise_consistency(
     check_curve_set(data, argvals)?;
     check_not_negative(lambda, "lambda")?;
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let triplets = triplet_indices(n, max_triplets);
 
     let total_dev: f64 = triplets
@@ -484,7 +495,7 @@ pub fn least_squares_score(registered: &FdMatrix, argvals: &[f64]) -> Result<f64
     }
 
     check_registered(registered, argvals)?;
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let mean = crate::fdata::mean_1d(registered);
 
     let score = (0..n)
@@ -573,7 +584,7 @@ pub fn sobolev_least_squares_score(
     }
 
     check_registered(registered, argvals)?;
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let mean = crate::fdata::mean_1d(registered);
 
     // LS term: (1/n) Σᵢ ∫ (fᵢ − mean)² dt
@@ -700,7 +711,7 @@ pub fn pairwise_correlation_score(
     }
 
     check_registered(registered, argvals)?;
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let weight_sum: f64 = weights.iter().sum();
 
     // Precompute centred curves and their L2 norms for O(n·m) instead of O(n²·m).

@@ -56,6 +56,7 @@
 
 use crate::alignment::{align_to_target, try_align_to_target, try_karcher_mean};
 use crate::error::FdarError;
+use crate::grid::{uneven_cell_widths, weighted_point_sum};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::new_data::check_curve_length;
@@ -251,14 +252,17 @@ pub fn elastic_spm_phase1(
     // Compute alignment quality: mean integrated squared residual
     let (n_aligned, m_aligned) = alignment.aligned_data.shape();
     let mean_alignment_residual = if m_aligned > 0 && n_aligned > 0 {
+        let widths = uneven_cell_widths(argvals);
+        let total_width: f64 = widths
+            .as_ref()
+            .map_or(m_aligned as f64, |w| w.iter().sum::<f64>());
         let mut total_residual = 0.0;
         for i in 0..n_aligned {
-            let mut sq_diff = 0.0;
-            for j in 0..m_aligned {
+            let sq_diff = weighted_point_sum(m_aligned, widths.as_deref(), |j| {
                 let d = alignment.aligned_data[(i, j)] - km_result.mean[j];
-                sq_diff += d * d;
-            }
-            total_residual += sq_diff / m_aligned as f64;
+                d * d
+            });
+            total_residual += sq_diff / total_width;
         }
         total_residual / n_aligned as f64
     } else {

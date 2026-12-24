@@ -4,7 +4,7 @@ use super::checks::check_curve_set;
 use crate::error::FdarError;
 use crate::fdata::{deriv, DerivDomain, DerivResult};
 use crate::grid::validate_argvals;
-use crate::helpers::{cumulative_trapz, linear_interp};
+use crate::helpers::{cumulative_integral_stable, linear_interp};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::new_data::nan_matrix;
@@ -108,6 +108,9 @@ fn srsf_transform_unchecked(data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
 /// # Returns
 /// Reconstructed curve values.
 ///
+/// The integral uses Simpson's rule on pairs of intervals, and the trapezoidal rule where the two
+/// widths differ by more than a factor of 2: there Simpson's rule has a negative weight.
+///
 /// If `argvals` has another length than `q` or is not strictly increasing, every value is NaN; a NaN
 /// in `q` makes the values from there on NaN. [`try_srsf_inverse`] returns an error instead.
 pub fn srsf_inverse(q: &[f64], argvals: &[f64], f0: f64) -> Vec<f64> {
@@ -126,7 +129,7 @@ pub(crate) fn srsf_inverse_unchecked(q: &[f64], argvals: &[f64], f0: f64) -> Vec
 
     // Integrand: q(s) * |q(s)|
     let integrand: Vec<f64> = q.iter().map(|&qi| qi * qi.abs()).collect();
-    let integral = cumulative_trapz(&integrand, argvals);
+    let integral = cumulative_integral_stable(&integrand, argvals);
 
     integral.iter().map(|&v| f0 + v).collect()
 }

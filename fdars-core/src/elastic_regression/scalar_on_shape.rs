@@ -17,6 +17,8 @@ use crate::alignment::{
     compose_warps_unchecked, dp_alignment_core, sqrt_mean_inverse, srsf_transform,
 };
 use crate::basis::fourier_basis;
+use crate::grid::fpca_weights;
+#[cfg(test)]
 use crate::helpers::simpsons_weights;
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
@@ -113,7 +115,7 @@ pub fn scalar_on_shape(
     check_finite_input(y, "y")?;
     check_finite_input(argvals, "argvals")?;
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let q_all = srsf_transform(data, argvals);
     let mut gammas = init_identity_warps(n, argvals);
 
@@ -286,7 +288,7 @@ pub fn predict_scalar_on_shape(
         });
     }
 
-    let weights = simpsons_weights(argvals);
+    let weights = fpca_weights(argvals);
     let q_new = srsf_transform(new_data, argvals);
 
     // Align each new SRSF to beta via DP.

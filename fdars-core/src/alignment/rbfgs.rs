@@ -32,6 +32,7 @@ use super::{
     coprime_nbhd, dp_alignment_core_opts, dp_l2psi_penalty, dp_lambda_penalty, dp_prune_is_exact,
     DpEngineOptions, DpMoves,
 };
+use crate::grid::is_even_grid;
 use crate::helpers::linear_interp;
 use crate::metric::soft_dtw::{lbfgs_dot, lbfgs_hessian_scale, two_loop_lbfgs};
 use std::collections::VecDeque;
@@ -170,6 +171,26 @@ fn np_gradient_adjoint(y: &[f64], binsize: f64) -> Vec<f64> {
     out
 }
 
+/// Adjoint of [`np_gradient`] on the grid `x`.
+fn np_gradient_adjoint_uneven(y: &[f64], x: &[f64]) -> Vec<f64> {
+    let n = y.len();
+    let mut out = vec![0.0; n];
+    let (first, last) = (y[0] / (x[1] - x[0]), y[n - 1] / (x[n - 1] - x[n - 2]));
+    out[1] += first;
+    out[0] -= first;
+    out[n - 1] += last;
+    out[n - 2] -= last;
+    for k in 1..n - 1 {
+        let hl = x[k] - x[k - 1];
+        let hr = x[k + 1] - x[k];
+        let c = y[k] / (hl * hr * (hl + hr));
+        out[k + 1] += hl * hl * c;
+        out[k - 1] -= hr * hr * c;
+        out[k] += (hr * hr - hl * hl) * c;
+    }
+    out
+}
+
 /// `numpy.gradient(y, x)` (edge order 1) on a possibly non-uniform grid.
 fn np_gradient(y: &[f64], x: &[f64]) -> Vec<f64> {
     let n = y.len();
@@ -211,6 +232,8 @@ struct CostGrad {
 /// problem.
 pub(super) struct RbfgsProblem {
     t: Vec<f64>,
+    /// Whether `t` is evenly spaced.
+    even: bool,
     w: Vec<f64>,
     sqrtw: Vec<f64>,
     /// Normalised target SRSF, one vector per channel.
@@ -295,6 +318,7 @@ impl RbfgsProblem {
             .collect();
         Self {
             t: t.to_vec(),
+            even: is_even_grid(t),
             w,
             sqrtw,
             q1: q1n,
@@ -314,9 +338,8 @@ impl RbfgsProblem {
         let w = &self.w;
         match self.penalty {
             WarpObjectivePenalty::Roughness => {
-                let binsize = self.binsize();
                 let h2: Vec<f64> = h.iter().map(|v| v * v).collect();
-                let hd = np_gradient_uniform(&h2, binsize);
+                let hd = self.gradient(&h2);
                 hd.iter().zip(w).map(|(d, wi)| wi * d * d).sum()
             }
             WarpObjectivePenalty::L2Gam if self.pen_slope != 1.0 => {
@@ -353,11 +376,10 @@ impl RbfgsProblem {
         let w = &self.w;
         match self.penalty {
             WarpObjectivePenalty::Roughness => {
-                let binsize = self.binsize();
                 let h2: Vec<f64> = h.iter().map(|v| v * v).collect();
-                let hd = np_gradient_uniform(&h2, binsize);
+                let hd = self.gradient(&h2);
                 let y: Vec<f64> = hd.iter().zip(w).map(|(d, wi)| 2.0 * wi * d).collect();
-                let adj = np_gradient_adjoint(&y, binsize);
+                let adj = self.gradient_adjoint(&y);
                 h.iter().zip(&adj).map(|(v, a)| 2.0 * v * a).collect()
             }
             WarpObjectivePenalty::L2Gam if self.pen_slope != 1.0 => {
@@ -393,6 +415,24 @@ impl RbfgsProblem {
                 };
                 w.iter().map(|wi| -2.0 * scale * wi).collect()
             }
+        }
+    }
+
+    /// Derivative of a function on the grid `t`.
+    fn gradient(&self, y: &[f64]) -> Vec<f64> {
+        if self.even {
+            np_gradient_uniform(y, self.binsize())
+        } else {
+            np_gradient(y, &self.t)
+        }
+    }
+
+    /// Adjoint of [`Self::gradient`].
+    fn gradient_adjoint(&self, y: &[f64]) -> Vec<f64> {
+        if self.even {
+            np_gradient_adjoint(y, self.binsize())
+        } else {
+            np_gradient_adjoint_uneven(y, &self.t)
         }
     }
 

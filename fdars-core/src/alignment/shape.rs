@@ -9,9 +9,10 @@ use super::pairwise::{try_elastic_align_pair, try_elastic_self_distance_matrix};
 use super::srsf::srsf_single;
 use super::{AlignmentResult, KarcherMeanResult};
 use crate::error::FdarError;
-use crate::helpers::simpsons_weights;
+use crate::grid::fpca_weights;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
+use crate::warp_grid::WarpGrid;
 use crate::warping::l2_norm_l2;
 
 // ─── Types ──────────────────────────────────────────────────────────────────
@@ -99,7 +100,7 @@ impl ShapeMeanResult {
 
 /// Compute the integral mean of a curve using Simpson's weights.
 fn integral_mean(f: &[f64], argvals: &[f64]) -> f64 {
-    let w = simpsons_weights(argvals);
+    let w = fpca_weights(argvals);
     let total_w: f64 = w.iter().sum();
     if total_w <= 0.0 {
         return 0.0;
@@ -138,9 +139,8 @@ fn preprocess_curve(f: &[f64], argvals: &[f64], quotient: ShapeQuotient) -> (Vec
 
             // Compute L2 norm of the SRSF for scale normalization.
             let q = srsf_single(&curve, argvals);
-            // Use a uniform [0,1] time grid for the L2 norm computation.
-            let m = argvals.len();
-            let time: Vec<f64> = (0..m).map(|i| i as f64 / (m - 1).max(1) as f64).collect();
+            // The norm on the domain rescaled to [0, 1].
+            let time = WarpGrid::new(argvals).time;
             let norm = l2_norm_l2(&q, &time);
 
             if norm > 1e-10 {

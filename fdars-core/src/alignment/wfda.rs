@@ -49,7 +49,8 @@
 //!   curve is a partner and the result does not depend on the generator.
 //! - **Grids.** The piecewise-linear warp is evaluated on the work grid `w`
 //!   (fdapace evaluates it at `M` equally spaced points); both coincide for
-//!   equally spaced `argvals`.
+//!   equally spaced `argvals`. Distances and the warp penalty are means over
+//!   grid points, as in fdapace, so on an uneven grid dense parts count more.
 //! - Zero pairwise costs under `Weighted` (infinite weights, `NaN` in R) give
 //!   the plain mean over the zero-cost partners (the limit of the weighting).
 //!
