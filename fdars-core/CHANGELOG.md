@@ -25,6 +25,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   components, without sampling. `ExactShapValues` has one base value per curve, so that
   `base_values[i]` plus the values of curve `i` is its prediction, also for nonlinear models and models
   with covariates.
+- **`ScalarOnShapeResult::dp_lambda`** (GH #151): the alignment penalty of the fit, which predictions now use.
 
 ### Fixed
 - **Classifiers no longer fall back to an arbitrary class** (GH #121).
@@ -185,6 +186,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     models (`fpc_permutation_importance_logistic`, `conditional_permutation_importance_logistic`,
     `generic_permutation_importance`, `generic_conditional_permutation_importance` and the `*_with_covariates` versions) now
     return an error.
+- **`scalar_on_shape`: the fitted values are the predictions for the training curves** (GH #151). They differed by up to 1.4 with
+  `y` from 5 to 16.
+  - **Changed results:** the fit centred the warps without warping `beta` as well, and used warps for the `beta` of the
+    iteration before. Its shape scores were therefore not the largest inner products with `beta`, which the model
+    is about. The curves are now aligned to the current `beta`, without centring, before `h` and `g` are estimated. This
+    changes all fields of the result. In a simulation with the identity link the error for new curves fell from 0.98
+    to 0.09.
+  - **Changed results:** predictions ignored `ScalarOnShapeConfig::dp_lambda`.
 
 ## [0.50.0] - 2026-12-24
 

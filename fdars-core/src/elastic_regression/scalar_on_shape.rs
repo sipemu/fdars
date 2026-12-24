@@ -9,13 +9,12 @@
 //! y_i = h(<q_i o gamma_i, beta>) + g(f0_i) + epsilon_i
 //! ```
 //!
-//! where `q_i` is the SRSF of curve `f_i`, `gamma_i` is a warping function,
+//! where `q_i` is the SRSF of curve `f_i`, `gamma_i` is the warping function that aligns `q_i` to
+//! `beta`, which makes the inner product (the shape score) as large as possible,
 //! `beta` is the shape index function, `h` is a link function, `g` captures
 //! the amplitude (mean-level) effect, and `f0_i` is the mean of curve `i`.
 
-use crate::alignment::{
-    compose_warps_unchecked, dp_alignment_core, sqrt_mean_inverse, srsf_transform,
-};
+use crate::alignment::{dp_alignment_core, srsf_transform};
 use crate::basis::fourier_basis;
 use crate::grid::{fpca_weights, validate_argvals};
 #[cfg(test)]
@@ -28,9 +27,7 @@ use crate::utility::{check_not_zero, check_positive};
 use crate::FdarError;
 use nalgebra::{DMatrix, DVector};
 
-use super::{
-    apply_warps_to_srsfs, beta_converged, init_identity_warps, IndexMethod, ScalarOnShapeConfig,
-};
+use super::{apply_warps_to_srsfs, beta_converged, IndexMethod, ScalarOnShapeConfig};
 
 // ─── Result ─────────────────────────────────────────────────────────────────
 
@@ -42,7 +39,8 @@ pub struct ScalarOnShapeResult {
     pub beta: Vec<f64>,
     /// Fourier coefficients for beta, length nbasis.
     pub beta_coefficients: Vec<f64>,
-    /// Warping functions gamma_i, n x m.
+    /// Warping functions gamma_i that align the SRSFs to `beta`, n x m. They are not centred: that
+    /// would change the shape scores unless `beta` were warped as well.
     pub gammas: FdMatrix,
     /// Shape scores <q_i o gamma_i, beta>, length n.
     pub shape_scores: Vec<f64>,
@@ -68,6 +66,8 @@ pub struct ScalarOnShapeResult {
     pub n_iter_inner: usize,
     /// Index method used.
     pub index_method: IndexMethod,
+    /// Alignment penalty of the fit, which predictions use as well.
+    pub dp_lambda: f64,
 }
 
 // ─── Private helpers ────────────────────────────────────────────────────────
@@ -90,7 +90,10 @@ fn subtract_fitted(y: &[f64], fitted: &[f64]) -> Vec<f64> {
 ///
 /// The model alternates between:
 /// 1. Estimating the shape index function beta and alignment (inner loop)
-/// 2. Estimating the index link h and amplitude link g (outer loop)
+/// 2. Aligning the curves to this beta, which gives their shape scores, and estimating the index
+///    link h and amplitude link g (outer loop)
+///
+/// The fitted values are therefore what [`predict_scalar_on_shape`] gives for the training curves.
 ///
 /// # Arguments
 /// * `data` - Functional data (n x m)
@@ -129,18 +132,9 @@ pub fn scalar_on_shape(
 
     let weights = fpca_weights(argvals);
     let q_all = srsf_transform(data, argvals);
-    let mut gammas = init_identity_warps(n, argvals);
 
     // Compute mean level f0_i for each curve (amplitude component).
-    let f0: Vec<f64> = (0..n)
-        .map(|i| {
-            let mut s = 0.0;
-            for j in 0..m {
-                s += data[(i, j)] * weights[j];
-            }
-            s
-        })
-        .collect();
+    let f0 = mean_levels(data, &weights);
 
     // Build Fourier basis and penalty.
     let period = argvals[m - 1] - argvals[0];
@@ -161,6 +155,7 @@ pub fn scalar_on_shape(
     let mut n_iter_outer = 0;
 
     let y_mean: f64 = y.iter().sum::<f64>() / n as f64;
+    let mut aligned: Option<(FdMatrix, Vec<f64>)> = None;
 
     for outer in 0..config.max_iter_outer {
         n_iter_outer = outer + 1;
@@ -173,9 +168,8 @@ pub fn scalar_on_shape(
         let adjusted_y: Vec<f64> = subtract_fitted(y, &g_vals);
 
         // ── Inner loop: estimate beta with alignment ────────────────────
-        let inner_result = inner_loop(
+        n_iter_inner = inner_loop(
             &q_all,
-            &mut gammas,
             &adjusted_y,
             argvals,
             &weights,
@@ -187,28 +181,33 @@ pub fn scalar_on_shape(
             m,
             nbasis,
         )?;
-        n_iter_inner = inner_result;
 
-        // Compute shape scores with current beta and alignment.
-        let q_aligned = apply_warps_to_srsfs(&q_all, &gammas, argvals);
-        let shape_scores = compute_shape_scores(&q_aligned, &beta, &weights, n, m);
+        // Shape scores for the current beta: h and g belong to these.
+        aligned = Some(align_and_score(
+            &q_all,
+            &beta,
+            argvals,
+            &weights,
+            config.dp_lambda,
+        ));
+        let shape_scores = aligned.as_ref().map_or(&[][..], |(_, s)| s);
 
         // ── Estimate h and g ────────────────────────────────────────────
         match &config.index_method {
             IndexMethod::Identity => {
                 h_coefs = vec![1.0];
                 // g: regress (y - shape_scores) on f0 powers (no intercept).
-                let g_response: Vec<f64> = subtract_fitted(y, &shape_scores);
+                let g_response: Vec<f64> = subtract_fitted(y, shape_scores);
                 g_coefs = fit_polynomial_no_intercept(&f0, &g_response, config.g_degree)?;
             }
             IndexMethod::Polynomial(deg) => {
                 // h: regress (y - g(f0)) on polynomial of shape_scores.
                 let g_vals_current = eval_polynomial_no_intercept(&f0, &g_coefs);
                 let h_response: Vec<f64> = subtract_fitted(y, &g_vals_current);
-                h_coefs = fit_polynomial_with_intercept(&shape_scores, &h_response, *deg)?;
+                h_coefs = fit_polynomial_with_intercept(shape_scores, &h_response, *deg)?;
 
                 // g: regress (y - h(shape_scores)) on f0 powers (no intercept).
-                let h_vals = eval_polynomial_with_intercept(&shape_scores, &h_coefs);
+                let h_vals = eval_polynomial_with_intercept(shape_scores, &h_coefs);
                 let g_response: Vec<f64> = subtract_fitted(y, &h_vals);
                 g_coefs = fit_polynomial_no_intercept(&f0, &g_response, config.g_degree)?;
             }
@@ -217,7 +216,7 @@ pub fn scalar_on_shape(
                 let g_vals_current = eval_polynomial_no_intercept(&f0, &g_coefs);
                 let h_response: Vec<f64> = subtract_fitted(y, &g_vals_current);
                 h_coefs =
-                    nadaraya_watson(&shape_scores, &h_response, &shape_scores, *bw, "gaussian")?;
+                    nadaraya_watson(shape_scores, &h_response, shape_scores, *bw, "gaussian")?;
                 nw_response = h_response;
 
                 // g: regress (y - h_vals) on f0 powers (no intercept).
@@ -233,8 +232,8 @@ pub fn scalar_on_shape(
     }
 
     // ── Final results ───────────────────────────────────────────────────
-    let q_aligned = apply_warps_to_srsfs(&q_all, &gammas, argvals);
-    let shape_scores = compute_shape_scores(&q_aligned, &beta, &weights, n, m);
+    let (gammas, shape_scores) = aligned
+        .unwrap_or_else(|| align_and_score(&q_all, &beta, argvals, &weights, config.dp_lambda));
     let fitted_values =
         compute_fitted_values(&shape_scores, &f0, &h_coefs, &g_coefs, &config.index_method);
     let (residuals, sse, r_squared) = compute_residuals(y, &fitted_values, y_mean);
@@ -257,11 +256,15 @@ pub fn scalar_on_shape(
         n_iter_outer,
         n_iter_inner,
         index_method: config.index_method.clone(),
+        dp_lambda: config.dp_lambda,
     })
 }
 
 /// Predict scalar responses for new functional data using a fitted
 /// scalar-on-shape model.
+///
+/// Each curve is aligned to `fit.beta` as in the fit. For the training curves this gives
+/// `fit.fitted_values`.
 ///
 /// # Arguments
 /// * `fit` - A fitted [`ScalarOnShapeResult`]
@@ -281,7 +284,7 @@ pub fn predict_scalar_on_shape(
     new_data: &FdMatrix,
     argvals: &[f64],
 ) -> Result<Vec<f64>, FdarError> {
-    let (n_new, m) = new_data.shape();
+    let m = new_data.ncols();
     let m_beta = fit.beta.len();
 
     if m != m_beta {
@@ -303,29 +306,8 @@ pub fn predict_scalar_on_shape(
     let weights = fpca_weights(argvals);
     let q_new = srsf_transform(new_data, argvals);
 
-    // Align each new SRSF to beta via DP.
-    let mut gammas_new = FdMatrix::zeros(n_new, m);
-    for i in 0..n_new {
-        let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
-        let gam = dp_alignment_core(&fit.beta, &qi, argvals, 0.0);
-        for j in 0..m {
-            gammas_new[(i, j)] = gam[j];
-        }
-    }
-
-    let q_aligned = apply_warps_to_srsfs(&q_new, &gammas_new, argvals);
-    let shape_scores = compute_shape_scores(&q_aligned, &fit.beta, &weights, n_new, m);
-
-    // Compute f0 for new curves.
-    let f0: Vec<f64> = (0..n_new)
-        .map(|i| {
-            let mut s = 0.0;
-            for j in 0..m {
-                s += new_data[(i, j)] * weights[j];
-            }
-            s
-        })
-        .collect();
+    let (_, shape_scores) = align_and_score(&q_new, &fit.beta, argvals, &weights, fit.dp_lambda);
+    let f0 = mean_levels(new_data, &weights);
 
     if let IndexMethod::NadarayaWatson(bw) = fit.index_method {
         let h_vals = nadaraya_watson(
@@ -397,12 +379,54 @@ fn validate_inputs(
     Ok(())
 }
 
+/// Integral of each curve, the amplitude covariate f0.
+fn mean_levels(data: &FdMatrix, weights: &[f64]) -> Vec<f64> {
+    let (n, m) = data.shape();
+    (0..n)
+        .map(|i| {
+            let mut s = 0.0;
+            for j in 0..m {
+                s += data[(i, j)] * weights[j];
+            }
+            s
+        })
+        .collect()
+}
+
+/// Warps that align each SRSF to `beta`.
+fn align_to_beta(q_all: &FdMatrix, beta: &[f64], argvals: &[f64], dp_lambda: f64) -> FdMatrix {
+    let (n, m) = q_all.shape();
+    let mut gammas = FdMatrix::zeros(n, m);
+    for i in 0..n {
+        let gam = dp_alignment_core(beta, &q_all.row(i), argvals, dp_lambda);
+        for j in 0..m {
+            gammas[(i, j)] = gam[j];
+        }
+    }
+    gammas
+}
+
+/// Warps that align each SRSF to `beta`, and the shape scores. The fit and the prediction both use
+/// this function, so that they agree.
+fn align_and_score(
+    q_all: &FdMatrix,
+    beta: &[f64],
+    argvals: &[f64],
+    weights: &[f64],
+    dp_lambda: f64,
+) -> (FdMatrix, Vec<f64>) {
+    let (n, m) = q_all.shape();
+    let gammas = align_to_beta(q_all, beta, argvals, dp_lambda);
+    let q_aligned = apply_warps_to_srsfs(q_all, &gammas, argvals);
+    let scores = compute_shape_scores(&q_aligned, beta, weights, n, m);
+    (gammas, scores)
+}
+
 /// Inner loop: estimate beta via alternating alignment and penalized regression.
 ///
 /// Returns the number of inner iterations used.
 fn inner_loop(
     q_all: &FdMatrix,
-    gammas: &mut FdMatrix,
     adjusted_y: &[f64],
     argvals: &[f64],
     weights: &[f64],
@@ -421,16 +445,10 @@ fn inner_loop(
         let beta_old = beta.clone();
 
         // 1. Align each SRSF to current beta.
-        for i in 0..n {
-            let qi: Vec<f64> = (0..m).map(|j| q_all[(i, j)]).collect();
-            let gam = dp_alignment_core(beta, &qi, argvals, config.dp_lambda);
-            for j in 0..m {
-                gammas[(i, j)] = gam[j];
-            }
-        }
+        let gammas = align_to_beta(q_all, beta, argvals, config.dp_lambda);
 
         // 2. Apply warps.
-        let q_aligned = apply_warps_to_srsfs(q_all, gammas, argvals);
+        let q_aligned = apply_warps_to_srsfs(q_all, &gammas, argvals);
 
         // 3. Build design matrix Phi[i,k] = sum_j q_aligned[i,j] * B[j,k] * w[j].
         let phi = build_phi_matrix(&q_aligned, b_mat, weights, n, m, nbasis);
@@ -456,10 +474,7 @@ fn inner_loop(
         // 6. Normalize beta to unit L2 norm (in function space).
         normalize_beta(&mut beta_new, weights);
 
-        // 7. Center warps via Karcher mean inverse.
-        center_warps(gammas, argvals);
-
-        // 8. Check convergence.
+        // 7. Check convergence.
         if beta_converged(&beta_new, &beta_old, config.tol) && inner > 0 {
             *beta = beta_new;
             break;
@@ -481,19 +496,6 @@ fn normalize_beta(beta: &mut [f64], weights: &[f64]) {
     let norm = norm_sq.sqrt().max(1e-15);
     for b in beta.iter_mut() {
         *b /= norm;
-    }
-}
-
-/// Center warping functions using Karcher mean inverse.
-fn center_warps(gammas: &mut FdMatrix, argvals: &[f64]) {
-    let (n, m) = gammas.shape();
-    let gam_mu = sqrt_mean_inverse(gammas, argvals);
-    for i in 0..n {
-        let gam_i: Vec<f64> = (0..m).map(|j| gammas[(i, j)]).collect();
-        let composed = compose_warps_unchecked(&gam_i, &gam_mu, argvals);
-        for j in 0..m {
-            gammas[(i, j)] = composed[j];
-        }
     }
 }
 
