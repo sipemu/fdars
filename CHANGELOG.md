@@ -13,6 +13,46 @@ Changed below).
 
 ## [Unreleased]
 
+### Added
+- **`FpcPredictor::requires_scalar_covariates`** (GH #121): whether the model has no prediction without
+  its scalar covariates. The default is `false`; it is `true` for a classifier fitted with covariates.
+  `ClassifFit` has a field `n_scalar_covariates`.
+
+### Fixed
+- **Classifiers no longer fall back to an arbitrary class** (GH #121).
+  - `fclassif_cv` predicted class 0 for a fold with a singular covariance ("lda", "qda") and counted
+    other failed folds and unknown methods as error rate 1. It now returns `ComputationFailed` with the
+    fold and the reason, and `InvalidParameter` for an unknown `method` or for `ncomp == 0` with
+    "lda", "qda" and "knn". The same holds for `fclassif_cv_with_config`.
+  - **Changed results:** `fclassif_lda_fit`, `fclassif_qda_fit`, `fclassif_knn_fit` and their
+    `_with_argvals` versions ignored `scalar_covariates`. The covariates are now features, as in
+    `fclassif_lda`, `fclassif_qda` and `fclassif_knn`, and predictions, the generic explanations and
+    `conformal_classif` use them. For a classifier with covariates, `predict_from_scores` without
+    them gives NaN and explanations without them give an error, as does
+    `generic_permutation_importance`, which takes none (use
+    `generic_conditional_permutation_importance`). `conformal_classif` needs covariates for both data
+    sets or for neither. Results without covariates have the same bits.
+  - `fclassif_kernel` and `kernel_classify_from_distances` chose the last class if all kernel weights
+    underflowed, also while they selected a bandwidth. They now compare the weights relative to the
+    largest one. A curve that is infinitely far from all others is an error, also in
+    `knn_classify_from_distances`.
+  - The classification metrics and `CvType::Classification` counted a label of -1 as class 0 and cut
+    1.6 to 1. A label that is not 0, 1, 2, ... (predictions are rounded first) now gives NaN, or
+    an error from the `try_*` versions. **Labels -1 and 1 have to be recoded to 0 and 1.**
+  - `elastic_multinomial` and its predictions chose the first class if the probabilities of all classes
+    rounded to 0, or of several to 1. They now compare the log-odds; a row of probabilities whose sum
+    is below 1e-15 is normalised from the log-odds instead of being set to `1/k`.
+  - `conformal_classif` compared the calibration labels with class indices, which was wrong for labels
+    other than `0..G`, and for a class without a curve in the proper-training subset.
+  - NaN was given some class. `fclassif_kernel`, `fclassif_dd`, the classifiers from distances,
+    `conformal_classif`, `conformal_logistic`, `conformal_generic_classification`, the shapelet
+    classifier, and permutation importance, anchors and counterfactuals of classifiers now return an
+    error; `ClassifFit::predict_from_scores` gives NaN.
+  - Covariates with the wrong number of rows (a panic in the kernel classifier) or with NaN are an
+    error in all classifiers. `elastic_logistic` and `conformal_elastic_logistic` reject labels other
+    than -1 and 1; `conformal_logistic` and binary `conformal_generic_classification` reject labels
+    other than 0 and 1.
+
 ## [0.50.0] - 2026-12-24
 
 This release fixes wrong results. **Some results change for valid input**, and some calls that returned
@@ -37,9 +77,6 @@ numbers for invalid input now return NaN or an error. Check these first when you
 
 ### Added
 
-- **`FpcPredictor::requires_scalar_covariates`** (GH #121): whether the model has no prediction without
-  its scalar covariates. The default is `false`; it is `true` for a classifier fitted with covariates.
-  `ClassifFit` has a field `n_scalar_covariates`.
 - **`try_add_error_pointwise`, `try_add_error_curve` and `RollingReference::try_new`** (GH #127). They
   return `FdarError` for empty or non-finite data, a standard deviation that is not finite and >= 0, and
   a window without capacity or points. For valid input they return what the existing functions return.
@@ -147,39 +184,6 @@ numbers for invalid input now return NaN or an error. Check these first when you
 
 ### Fixed
 
-- **Classifiers no longer fall back to an arbitrary class** (GH #121).
-  - `fclassif_cv` predicted class 0 for a fold with a singular covariance ("lda", "qda") and counted
-    other failed folds and unknown methods as error rate 1. It now returns `ComputationFailed` with the
-    fold and the reason, and `InvalidParameter` for an unknown `method` or for `ncomp == 0` with
-    "lda", "qda" and "knn". The same holds for `fclassif_cv_with_config`.
-  - **Changed results:** `fclassif_lda_fit`, `fclassif_qda_fit`, `fclassif_knn_fit` and their
-    `_with_argvals` versions ignored `scalar_covariates`. The covariates are now features, as in
-    `fclassif_lda`, `fclassif_qda` and `fclassif_knn`, and predictions, the generic explanations and
-    `conformal_classif` use them. For a classifier with covariates, `predict_from_scores` without
-    them gives NaN and explanations without them give an error, as does
-    `generic_permutation_importance`, which takes none (use
-    `generic_conditional_permutation_importance`). `conformal_classif` needs covariates for both data
-    sets or for neither. Results without covariates have the same bits.
-  - `fclassif_kernel` and `kernel_classify_from_distances` chose the last class if all kernel weights
-    underflowed, also while they selected a bandwidth. They now compare the weights relative to the
-    largest one. A curve that is infinitely far from all others is an error, also in
-    `knn_classify_from_distances`.
-  - The classification metrics and `CvType::Classification` counted a label of -1 as class 0 and cut
-    1.6 to 1. A label that is not 0, 1, 2, ... (predictions are rounded first) now gives NaN, or
-    an error from the `try_*` versions. **Labels -1 and 1 have to be recoded to 0 and 1.**
-  - `elastic_multinomial` and its predictions chose the first class if the probabilities of all classes
-    rounded to 0, or of several to 1. They now compare the log-odds; a row of probabilities whose sum
-    is below 1e-15 is normalised from the log-odds instead of being set to `1/k`.
-  - `conformal_classif` compared the calibration labels with class indices, which was wrong for labels
-    other than `0..G`, and for a class without a curve in the proper-training subset.
-  - NaN was given some class. `fclassif_kernel`, `fclassif_dd`, the classifiers from distances,
-    `conformal_classif`, `conformal_logistic`, `conformal_generic_classification`, the shapelet
-    classifier, and permutation importance, anchors and counterfactuals of classifiers now return an
-    error; `ClassifFit::predict_from_scores` gives NaN.
-  - Covariates with the wrong number of rows (a panic in the kernel classifier) or with NaN are an
-    error in all classifiers. `elastic_logistic` and `conformal_elastic_logistic` reject labels other
-    than -1 and 1; `conformal_logistic` and binary `conformal_generic_classification` reject labels
-    other than 0 and 1.
 - **More functions check their input** (GH #127). Results for valid input do not change, bit for bit.
   The calls below returned a plausible value, NaN with `Ok`, or panicked.
   - `depth_based_median` and `trim_mean` give an error for data with NaN. Every depth was then NaN, so the
