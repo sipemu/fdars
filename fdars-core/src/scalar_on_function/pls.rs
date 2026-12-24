@@ -16,6 +16,14 @@ use super::{
 /// has many correlated features, as PLS selects components that maximize
 /// covariance with the response (unlike FPCA, which maximizes variance).
 ///
+/// `intercept`, `beta_t` and `gamma` describe the same model as the scores: the fitted values are
+/// `intercept + ∫ β(t) (x(t) - mean(t)) dt + z'γ`, with the mean curve and the integration weights in
+/// `pls.x_means` and `pls.integration_weights`.
+///
+/// If the curves or the response are used up before `ncomp` components are found, the remaining
+/// components are zero (see [`fdata_to_pls`]). Their coefficients are 0, and they do not count as
+/// parameters in `r_squared_adj`, `residual_se`, `aic` and `bic`.
+///
 /// # Arguments
 /// * `data` - Functional predictor matrix (n x m)
 /// * `y` - Scalar response vector (length n)
@@ -91,12 +99,23 @@ pub fn fregre_pls(
     let ncomp = ncomp.min(n).min(m);
     let pls = fdata_to_pls(data, y, ncomp, argvals)?;
 
-    // Build design matrix: [1, pls_scores, scalar_covariates]
-    let design = build_design_matrix(&pls.scores, ncomp, scalar_covariates, n);
+    // Design matrix: [1, PLS scores, scalar covariates], without components that are zero. Scores
+    // are scaled to length 1, so that the check for a singular matrix does not depend on their unit.
+    let used = pls.n_used();
+    let mut unit_scores = FdMatrix::zeros(n, used);
+    let mut lengths = vec![0.0; used];
+    for k in 0..used {
+        let score = pls.scores.column(k);
+        lengths[k] = score.iter().map(|t| t * t).sum::<f64>().sqrt();
+        for (unit, t) in unit_scores.column_mut(k).iter_mut().zip(score) {
+            *unit = t / lengths[k];
+        }
+    }
+    let design = build_design_matrix(&unit_scores, used, scalar_covariates, n);
     let p_total = design.ncols();
-    let (coeffs, _hat_diag) = ols_solve(&design, y)?;
+    let (unit_coeffs, _hat_diag) = ols_solve(&design, y)?;
 
-    let fitted_values = compute_fitted(&design, &coeffs);
+    let fitted_values = compute_fitted(&design, &unit_coeffs);
     let residuals: Vec<f64> = y
         .iter()
         .zip(&fitted_values)
@@ -108,18 +127,14 @@ pub fn fregre_pls(
     let df_resid = (n as f64 - p_total as f64).max(1.0);
     let residual_se = (ss_res / df_resid).sqrt();
 
-    // Recover beta(t) = sum_k coeff_k * w_k(t)  (PLS weight functions)
-    let beta_t: Vec<f64> = (0..m)
-        .map(|j| {
-            let mut val = 0.0;
-            for k in 0..ncomp {
-                val += coeffs[1 + k] * pls.weights[(j, k)];
-            }
-            val
-        })
-        .collect();
-
-    let gamma: Vec<f64> = coeffs[1 + ncomp..].to_vec();
+    let gamma: Vec<f64> = unit_coeffs[1 + used..].to_vec();
+    let mut coeffs = vec![0.0; 1 + ncomp];
+    coeffs[0] = unit_coeffs[0];
+    for k in 0..used {
+        coeffs[1 + k] = unit_coeffs[1 + k] / lengths[k];
+    }
+    let beta_t = pls.coefficient_function(&coeffs[1..=used]);
+    coeffs.extend_from_slice(&gamma);
 
     let nf = n as f64;
     let aic = nf * (ss_res / nf).ln() + 2.0 * p_total as f64;

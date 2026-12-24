@@ -568,7 +568,8 @@ pub fn wcr(data: &FdMatrix, y: &[f64], config: &WcrConfig) -> Result<WcrResult, 
         }
         WcrMethod::Pls => {
             let pls = fdata_to_pls(&design, y, ncomp, &argvals)?;
-            let k = pls.scores.ncols();
+            // Without the components that are zero because the data were used up.
+            let k = pls.n_used();
             (pls.scores, k)
         }
     };

@@ -7,7 +7,7 @@ This document maps each public regression function to the paper(s) that describe
 | Function | Method | Reference |
 |----------|--------|-----------|
 | `fregre_lm` | FPC linear model: y = alpha + integral(beta(t) X(t)) dt | Ramsay & Silverman (2005), Ch. 12-13 |
-| `fregre_pls` | PLS regression: y = alpha + PLS_scores(X) beta | Preda & Saporta (2005) |
+| `fregre_pls` | PLS regression: y = alpha + integral(beta(t) (X(t) - mean(t))) dt, fitted by OLS on the PLS scores | Preda & Saporta (2005) |
 | `fregre_l1` | L1 (median) robust via IRLS | Febrero-Bande & Oviedo de la Fuente (2012) |
 | `fregre_huber` | Huber M-estimation via IRLS | Febrero-Bande & Oviedo de la Fuente (2012) |
 | `fregre_np_mixed` | Nadaraya-Watson kernel regression with product kernels | Ferraty & Vieu (2006), Ch. 5 |
@@ -60,7 +60,7 @@ This document maps each public regression function to the paper(s) that describe
 | Function | Method | Reference |
 |----------|--------|-----------|
 | `fdata_to_pc_1d` | FPCA via weighted SVD (Simpson's integration weights) | Ramsay & Silverman (2005), Ch. 8 |
-| `fdata_to_pls_1d` | PLS via NIPALS with integration weights | Preda & Saporta (2005) |
+| `fdata_to_pls_1d` | PLS for the L2 inner product via NIPALS: standard PLS on X * sqrt(w), w = integration weights, mapped back | Preda & Saporta (2005) |
 | `ridge_regression_fit` | Ridge regression (requires `linalg` feature) | Hoerl & Kennard (1970) |
 
 ---

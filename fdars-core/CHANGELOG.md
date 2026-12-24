@@ -119,6 +119,35 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **PLS results were wrong: `fdata_to_pls`, `fregre_pls`, `fplsr` and `wcr` with `WcrMethod::Pls`**
+  (GH #145). **All PLS weights, scores, loadings, coefficients and `beta_t` change**, on even grids too.
+  There were three errors:
+  - *From the second component on, all results.* The loadings contained the integration weights, so only
+    about `1/m` of a component was removed before the next one was computed. The scores were not
+    orthogonal (cosines up to 0.8 in a test with 41 points), and with more components the fit
+    often failed with "matrix is singular". Scores are now orthogonal, and with as many components as the
+    rank of the curves the fit is least squares.
+  - *From the first component on, weights and scores.* The weight functions contained the integration weights
+    twice. On uneven grids dense regions counted too little, and this did not improve with more points
+    (R² with one component 0.854 instead of 0.900 for `t = 0.3u + 0.7u²`, for 41 and 201 points). On even
+    grids the first score and fit change little for smooth curves, but the weight functions, and with them
+    `beta_t`, jumped between neighbouring points by the factor 2 of Simpson's rule. The weight function is
+    now the function with `∫ w² = 1` whose score has the largest covariance with y: standard PLS on
+    the curves times the root of the integration weights. It agrees with scikit-learn on such data.
+  - *`beta_t` of `fregre_pls`, from the second component on.* It was computed from the weight functions, which
+    belong to curves with earlier components removed. Now `intercept + ∫ beta_t (x - mean) + z'gamma` is
+    equal to the fitted values and predictions. In the test above with 5 components the relative error of
+    `beta_t` falls from 0.29 to 0.08.
+
+  Also changed:
+  - Weight functions have L2 norm 1; before, the sum of squares over the grid points was 1. Scores are therefore
+    larger (by about 6 for 41 points on `[0, 1]`) and no longer depend on the number of grid points.
+  - If the curves or y are used up before `ncomp` components are found, the remaining columns are zero.
+    `fregre_pls` gives them the coefficient 0 and does not count them as parameters in `r_squared_adj`,
+    `residual_se`, `aic` and `bic`; `wcr` reports the number of components used. Before, these were
+    components made of rounding errors, or an error.
+  - Curves or domains in very small units no longer make `fregre_pls` fail.
+  - `fdata_to_pls` gives an error if `argvals` is not finite and increasing.
 - **Norms, distances and densities on uneven grids** (GH #142). Where neighbouring steps differ by a
   factor of 2 or more (a gap in the grid, for example), Simpson's rule can give a grid point a negative
   weight. Squared norms and distances could then be negative or NaN, decompositions that take the root

@@ -234,9 +234,10 @@ pub struct FregreCvResult {
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct PlsRegressionResult {
-    /// Intercept α
+    /// Intercept α: the prediction for the mean curve `pls.x_means` (and scalar covariates 0)
     pub intercept: f64,
-    /// Functional coefficient β(t), evaluated on the original grid (length m)
+    /// Functional coefficient β(t), evaluated on the original grid (length m): the fitted values are
+    /// `intercept + ∫ β(t) (x(t) - mean(t)) dt + z'γ`
     pub beta_t: Vec<f64>,
     /// Scalar coefficients γ (one per scalar covariate)
     pub gamma: Vec<f64>,
@@ -248,7 +249,8 @@ pub struct PlsRegressionResult {
     pub r_squared: f64,
     /// Adjusted R²
     pub r_squared_adj: f64,
-    /// Number of PLS components used
+    /// Number of PLS components: `ncomp` as asked for, at most `min(n, m)`. If the data were used up
+    /// earlier, the remaining components are zero in `pls` and have the coefficient 0
     pub ncomp: usize,
     /// PLS result (for projecting new data)
     pub pls: PlsResult,

@@ -28,7 +28,7 @@
 
 use crate::autodiff::Scalar;
 use crate::error::FdarError;
-use crate::grid::fpca_weights;
+use crate::grid::{fpca_weights, validate_weight_grid};
 #[cfg(test)]
 use crate::helpers::simpsons_weights;
 #[cfg(not(feature = "linalg"))]
@@ -604,16 +604,29 @@ pub fn fdata_to_pc(
     })
 }
 
-/// Result of PLS regression.
+/// Result of a functional PLS decomposition, see [`fdata_to_pls`].
+///
+/// All inner products are L2 integrals with the weights `d = integration_weights`. In terms of
+/// matrices the decomposition is standard PLS on the centered curves times `sqrt(d)`, with weights
+/// and loadings divided by `sqrt(d)`.
+///
+/// If the curves or the response are used up before `ncomp` components are found, the columns of the
+/// remaining components are zero in `weights`, `scores` and `loadings`.
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[non_exhaustive]
 pub struct PlsResult {
-    /// Weight vectors, m x ncomp
+    /// Weight functions `w_k(t)`, m x ncomp, with `∫ w_k² = 1`.
+    ///
+    /// `w_k` belongs to the curves that are left when the components before it are removed. The
+    /// coefficient function of a regression on the scores is therefore not `Σ c_k w_k(t)`;
+    /// [`fregre_pls`](crate::scalar_on_function::fregre_pls) returns it as `beta_t`.
     pub weights: FdMatrix,
-    /// Score vectors, n x ncomp
+    /// Score vectors `t_k`, n x ncomp, orthogonal to each other: `t_k = ∫ x_k(t) w_k(t) dt` with the
+    /// curves `x_k` that are left when the components before it are removed
     pub scores: FdMatrix,
-    /// Loading vectors, m x ncomp
+    /// Loading functions `p_k(t)`, m x ncomp: the coefficients of the centered curves on the scores,
+    /// so that `Σ_k t_k p_k(t)` is the part of the curves that the components describe
     pub loadings: FdMatrix,
     /// Column means of the training data, length m
     pub x_means: Vec<f64>,
@@ -705,28 +718,49 @@ impl PlsResult {
 
         Ok(scores)
     }
+
+    /// Number of components before the data were used up; the columns after them are zero.
+    pub(crate) fn n_used(&self) -> usize {
+        (0..self.weights.ncols())
+            .take_while(|&k| self.weights.column(k).iter().any(|&w| w != 0.0))
+            .count()
+    }
+
+    /// Coefficient function `β(t) = Σ_k c_k r_k(t)` of a linear function of the scores.
+    ///
+    /// The scores are `t_k = ∫ x_cen r_k` with `R = W (P' D W)^-1`: `r_k` is `w_k` minus the parts that
+    /// the removal of the earlier components takes away from the curves.
+    pub(crate) fn coefficient_function(&self, coefficients: &[f64]) -> Vec<f64> {
+        let m = self.weights.nrows();
+        let mut rotation: Vec<Vec<f64>> = Vec::with_capacity(coefficients.len());
+        let mut beta = vec![0.0; m];
+        for (k, &c) in coefficients.iter().enumerate() {
+            let w = self.weights.column(k);
+            let mut r = w.to_vec();
+            for (i, earlier) in rotation.iter().enumerate() {
+                let p = self.loadings.column(i);
+                let pw: f64 = (0..m)
+                    .map(|j| p[j] * self.integration_weights[j] * w[j])
+                    .sum();
+                for j in 0..m {
+                    r[j] -= pw * earlier[j];
+                }
+            }
+            for j in 0..m {
+                beta[j] += c * r[j];
+            }
+            rotation.push(r);
+        }
+        beta
+    }
 }
 
-/// Compute PLS weight vector: w = X'y / ||X'y|| (with integration weights)
-fn pls_compute_weights(x_cen: &FdMatrix, y_cen: &[f64], int_w: &[f64]) -> Vec<f64> {
-    let (n, m) = x_cen.shape();
-    let mut w: Vec<f64> = (0..m)
-        .map(|j| {
-            let mut sum = 0.0;
-            for i in 0..n {
-                sum += x_cen[(i, j)] * y_cen[i];
-            }
-            sum * int_w[j]
-        })
-        .collect();
-
-    let w_norm: f64 = w.iter().map(|&wi| wi * wi).sum::<f64>().sqrt();
-    if w_norm > 1e-10 {
-        for wi in &mut w {
-            *wi /= w_norm;
-        }
-    }
-    w
+/// Unnormalized PLS weight function: w = X'y, the direction of the largest covariance with y
+/// among all functions with the same L2 norm.
+fn pls_compute_weights(x_cen: &FdMatrix, y_cen: &[f64]) -> Vec<f64> {
+    (0..x_cen.ncols())
+        .map(|j| x_cen.column(j).iter().zip(y_cen).map(|(x, y)| x * y).sum())
+        .collect()
 }
 
 /// Compute PLS scores: t = X * W * w (weighted inner product)
@@ -743,16 +777,14 @@ fn pls_compute_scores(x_cen: &FdMatrix, w: &[f64], int_w: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Compute PLS loadings: p = X't / (t't) (with integration weights)
-fn pls_compute_loadings(x_cen: &FdMatrix, t: &[f64], t_norm_sq: f64, int_w: &[f64]) -> Vec<f64> {
-    let (n, m) = x_cen.shape();
-    (0..m)
+/// Compute PLS loadings: p = X't / (t't), the regression of the curves on the score.
+///
+/// Without integration weights, so that `t p'` is the part of X along t.
+fn pls_compute_loadings(x_cen: &FdMatrix, t: &[f64], t_norm_sq: f64) -> Vec<f64> {
+    (0..x_cen.ncols())
         .map(|j| {
-            let mut sum = 0.0;
-            for i in 0..n {
-                sum += x_cen[(i, j)] * t[i];
-            }
-            sum * int_w[j] / t_norm_sq.max(1e-10)
+            let sum: f64 = x_cen.column(j).iter().zip(t).map(|(x, t)| x * t).sum();
+            sum / t_norm_sq
         })
         .collect()
 }
@@ -767,41 +799,67 @@ fn pls_deflate_x(x_cen: &mut FdMatrix, t: &[f64], p: &[f64]) {
     }
 }
 
-/// Execute one NIPALS step: compute weights/scores/loadings and deflate X and y.
-fn pls_nipals_step(
-    k: usize,
-    x_cen: &mut FdMatrix,
-    y_cen: &mut [f64],
-    weights: &mut FdMatrix,
-    scores: &mut FdMatrix,
-    loadings: &mut FdMatrix,
-    int_w: &[f64],
-) {
-    let n = x_cen.nrows();
-    let m = x_cen.ncols();
-
-    let w = pls_compute_weights(x_cen, y_cen, int_w);
-    let t = pls_compute_scores(x_cen, &w, int_w);
-    let t_norm_sq: f64 = t.iter().map(|&ti| ti * ti).sum();
-    let p = pls_compute_loadings(x_cen, &t, t_norm_sq, int_w);
-
-    for j in 0..m {
-        weights[(j, k)] = w[j];
-        loadings[(j, k)] = p[j];
-    }
-    for i in 0..n {
-        scores[(i, k)] = t[i];
-    }
-
-    pls_deflate_x(x_cen, &t, &p);
-    let t_y: f64 = t.iter().zip(y_cen.iter()).map(|(&ti, &yi)| ti * yi).sum();
-    let q = t_y / t_norm_sq.max(1e-10);
-    for i in 0..n {
-        y_cen[i] -= t[i] * q;
-    }
+/// L2 norm of a set of curves: `sqrt(Σ_i ∫ x_i²)`.
+fn pls_curves_norm(x: &FdMatrix, int_w: &[f64]) -> f64 {
+    let column = |j: usize| x.column(j).iter().map(|v| v * v).sum::<f64>();
+    let sum: f64 = int_w.iter().enumerate().map(|(j, d)| d * column(j)).sum();
+    sum.sqrt()
 }
 
-/// Perform PLS via NIPALS algorithm with integration weights.
+/// X or y counts as used up if the covariance with y is below this multiple of the size of the data.
+const PLS_RANK_TOLERANCE: f64 = 1e-12;
+
+/// Curves and response during the NIPALS iteration.
+struct PlsState {
+    x_cen: FdMatrix,
+    y_cen: Vec<f64>,
+    /// Norms of the data before centering, which determine the size of the rounding errors
+    x_size: f64,
+    y_size: f64,
+}
+
+/// Execute one NIPALS step: compute weight, score and loading, and remove the component from X and y.
+///
+/// Returns `None` if no component is left.
+fn pls_nipals_step(state: &mut PlsState, int_w: &[f64]) -> Option<(Vec<f64>, Vec<f64>, Vec<f64>)> {
+    let mut w = pls_compute_weights(&state.x_cen, &state.y_cen);
+    let w_norm = (w.iter().zip(int_w).map(|(w, d)| d * w * w).sum::<f64>()).sqrt();
+
+    // X has rounding errors of the order x_size and y of the order y_size. What they contribute to
+    // X'y is the scale here, so this holds for X used up, y used up, and y orthogonal to X.
+    let x_norm = pls_curves_norm(&state.x_cen, int_w);
+    let y_norm = state.y_cen.iter().map(|y| y * y).sum::<f64>().sqrt();
+    let rounding = state.x_size * y_norm + x_norm * state.y_size;
+    if w_norm <= PLS_RANK_TOLERANCE * rounding {
+        return None;
+    }
+    for wj in &mut w {
+        *wj /= w_norm;
+    }
+
+    let t = pls_compute_scores(&state.x_cen, &w, int_w);
+    let t_norm_sq: f64 = t.iter().map(|&ti| ti * ti).sum();
+    let p = pls_compute_loadings(&state.x_cen, &t, t_norm_sq);
+
+    pls_deflate_x(&mut state.x_cen, &t, &p);
+    let t_y: f64 = t.iter().zip(&state.y_cen).map(|(&ti, &yi)| ti * yi).sum();
+    let q = t_y / t_norm_sq;
+    for (yi, ti) in state.y_cen.iter_mut().zip(&t) {
+        *yi -= ti * q;
+    }
+    Some((w, t, p))
+}
+
+/// Functional PLS with a scalar response, by the NIPALS algorithm.
+///
+/// Component k is the function `w_k` with `∫ w_k² = 1` whose score `∫ x(t) w_k(t) dt` has the largest
+/// covariance with y, for the centered curves without the components before it. This is standard PLS
+/// on the curves times the root of the integration weights, so the result does not depend on how
+/// densely the grid covers the domain (up to the error of the integration rule).
+///
+/// At most `min(n, m)` components are returned. Centered curves have at most `n - 1`, and fewer if
+/// they are linear combinations of a few functions or if y is already explained. The result
+/// keeps its shape in this case, and the columns of the missing components are zero.
 ///
 /// # Arguments
 /// * `data` - Matrix (n x m): n observations, m evaluation points
@@ -814,7 +872,8 @@ fn pls_nipals_step(
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or zero
 /// columns, if `y.len()` does not equal the number of rows in `data`,
 /// or if `argvals.len() != m`.
-/// Returns [`FdarError::InvalidParameter`] if `ncomp` is zero.
+/// Returns [`FdarError::InvalidParameter`] if `ncomp` is zero, or if `argvals` is not finite and
+/// increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fdata_to_pls(
     data: &FdMatrix,
@@ -844,13 +903,7 @@ pub fn fdata_to_pls(
             actual: format!("length {}", y.len()),
         });
     }
-    if argvals.len() != m {
-        return Err(FdarError::InvalidDimension {
-            parameter: "argvals",
-            expected: format!("{m} elements"),
-            actual: format!("{} elements", argvals.len()),
-        });
-    }
+    validate_weight_grid(argvals, m)?;
     if ncomp < 1 {
         return Err(FdarError::InvalidParameter {
             parameter: "ncomp",
@@ -862,6 +915,12 @@ pub fn fdata_to_pls(
 
     // Compute integration weights
     let int_w = fpca_weights(argvals);
+    if !int_w.iter().all(|&d| d.is_finite() && d >= 0.0) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "argvals",
+            message: "repeated points give no valid integration weights".to_string(),
+        });
+    }
 
     // Center X and y
     let x_means: Vec<f64> = (0..m)
@@ -881,7 +940,12 @@ pub fn fdata_to_pls(
         }
     }
 
-    let mut y_cen: Vec<f64> = y.iter().map(|&yi| yi - y_mean).collect();
+    let mut state = PlsState {
+        x_size: pls_curves_norm(data, &int_w),
+        y_size: y.iter().map(|y| y * y).sum::<f64>().sqrt(),
+        x_cen,
+        y_cen: y.iter().map(|&yi| yi - y_mean).collect(),
+    };
 
     let mut weights = FdMatrix::zeros(m, ncomp);
     let mut scores = FdMatrix::zeros(n, ncomp);
@@ -889,15 +953,12 @@ pub fn fdata_to_pls(
 
     // NIPALS algorithm
     for k in 0..ncomp {
-        pls_nipals_step(
-            k,
-            &mut x_cen,
-            &mut y_cen,
-            &mut weights,
-            &mut scores,
-            &mut loadings,
-            &int_w,
-        );
+        let Some((w, t, p)) = pls_nipals_step(&mut state, &int_w) else {
+            break;
+        };
+        weights.column_mut(k).copy_from_slice(&w);
+        scores.column_mut(k).copy_from_slice(&t);
+        loadings.column_mut(k).copy_from_slice(&p);
     }
 
     Ok(PlsResult {
