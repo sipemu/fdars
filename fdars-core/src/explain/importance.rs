@@ -1,7 +1,7 @@
 //! Permutation importance, pointwise importance, and conditional permutation importance.
 
 use super::helpers::{
-    check_logistic_input, clone_scores_matrix, compute_conditioning_bins, compute_score_variance,
+    check_logistic_labels, clone_scores_matrix, compute_conditioning_bins, compute_score_variance,
     logistic_accuracy_from_scores, permute_component, project_scores, shuffle_global,
     LinearPredictions,
 };
@@ -225,7 +225,8 @@ pub fn fpc_permutation_importance_with_covariates(
 /// count does not match `fit.fpca.mean`, or `y.len()` does not match the row
 /// count.
 /// Returns [`FdarError::InvalidDimension`] if the model was fitted with scalar covariates.
-/// Returns [`FdarError::InvalidParameter`] if `n_perm` is zero or `data` has NaN or infinite values.
+/// Returns [`FdarError::InvalidParameter`] if `n_perm` is zero or `data` or `y` has NaN or infinite
+/// values.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fpc_permutation_importance_logistic(
     fit: &FunctionalLogisticResult,
@@ -310,7 +311,7 @@ pub fn fpc_permutation_importance_logistic_with_covariates(
         });
     }
     check_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
-    check_logistic_input(data, scalar_covariates)?;
+    check_logistic_labels(data, scalar_covariates, y)?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -703,7 +704,7 @@ pub fn conditional_permutation_importance(
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its column
 /// count does not match `fit.fpca.mean`, or `y.len()` does not match the row
 /// count.
-/// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero, or `data` or
+/// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero, or `data`, `y` or
 /// `scalar_covariates` has NaN or infinite values.
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
 /// and one column per covariate of the fit, or is `None` for a fit with covariates.
@@ -752,7 +753,7 @@ pub fn conditional_permutation_importance_logistic(
         });
     }
     check_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
-    check_logistic_input(data, scalar_covariates)?;
+    check_logistic_labels(data, scalar_covariates, y)?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,

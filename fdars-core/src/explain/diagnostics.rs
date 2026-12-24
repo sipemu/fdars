@@ -1,6 +1,8 @@
 //! VIF, influence diagnostics, DFBETAS/DFFITS, prediction intervals, and LOO-CV.
 
-use super::helpers::{check_training_curves, check_training_response, project_scores};
+use super::helpers::{
+    check_training_curves, check_training_curves_named, check_training_response, project_scores,
+};
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 use crate::new_data::check_covariates;
@@ -31,7 +33,9 @@ pub struct VifResult {
 
 /// Variance inflation factors for FPC scores (and optional scalar covariates).
 ///
-/// For orthogonal FPC scores without scalar covariates, VIF should be approximately 1.
+/// The VIF of a predictor is `1 / (1 - R²)`, with the R² of its regression on the other predictors and
+/// an intercept, as in `vif` of the R package car. For the FPC scores of the training curves without
+/// scalar covariates it is 1, since they are uncorrelated.
 ///
 /// # Errors
 ///
@@ -75,7 +79,8 @@ pub(crate) fn compute_vif_from_scores(
         });
     }
 
-    let x_noi = build_no_intercept_matrix(scores, ncomp, scalar_covariates, n);
+    let mut x_noi = build_no_intercept_matrix(scores, ncomp, scalar_covariates, n);
+    center_columns(&mut x_noi, ncomp)?;
     let xtx = compute_xtx(&x_noi);
     let l = cholesky_factor(&xtx, p)?;
 
@@ -87,13 +92,7 @@ pub(crate) fn compute_vif_from_scores(
         vif[k] = v[k] * xtx[k * p + k];
     }
 
-    let mut labels = Vec::with_capacity(p);
-    for k in 0..ncomp {
-        labels.push(format!("FPC_{k}"));
-    }
-    for j in 0..p_scalar {
-        labels.push(format!("scalar_{j}"));
-    }
+    let labels: Vec<String> = (0..p).map(|k| predictor_label(k, ncomp)).collect();
 
     let mean_vif = vif.iter().sum::<f64>() / p as f64;
     let n_moderate = vif.iter().filter(|&&v| v > 5.0).count();
@@ -106,6 +105,43 @@ pub(crate) fn compute_vif_from_scores(
         n_moderate,
         n_severe,
     })
+}
+
+fn predictor_label(k: usize, ncomp: usize) -> String {
+    if k < ncomp {
+        format!("FPC_{k}")
+    } else {
+        format!("scalar_{}", k - ncomp)
+    }
+}
+
+/// Means and deviations below this part of the largest value of a column are rounding.
+const VIF_ROUNDING: f64 = 1e-12;
+
+/// Subtract the column means, which accounts for the intercept. A mean of 0 up to rounding, as that of
+/// the scores of the training curves, stays: its effect on the VIF is below 1e-20.
+fn center_columns(x: &mut FdMatrix, ncomp: usize) -> Result<(), FdarError> {
+    let (n, p) = x.shape();
+    for k in 0..p {
+        let column = x.column_mut(k);
+        let mean = column.iter().sum::<f64>() / n as f64;
+        let largest = column.iter().fold(0.0_f64, |m, v| m.max(v.abs()));
+        let limit = VIF_ROUNDING * largest;
+        if mean.abs() <= limit {
+            continue;
+        }
+        if column.iter().all(|v| (v - mean).abs() <= limit) {
+            return Err(FdarError::ComputationFailed {
+                operation: "variance inflation factors",
+                detail: format!(
+                    "{} is constant, so it has no VIF; remove it",
+                    predictor_label(k, ncomp)
+                ),
+            });
+        }
+        column.iter_mut().for_each(|v| *v -= mean);
+    }
+    Ok(())
 }
 
 /// Build design matrix without intercept: scores + optional scalars.
@@ -425,7 +461,8 @@ pub struct PredictionIntervalResult {
 /// Computes prediction intervals accounting for both estimation uncertainty
 /// (through the hat matrix) and residual variance.
 ///
-/// `train_data` and `train_scalar` have to be those of the fit. This is not checked.
+/// `train_data` and `train_scalar` have to be those of the fit, as for [`influence_diagnostics`]: the
+/// standard errors contain the leverages of the new curves among the training curves.
 ///
 /// # Errors
 ///
@@ -435,6 +472,8 @@ pub struct PredictionIntervalResult {
 /// or `new_scalar` is missing, extra or of the wrong shape for the model, or the number
 /// of training rows is not greater than the number of model parameters.
 /// Returns [`FdarError::ComputationFailed`] if Cholesky factorization fails.
+/// Returns [`FdarError::InvalidDimension`] or [`FdarError::InvalidParameter`] if `train_data` and
+/// `train_scalar` are not those of the training curves, in the same order.
 #[must_use = "prediction result should not be discarded"]
 pub fn prediction_intervals(
     fit: &FregreLmResult,
@@ -491,6 +530,13 @@ pub fn prediction_intervals(
         ncomp,
         &fit.fpca.weights,
     );
+    check_training_curves_named(
+        fit,
+        &train_scores,
+        train_scalar,
+        "train_data",
+        "train_scalar",
+    )?;
     let train_design = build_design_matrix(&train_scores, ncomp, train_scalar, n_train);
     let p = train_design.ncols();
     if n_train <= p {

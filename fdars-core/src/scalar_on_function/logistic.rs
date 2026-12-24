@@ -52,7 +52,7 @@ fn irls_step(design: &FdMatrix, y: &[f64], beta: &[f64]) -> Option<Vec<f64>> {
 }
 
 /// Compute log-likelihood of logistic model.
-fn logistic_log_likelihood(probabilities: &[f64], y: &[f64]) -> f64 {
+pub(crate) fn logistic_log_likelihood(probabilities: &[f64], y: &[f64]) -> f64 {
     probabilities
         .iter()
         .zip(y)

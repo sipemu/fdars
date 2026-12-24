@@ -2,6 +2,7 @@
 
 use crate::depth;
 use crate::matrix::FdMatrix;
+use crate::regression::FpcaResult;
 
 /// Compute pairwise Gaussian kernel matrix from FPC scores.
 pub(crate) fn gaussian_kernel_matrix(scores: &FdMatrix, ncomp: usize, bandwidth: f64) -> Vec<f64> {
@@ -133,6 +134,24 @@ pub(crate) fn compute_score_depths(
             depth::functional_spatial(scores, scores, None, crate::dim::Dim::One)
         }
     }
+}
+
+/// Coefficients of a coefficient function for the components of `fpca`: `∫ β(t) φ_k(t) dt`.
+///
+/// A refit has its own components, which can differ in sign and order or be rotated. Coefficients
+/// of several fits can only be compared for the same components.
+pub(crate) fn component_coefficients(beta_t: &[f64], fpca: &FpcaResult, ncomp: usize) -> Vec<f64> {
+    (0..ncomp)
+        .map(|k| {
+            let phi = fpca.rotation.column(k);
+            beta_t
+                .iter()
+                .zip(phi)
+                .zip(&fpca.weights)
+                .map(|((b, p), w)| b * p * w)
+                .sum()
+        })
+        .collect()
 }
 
 /// Compute beta depth from bootstrap coefficient vectors.

@@ -43,6 +43,16 @@ pub(crate) fn check_logistic_input(
     })
 }
 
+/// [`check_logistic_input`], and finite labels: a NaN label would count as a wrong prediction.
+pub(crate) fn check_logistic_labels(
+    data: &FdMatrix,
+    scalar_covariates: Option<&FdMatrix>,
+    y: &[f64],
+) -> Result<(), FdarError> {
+    check_logistic_input(data, scalar_covariates)?;
+    check_finite_input(y, "y")
+}
+
 /// Compute logistic accuracy from a score matrix and the covariates of the model. The input must
 /// be finite: a NaN prediction would count as class 0.
 pub(crate) fn logistic_accuracy_from_scores(

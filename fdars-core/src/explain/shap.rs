@@ -1,16 +1,14 @@
 //! SHAP values and Friedman H-statistic.
 
 use super::helpers::{
-    accumulate_kernel_shap_sample, build_coalition_scores, compute_column_means, compute_h_squared,
-    compute_mean_scalar, get_obs_scalar, logistic_pdp_mean, make_grid, project_scores,
-    sample_random_coalition, shapley_kernel_weight, solve_kernel_shap_obs, LinearPredictions,
-    LogisticPredictions,
+    compute_column_means, compute_h_squared, compute_mean_scalar, logistic_pdp_mean, make_grid,
+    project_scores, LinearPredictions, LogisticPredictions,
 };
 use crate::error::FdarError;
+use crate::explain_generic::shap::shap_values_from_scores;
 use crate::matrix::FdMatrix;
 use crate::new_data::check_optional_covariates;
-use crate::scalar_on_function::{sigmoid, FregreLmResult, FunctionalLogisticResult};
-use rand::prelude::*;
+use crate::scalar_on_function::{FregreLmResult, FunctionalLogisticResult};
 
 // ===========================================================================
 // SHAP Values (FPC-level)
@@ -23,8 +21,10 @@ pub struct FpcShapValues {
     pub values: FdMatrix,
     /// Prediction at the mean scores and, if the model has scalar covariates, at their means.
     ///
-    /// The predictions behind the SHAP values of a curve use its own covariates, so `base_value` is
-    /// not the base value of single curves of a model with covariates. See
+    /// For a model without covariates, `base_value` plus the values of a curve is its prediction. The
+    /// predictions behind the SHAP values of a curve use its own covariates, so with covariates a
+    /// single `base_value` cannot fit all curves: the values of a curve add up to its prediction minus
+    /// that at the mean scores and its own covariates. See
     /// [`generic_exact_shap_values`](crate::explain_generic::generic_exact_shap_values) for these.
     pub base_value: f64,
     /// Mean FPC scores (length ncomp).
@@ -132,12 +132,14 @@ pub fn fpc_shap_values(
     })
 }
 
-/// Kernel SHAP values for a functional logistic regression model.
+/// Sampled SHAP values for a functional logistic regression model, on the probability scale.
 ///
-/// Uses sampling-based Kernel SHAP approximation since the logistic link is nonlinear. As for
-/// [`generic_shap_values`](crate::explain_generic::generic_shap_values), `base_value` plus the values
-/// of a curve is not exactly its probability. Use
-/// [`generic_exact_shap_values`](crate::explain_generic::generic_exact_shap_values) if it has to be.
+/// The same as [`generic_shap_values`](crate::explain_generic::generic_shap_values) for this model: exact
+/// Shapley values if `n_samples >= 2^ncomp`, otherwise an unbiased estimate that converges to them.
+/// Without scalar covariates, `base_value` plus the values of a curve is its probability. With
+/// covariates, `base_value` is the probability at their means and does not belong to single curves; use
+/// [`generic_exact_shap_values`](crate::explain_generic::generic_exact_shap_values) for one base value
+/// per curve.
 ///
 /// # Errors
 ///
@@ -184,7 +186,6 @@ pub fn fpc_shap_values_logistic(
             message: "must be > 0".into(),
         });
     }
-    let p_scalar = fit.gamma.len();
     let scores = project_scores(
         data,
         &fit.fpca.mean,
@@ -192,55 +193,13 @@ pub fn fpc_shap_values_logistic(
         ncomp,
         &fit.fpca.weights,
     );
-    let mean_scores = compute_column_means(&scores, ncomp);
-    let mean_z = compute_mean_scalar(scalar_covariates, p_scalar, n);
-
-    let predict_proba = |obs_scores: &[f64], obs_z: &[f64]| -> f64 {
-        let mut eta = fit.intercept;
-        for k in 0..ncomp {
-            eta += fit.coefficients[1 + k] * obs_scores[k];
-        }
-        for j in 0..p_scalar {
-            eta += fit.gamma[j] * obs_z[j];
-        }
-        sigmoid(eta)
-    };
-
-    let base_value = predict_proba(&mean_scores, &mean_z);
-    let mut values = FdMatrix::zeros(n, ncomp);
-    // Phase-49 CONS-02: NOT migrated to helpers::seed_for_thread — this is a single
-    // plain-`seed` RNG advanced sequentially across all observations, not the
-    // per-thread `seed + k` offset contract. Reseeding per observation would change
-    // the coalition-sampling stream and thus the SHAP values.
-    let mut rng = StdRng::seed_from_u64(seed);
-
-    for i in 0..n {
-        let obs_scores: Vec<f64> = (0..ncomp).map(|k| scores[(i, k)]).collect();
-        let obs_z = get_obs_scalar(scalar_covariates, i, p_scalar, &mean_z);
-
-        let mut ata = vec![0.0; ncomp * ncomp];
-        let mut atb = vec![0.0; ncomp];
-
-        for _ in 0..n_samples {
-            let (coalition, s_size) = sample_random_coalition(&mut rng, ncomp);
-            let weight = shapley_kernel_weight(ncomp, s_size);
-            let coal_scores = build_coalition_scores(&coalition, &obs_scores, &mean_scores);
-
-            let f_coal = predict_proba(&coal_scores, &obs_z);
-            let f_base = predict_proba(&mean_scores, &obs_z);
-            let y_val = f_coal - f_base;
-
-            accumulate_kernel_shap_sample(&mut ata, &mut atb, &coalition, weight, y_val, ncomp);
-        }
-
-        solve_kernel_shap_obs(&mut ata, &atb, ncomp, &mut values, i);
-    }
-
-    Ok(FpcShapValues {
-        values,
-        base_value,
-        mean_scores,
-    })
+    Ok(shap_values_from_scores(
+        fit,
+        &scores,
+        scalar_covariates,
+        n_samples,
+        seed,
+    ))
 }
 
 // ===========================================================================

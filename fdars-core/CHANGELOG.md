@@ -127,8 +127,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     additional rows. Both are now an error.
   - The docs of `fpc_shap_values` said that `base_value` plus the values of a curve is its fitted value. With
     covariates this only holds on average. The docs of `generic_shap_values` said that the values
-    converge to the exact ones, which is true only for linear models. The values are unchanged; use
-    `generic_exact_shap_values`.
+    converge to the exact ones, which was true only for linear models until GH #156 (below).
 - **`lomb_scargle` searches the whole frequency range of long series** (GH #153). The automatic grid stopped
   after 10000 frequencies, so that a series of more than about 5000 values was not searched up to
   `nyquist_factor`: 12000 values with a period of 2.5 could give 50. Longer grids now use FFTs,
@@ -159,6 +158,33 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     of 1e-6 of the largest score; covariates and, in `loo_cv_press`, `y` are compared as well.
   - `functional_pdp` and `counterfactual_regression` return an error if a model has covariates, `scalar_covariates`
     is `None` and the curves are not the training curves. For the training curves `None` stays valid.
+- **Sampled SHAP values, VIF and generic saliency** (GH #156).
+  - **Changed results:** `generic_shap_values` and `fpc_shap_values_logistic` did not converge to the Shapley values for
+    nonlinear models. The regression did not require that the values add up to the prediction (they missed it by up to 0.41
+    in one example), and its weights were wrong from 4 components. They are now exact if `n_samples >= 2^ncomp`, and
+    otherwise means over random orders of the components, without bias. Without covariates, `base_value` plus the values
+    of a curve is its prediction for any `n_samples`. Values of linear models change by rounding (about 1e-10) and are now
+    right for few samples too. Both functions give the same values for the same seed. With covariates, a single
+    `base_value` cannot fit all curves; the docs now say what it means.
+  - **Changed results:** `fpc_vif`, `fpc_vif_logistic` and `generic_vif` did not centre the predictors, so the VIF depended on the
+    means of the covariates: 561 instead of about 1 for two independent covariates with mean 10. They are now
+    `1 / (1 - R²)` with an intercept, as in the R package car. This also changes the VIF of curves other than the training
+    curves. For the training curves without covariates it has the same bits. A constant predictor is an error.
+  - **Changed results:** `generic_saliency` and `generic_domain_selection` lost the signs of the effects. They now agree with
+    `functional_saliency` and `domain_selection` for a linear model. The saliency of a curve is the sum of its
+    SHAP values times the components, for all models. For domain selection each component has the sign of the association
+    between its SHAP values and its scores.
+  - **Changed results:** `beta_depth` of `regression_depth` and `regression_depth_logistic` compared coefficients of different
+    components, since a refit has its own, which can change their sign and order. The coefficients of the refits are now
+    those for the components of the fit. The depths of the scores are unchanged.
+  - **`prediction_intervals` now returns an error if `train_data` and `train_scalar` are not those of the fit**, in the same order. Other
+    curves gave wrong standard errors.
+  - **`calibration_diagnostics` and `expected_calibration_error` now return an error if `y` is not the labels of the fit**, in
+    the same order. They are compared by their log-likelihood.
+  - A NaN or infinite label counted as a wrong prediction. The permutation importances of classifiers and logistic
+    models (`fpc_permutation_importance_logistic`, `conditional_permutation_importance_logistic`,
+    `generic_permutation_importance`, `generic_conditional_permutation_importance` and the `*_with_covariates` versions) now
+    return an error.
 
 ## [0.50.0] - 2026-12-24
 

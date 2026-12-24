@@ -251,7 +251,10 @@ pub fn generic_stability_with_argvals(
     })
 }
 
-/// Generic VIF for any FPC-based model (only depends on score matrix).
+/// Generic VIF for any FPC-based model (only depends on the scores and covariates).
+///
+/// `1 / (1 - R²)` for each predictor, with the R² of its regression on the other predictors and an
+/// intercept, as in `vif` of the R package car.
 ///
 /// # Errors
 ///
@@ -259,8 +262,8 @@ pub fn generic_stability_with_argvals(
 /// column count does not match the model.
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given but does not have one
 /// row per curve, or not the columns the model was fitted with.
-/// Returns [`FdarError::ComputationFailed`] if the internal VIF computation
-/// fails.
+/// Returns [`FdarError::ComputationFailed`] if a predictor is constant or the predictors are
+/// collinear.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_vif(
     model: &dyn FpcPredictor,

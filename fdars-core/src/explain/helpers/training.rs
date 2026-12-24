@@ -7,7 +7,9 @@ use super::projection::{compute_column_means, compute_score_variance};
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 use crate::new_data::check_covariates;
-use crate::scalar_on_function::{sigmoid, FregreLmResult, FunctionalLogisticResult};
+use crate::scalar_on_function::{
+    logistic_log_likelihood, sigmoid, FregreLmResult, FunctionalLogisticResult,
+};
 
 /// Tolerance for the use of a stored value. Projected and stored scores of the training curves
 /// differ by about 1e-15 of the largest score.
@@ -257,10 +259,21 @@ pub(crate) fn check_training_curves(
     scores: &FdMatrix,
     scalar_covariates: Option<&FdMatrix>,
 ) -> Result<(), FdarError> {
+    check_training_curves_named(fit, scores, scalar_covariates, "data", "scalar_covariates")
+}
+
+/// [`check_training_curves`] with the parameter names of the curves and covariates for the errors.
+pub(crate) fn check_training_curves_named(
+    fit: &FregreLmResult,
+    scores: &FdMatrix,
+    scalar_covariates: Option<&FdMatrix>,
+    data_name: &'static str,
+    covariates_name: &'static str,
+) -> Result<(), FdarError> {
     let (n, n_train) = (scores.nrows(), fit.fitted_values.len());
     if n != n_train {
         return Err(FdarError::InvalidDimension {
-            parameter: "data",
+            parameter: data_name,
             expected: format!("{n_train} rows (the training curves of the fit)"),
             actual: format!("{n}"),
         });
@@ -268,9 +281,9 @@ pub(crate) fn check_training_curves(
     let p = LinearPredictions::with_tolerance(fit, scores, scalar_covariates, SAME_CURVES);
     for (i, &fitted) in fit.fitted_values.iter().enumerate() {
         let parameter = if !p.training.contains(scores, i) {
-            "data"
+            data_name
         } else if !p.same_covariates(i, fitted) {
-            "scalar_covariates"
+            covariates_name
         } else {
             continue;
         };
@@ -304,4 +317,25 @@ pub(crate) fn check_training_response(fit: &FregreLmResult, y: &[f64]) -> Result
             ),
         }),
     }
+}
+
+/// Require the labels of the training curves of a logistic fit, by their log-likelihood.
+///
+/// Labels in another order have another log-likelihood, unless only curves with the same
+/// probability changed places, which has no effect on the calibration.
+pub(crate) fn check_training_labels(
+    fit: &FunctionalLogisticResult,
+    y: &[f64],
+) -> Result<(), FdarError> {
+    let expected = fit.log_likelihood;
+    let actual = logistic_log_likelihood(&fit.probabilities, y);
+    if (actual - expected).abs() <= SAME_VALUE * (1.0 + expected.abs()) {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter: "y",
+        message: format!(
+            "must be the labels of the fit, in the same order: their log-likelihood is {expected}, that of y is {actual}"
+        ),
+    })
 }

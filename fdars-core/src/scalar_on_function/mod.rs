@@ -67,6 +67,7 @@ pub use fregre_lm::{
 pub use glm::{functional_glm, functional_glm_with_argvals, predict_functional_glm};
 // GlmFamily and FunctionalGlmResult are defined in this module (mod.rs) and
 // exported from here directly — no glm:: re-export needed for those types.
+pub(crate) use logistic::logistic_log_likelihood;
 pub use logistic::{
     functional_logistic, functional_logistic_with_argvals, predict_functional_logistic,
     try_predict_functional_logistic,

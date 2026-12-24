@@ -8,7 +8,7 @@ use crate::matrix::FdMatrix;
 use rand::prelude::*;
 
 use super::{
-    check_class_input, check_metric_covariates, compute_baseline_metric,
+    check_class_labels, check_metric_covariates, compute_baseline_metric,
     compute_metric_from_score_matrix, FpcPredictor,
 };
 
@@ -25,8 +25,8 @@ use super::{
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its
 /// column count does not match the model, or `y.len() != n`.
 /// Returns [`FdarError::InvalidDimension`] if the model has scalar covariates.
-/// Returns [`FdarError::InvalidParameter`] if `n_perm` is zero, or `data` has NaN or infinite values
-/// and the model is a classifier.
+/// Returns [`FdarError::InvalidParameter`] if `n_perm` is zero, or `data` or `y` has NaN or infinite
+/// values and the model is a classifier.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_permutation_importance(
     model: &dyn FpcPredictor,
@@ -114,7 +114,7 @@ pub fn generic_permutation_importance_with_covariates(
         });
     }
     check_metric_covariates(model, scalar_covariates, n)?;
-    check_class_input(model, data, scalar_covariates)?;
+    check_class_labels(model, data, scalar_covariates, y)?;
     let ncomp = model.ncomp();
     let scores = model.project(data);
     let baseline = compute_baseline_metric(model, &scores, scalar_covariates, y, n);
@@ -158,7 +158,7 @@ pub fn generic_permutation_importance_with_covariates(
 /// column count does not match the model, `y.len() != n`, or
 /// `scalar_covariates` does not have one row per curve and the columns of
 /// the model, or is `None` for a model with covariates.
-/// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero, or `data` or
+/// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero, or `data`, `y` or
 /// `scalar_covariates` has NaN or infinite values and the model is a classifier.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_conditional_permutation_importance(
@@ -205,7 +205,7 @@ pub fn generic_conditional_permutation_importance(
         });
     }
     check_metric_covariates(model, scalar_covariates, n)?;
-    check_class_input(model, data, scalar_covariates)?;
+    check_class_labels(model, data, scalar_covariates, y)?;
     let ncomp = model.ncomp();
     let scores = model.project(data);
 

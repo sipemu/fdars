@@ -250,6 +250,20 @@ fn check_class_input(
     })
 }
 
+/// [`check_class_input`], and finite labels: a NaN label would count as a wrong prediction.
+fn check_class_labels(
+    model: &dyn FpcPredictor,
+    data: &FdMatrix,
+    scalar_covariates: Option<&FdMatrix>,
+    y: &[f64],
+) -> Result<(), FdarError> {
+    check_class_input(model, data, scalar_covariates)?;
+    if model.task_type() == TaskType::Regression {
+        return Ok(());
+    }
+    check_finite_input(y, "y")
+}
+
 /// Class 0 or 1 of a probability, NaN if it is NaN.
 fn binary_class(probability: f64) -> f64 {
     if probability.is_nan() {

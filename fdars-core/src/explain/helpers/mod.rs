@@ -26,8 +26,7 @@ pub(crate) use projection::compute_score_variance;
 
 // --- shap_helpers.rs ---
 pub(crate) use shap_helpers::{
-    accumulate_kernel_shap_sample, build_coalition_scores, compute_h_squared, get_obs_scalar,
-    sample_random_coalition, shapley_kernel_weight, solve_kernel_shap_obs,
+    compute_h_squared, exact_shapley, sampled_shapley, MAX_EXACT_SHAP_COMPONENTS,
 };
 
 // --- permutation.rs ---
@@ -43,7 +42,7 @@ pub(crate) use kernel::{
 };
 
 // Used by sibling explain submodules (advanced.rs)
-pub(crate) use kernel::{beta_depth_from_bootstrap, compute_score_depths};
+pub(crate) use kernel::{beta_depth_from_bootstrap, component_coefficients, compute_score_depths};
 
 // --- saliency.rs ---
 pub(crate) use saliency::{
@@ -59,8 +58,8 @@ pub(crate) use anchor::anchor_beam_search;
 
 // --- training.rs ---
 pub(crate) use training::{
-    check_training_curves, check_training_response, score_variance_of_curves, LinearPredictions,
-    LogisticPredictions,
+    check_training_curves, check_training_curves_named, check_training_labels,
+    check_training_response, score_variance_of_curves, LinearPredictions, LogisticPredictions,
 };
 
 // --- stability.rs ---
@@ -68,7 +67,7 @@ pub(crate) use stability::build_stability_result;
 
 // --- logistic.rs ---
 pub(crate) use logistic::{
-    calibration_gap_weighted, check_logistic_input, conformal_quantile_and_coverage,
-    logistic_accuracy_from_scores, logistic_eta_base, logistic_pdp_mean, predict_from_scores,
-    validate_conformal_inputs,
+    calibration_gap_weighted, check_logistic_input, check_logistic_labels,
+    conformal_quantile_and_coverage, logistic_accuracy_from_scores, logistic_eta_base,
+    logistic_pdp_mean, predict_from_scores, validate_conformal_inputs,
 };

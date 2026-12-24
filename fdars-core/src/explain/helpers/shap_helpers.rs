@@ -1,141 +1,116 @@
 //! SHAP and Friedman H-statistic helpers.
 
 use crate::matrix::FdMatrix;
-use crate::scalar_on_function::cholesky_factor;
-use crate::scalar_on_function::cholesky_forward_back;
 use rand::prelude::*;
 
-/// Binomial coefficient C(n, k).
-fn binom_coeff(n: usize, k: usize) -> usize {
-    if k > n {
-        return 0;
-    }
-    if k == 0 || k == n {
-        return 1;
-    }
-    let k = k.min(n - k);
-    let mut result: usize = 1;
-    for i in 0..k {
-        result = result.saturating_mul(n - i) / (i + 1);
-    }
-    result
-}
+/// Largest number of components for which all coalitions are evaluated: about 10^6 predictions per
+/// curve.
+pub(crate) const MAX_EXACT_SHAP_COMPONENTS: usize = 20;
 
-/// Compute Shapley kernel weight for a coalition of given size.
-pub(crate) fn shapley_kernel_weight(ncomp: usize, s_size: usize) -> f64 {
-    if s_size == 0 || s_size == ncomp {
-        1e6
-    } else {
-        let binom = binom_coeff(ncomp, s_size) as f64;
-        if binom > 0.0 {
-            (ncomp - 1) as f64 / (binom * s_size as f64 * (ncomp - s_size) as f64)
-        } else {
-            1.0
-        }
-    }
-}
-
-/// Sample a random coalition of FPC components via Fisher-Yates partial shuffle.
-pub(crate) fn sample_random_coalition(rng: &mut StdRng, ncomp: usize) -> (Vec<bool>, usize) {
-    let s_size = if ncomp <= 1 {
-        rng.gen_range(0..=1usize)
-    } else {
-        rng.gen_range(1..ncomp)
-    };
-    let mut coalition = vec![false; ncomp];
-    let mut indices: Vec<usize> = (0..ncomp).collect();
-    for j in 0..s_size.min(ncomp) {
-        let swap = rng.gen_range(j..ncomp);
-        indices.swap(j, swap);
-    }
-    for j in 0..s_size {
-        coalition[indices[j]] = true;
-    }
-    (coalition, s_size)
-}
-
-/// Build coalition scores: use observation value if in coalition, mean otherwise.
-pub(crate) fn build_coalition_scores(
-    coalition: &[bool],
-    obs_scores: &[f64],
-    mean_scores: &[f64],
-) -> Vec<f64> {
-    coalition
-        .iter()
-        .enumerate()
-        .map(|(k, &in_coal)| {
-            if in_coal {
-                obs_scores[k]
-            } else {
-                mean_scores[k]
+/// Weights `|S|! (ncomp - |S| - 1)! / ncomp!` of a coalition S without the component, by size.
+fn shapley_weights(ncomp: usize) -> Vec<f64> {
+    // 1 / (ncomp * C(ncomp - 1, s))
+    let mut binomial = 1.0;
+    (0..ncomp)
+        .map(|s| {
+            if s > 0 {
+                binomial *= (ncomp - s) as f64 / s as f64;
             }
+            1.0 / (ncomp as f64 * binomial)
         })
         .collect()
 }
 
-/// Get observation's scalar covariates, or use mean if unavailable.
-pub(crate) fn get_obs_scalar(
-    scalar_covariates: Option<&FdMatrix>,
-    i: usize,
-    p_scalar: usize,
-    mean_z: &[f64],
+/// Predictions of all coalitions: bit `k` of the index says whether score `k` is that of the
+/// curve or the mean.
+fn coalition_predictions(
+    predict: &dyn Fn(&[f64]) -> f64,
+    obs_scores: &[f64],
+    mean_scores: &[f64],
 ) -> Vec<f64> {
-    if p_scalar == 0 {
-        return vec![];
-    }
-    if let Some(sc) = scalar_covariates {
-        (0..p_scalar).map(|j| sc[(i, j)]).collect()
-    } else {
-        mean_z.to_vec()
-    }
+    let mut s = vec![0.0; obs_scores.len()];
+    (0..1usize << obs_scores.len())
+        .map(|mask| {
+            for (k, v) in s.iter_mut().enumerate() {
+                *v = if mask >> k & 1 == 1 {
+                    obs_scores[k]
+                } else {
+                    mean_scores[k]
+                };
+            }
+            predict(&s)
+        })
+        .collect()
 }
 
-/// Accumulate one WLS sample for Kernel SHAP: A'A += w z z', A'b += w z y.
-///
-/// Since z is a binary vector (1 for active coalition members, 0 otherwise),
-/// we only iterate over active indices to skip zero multiplications.
-pub(crate) fn accumulate_kernel_shap_sample(
-    ata: &mut [f64],
-    atb: &mut [f64],
-    coalition: &[bool],
-    weight: f64,
-    y_val: f64,
-    ncomp: usize,
-) {
-    // Collect active coalition indices to skip zero entries in the outer product
-    let active: Vec<usize> = coalition
-        .iter()
-        .enumerate()
-        .filter(|(_, &c)| c)
-        .map(|(i, _)| i)
+/// Shapley value of component `k` from the predictions of all coalitions.
+fn shapley_value(f: &[f64], weights: &[f64], k: usize) -> f64 {
+    let bit = 1usize << k;
+    (0..f.len())
+        .filter(|mask| mask & bit == 0)
+        .map(|mask| weights[mask.count_ones() as usize] * (f[mask | bit] - f[mask]))
+        .sum()
+}
+
+/// Shapley values of one curve from all `2^ncomp` coalitions, its base value and its prediction.
+pub(crate) fn exact_shapley(
+    predict: &dyn Fn(&[f64]) -> f64,
+    obs_scores: &[f64],
+    mean_scores: &[f64],
+) -> (Vec<f64>, f64, f64) {
+    let weights = shapley_weights(obs_scores.len());
+    let f = coalition_predictions(predict, obs_scores, mean_scores);
+    let phi = (0..obs_scores.len())
+        .map(|k| shapley_value(&f, &weights, k))
         .collect();
-
-    let wy = weight * y_val;
-    for &k1 in &active {
-        for &k2 in &active {
-            ata[k1 * ncomp + k2] += weight;
-        }
-        atb[k1] += wy;
-    }
+    (phi, f[0], f[f.len() - 1])
 }
 
-/// Solve Kernel SHAP for one observation: regularize ATA, Cholesky solve, store in values matrix.
-pub(crate) fn solve_kernel_shap_obs(
-    ata: &mut [f64],
-    atb: &[f64],
-    ncomp: usize,
-    values: &mut FdMatrix,
-    i: usize,
-) {
-    for k in 0..ncomp {
-        ata[k * ncomp + k] += 1e-10;
+/// Shapley values of one curve from about `n_samples` predictions, at least `ncomp + 1`. Exact if
+/// these are enough for all coalitions.
+///
+/// Otherwise the mean over random orders of the components: the scores of the curve replace the
+/// mean scores one after the other, and each change of the prediction counts for the replaced
+/// component. For each order, the changes add up to the prediction minus the base value. Every
+/// second order is the reverse of the one before, which cancels interactions of two components.
+pub(crate) fn sampled_shapley(
+    predict: &dyn Fn(&[f64]) -> f64,
+    obs_scores: &[f64],
+    mean_scores: &[f64],
+    n_samples: usize,
+    rng: &mut StdRng,
+) -> Vec<f64> {
+    let ncomp = obs_scores.len();
+    if ncomp == 1 || (ncomp <= MAX_EXACT_SHAP_COMPONENTS && 1 << ncomp <= n_samples) {
+        return exact_shapley(predict, obs_scores, mean_scores).0;
     }
-    if let Ok(l) = cholesky_factor(ata, ncomp) {
-        let phi = cholesky_forward_back(&l, atb, ncomp);
-        for k in 0..ncomp {
-            values[(i, k)] = phi[k];
+    let base = predict(mean_scores);
+    let prediction = predict(obs_scores);
+    let n_orders = (n_samples.saturating_sub(2) / (ncomp - 1)).max(1);
+
+    let mut order: Vec<usize> = (0..ncomp).collect();
+    let mut phi = vec![0.0; ncomp];
+    for r in 0..n_orders {
+        if r % 2 == 0 {
+            order.shuffle(rng);
+        } else {
+            order.reverse();
+        }
+        let mut s = mean_scores.to_vec();
+        let mut before = base;
+        for (step, &k) in order.iter().enumerate() {
+            s[k] = obs_scores[k];
+            let after = if step + 1 < ncomp {
+                predict(&s)
+            } else {
+                prediction
+            };
+            phi[k] += after - before;
+            before = after;
         }
     }
+    phi.iter_mut().for_each(|v| *v /= n_orders as f64);
+    phi
 }
 
 /// Compute H^2 statistic from 1D and 2D PDPs.

@@ -2,14 +2,15 @@
 
 use super::helpers::{
     anchor_beam_search, beta_depth_from_bootstrap, build_stability_result,
-    calibration_gap_weighted, check_logistic_input, compute_score_depths,
-    conformal_quantile_and_coverage, predict_from_scores, project_scores, subsample_rows,
-    validate_conformal_inputs, LinearPredictions, LogisticPredictions,
+    calibration_gap_weighted, check_logistic_input, check_training_labels, component_coefficients,
+    compute_score_depths, conformal_quantile_and_coverage, predict_from_scores, project_scores,
+    subsample_rows, validate_conformal_inputs, LinearPredictions, LogisticPredictions,
 };
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_covariate_pair, check_covariate_rows, check_covariates};
+use crate::regression::FpcaResult;
 use crate::scalar_on_function::{
     fregre_lm_with_argvals, functional_logistic_with_argvals, sigmoid, FregreLmResult,
     FunctionalLogisticResult,
@@ -42,11 +43,14 @@ pub struct CalibrationDiagnosticsResult {
 
 /// Calibration diagnostics for a functional logistic regression model.
 ///
+/// Uses the probabilities of the training curves, so `y` has to be the labels of the fit, in the same
+/// order. This is checked by the log-likelihood.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `fit.probabilities` is empty or
 /// `y.len()` does not match the number of probabilities.
-/// Returns [`FdarError::InvalidParameter`] if `n_groups < 2`.
+/// Returns [`FdarError::InvalidParameter`] if `n_groups < 2` or `y` is not the labels of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn calibration_diagnostics(
     fit: &FunctionalLogisticResult,
@@ -74,6 +78,7 @@ pub fn calibration_diagnostics(
             message: "must be >= 2".into(),
         });
     }
+    check_training_labels(fit, y)?;
 
     // Brier score
     let brier_score: f64 = fit
@@ -139,6 +144,9 @@ pub struct EceResult {
 
 /// Compute expected, maximum, and adaptive calibration errors for a logistic model.
 ///
+/// Uses the probabilities of the training curves, so `y` has to be the labels of the fit, in the same
+/// order. This is checked by the log-likelihood.
+///
 /// # Arguments
 /// * `fit` — A fitted [`FunctionalLogisticResult`]
 /// * `y` — Binary labels (0/1), length n
@@ -148,7 +156,7 @@ pub struct EceResult {
 ///
 /// Returns [`FdarError::InvalidDimension`] if `fit.probabilities` is empty or
 /// `y.len()` does not match the number of probabilities.
-/// Returns [`FdarError::InvalidParameter`] if `n_bins` is zero.
+/// Returns [`FdarError::InvalidParameter`] if `n_bins` is zero or `y` is not the labels of the fit.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn expected_calibration_error(
     fit: &FunctionalLogisticResult,
@@ -176,6 +184,7 @@ pub fn expected_calibration_error(
             message: "must be > 0".into(),
         });
     }
+    check_training_labels(fit, y)?;
 
     let (ece, mce, bin_ece_contributions) =
         compute_equal_width_ece(&fit.probabilities, y, n, n_bins);
@@ -405,6 +414,12 @@ pub struct RegressionDepthResult {
 /// Computes depth of each observation's FPC scores and depth of the
 /// regression coefficients in a bootstrap distribution.
 ///
+/// The components of a refit differ from those of `fit`, also in sign and order. `beta_depth` therefore
+/// compares the coefficients of `fit` with those of β(t) of the refits for the components of `fit`.
+///
+/// `data` and `y` are usually those of the fit. For others, `beta_depth` says how well the coefficients
+/// of `fit` agree with refits on these curves.
+///
 /// # Arguments
 /// * `fit` — Fitted [`FregreLmResult`]
 /// * `data` — Functional data (n × m)
@@ -492,7 +507,7 @@ pub fn regression_depth(
         if let Ok(refit) =
             fregre_lm_with_argvals(&boot_data, &boot_y, &fit.argvals, boot_sc.as_ref(), ncomp)
         {
-            boot_coefs.push((0..ncomp).map(|k| refit.coefficients[1 + k]).collect());
+            boot_coefs.push(component_coefficients(&refit.beta_t, &fit.fpca, ncomp));
         }
     }
 
@@ -508,6 +523,8 @@ pub fn regression_depth(
 }
 
 /// Regression depth diagnostics for a functional logistic regression.
+///
+/// See [`regression_depth`] for `beta_depth` and for data other than those of the fit.
 ///
 /// # Errors
 ///
@@ -579,6 +596,7 @@ pub fn regression_depth_logistic(
     let orig_coefs: Vec<f64> = (0..ncomp).map(|k| fit.coefficients[1 + k]).collect();
     let mut rng = StdRng::seed_from_u64(seed);
     let boot_coefs = bootstrap_logistic_coefs(
+        &fit.fpca,
         data,
         y,
         &fit.argvals,
@@ -1241,8 +1259,9 @@ fn bootstrap_logistic_stability(
     (all_beta_t, all_coefs, all_abs_coefs, all_metrics)
 }
 
-/// Bootstrap logistic coefficients for regression depth.
+/// Bootstrap logistic coefficients for regression depth, for the components of `fpca`.
 fn bootstrap_logistic_coefs(
+    fpca: &FpcaResult,
     data: &FdMatrix,
     y: &[f64],
     argvals: &[f64],
@@ -1271,7 +1290,7 @@ fn bootstrap_logistic_coefs(
             25,
             1e-6,
         ) {
-            boot_coefs.push((0..ncomp).map(|k| refit.coefficients[1 + k]).collect());
+            boot_coefs.push(component_coefficients(&refit.beta_t, fpca, ncomp));
         }
     }
     boot_coefs

@@ -1,104 +1,71 @@
 use crate::error::FdarError;
 use crate::explain::{
-    accumulate_kernel_shap_sample, compute_column_means, compute_mean_scalar, get_obs_scalar,
-    sample_random_coalition, shapley_kernel_weight, solve_kernel_shap_obs, FpcShapValues,
+    compute_column_means, compute_mean_scalar, exact_shapley, sampled_shapley, FpcShapValues,
+    MAX_EXACT_SHAP_COMPONENTS,
 };
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 
 use super::{check_metric_covariates, check_prediction_covariates, covariate_row, FpcPredictor};
 
-/// Compute Kernel SHAP row for a single observation.
-#[allow(clippy::too_many_arguments)]
-fn shap_row_for_obs(
+/// Sampled Shapley values of curves with given scores. The input has been checked.
+pub(crate) fn shap_values_from_scores(
     model: &dyn FpcPredictor,
     scores: &FdMatrix,
     scalar_covariates: Option<&FdMatrix>,
-    mean_scores: &[f64],
-    mean_z: &[f64],
-    p_scalar: usize,
-    ncomp: usize,
     n_samples: usize,
     seed: u64,
-    i: usize,
-) -> Vec<f64> {
-    let mut rng_i = crate::helpers::seed_for_thread(seed, i);
-    let obs_scores: Vec<f64> = (0..ncomp).map(|k| scores[(i, k)]).collect();
-    let obs_z = get_obs_scalar(scalar_covariates, i, p_scalar, mean_z);
+) -> FpcShapValues {
+    #[cfg(feature = "parallel")]
+    use rayon::iter::ParallelIterator;
 
-    let mut ata = vec![0.0; ncomp * ncomp];
-    let mut atb = vec![0.0; ncomp];
-    let mut coal_scores = vec![0.0; ncomp];
+    let (n, ncomp) = (scores.nrows(), model.ncomp());
+    let scalar_covariates = scalar_covariates.filter(|z| z.ncols() > 0);
+    let mean_scores = compute_column_means(scores, ncomp);
+    let mean_z = scalar_covariates.map(|z| compute_mean_scalar(Some(z), z.ncols(), n));
+    let base_value = model.predict_from_scores(&mean_scores, mean_z.as_deref());
 
-    let f_base = model.predict_from_scores(
-        mean_scores,
-        if obs_z.is_empty() { None } else { Some(&obs_z) },
-    );
+    let rows: Vec<Vec<f64>> = iter_maybe_parallel!(0..n)
+        .map(|i| {
+            let z = covariate_row(scalar_covariates, i);
+            let predict = |s: &[f64]| model.predict_from_scores(s, z.as_deref());
+            let mut rng = crate::helpers::seed_for_thread(seed, i);
+            sampled_shapley(&predict, &scores.row(i), &mean_scores, n_samples, &mut rng)
+        })
+        .collect();
 
-    accumulate_shap_samples(
-        model,
-        mean_scores,
-        &obs_scores,
-        &obs_z,
-        ncomp,
-        n_samples,
-        &mut rng_i,
-        f_base,
-        &mut coal_scores,
-        &mut ata,
-        &mut atb,
-    );
-
-    let mut local_values = FdMatrix::zeros(1, ncomp);
-    solve_kernel_shap_obs(&mut ata, &atb, ncomp, &mut local_values, 0);
-    (0..ncomp).map(|k| local_values[(0, k)]).collect()
-}
-
-/// Accumulate kernel SHAP samples for one observation.
-#[allow(clippy::too_many_arguments)]
-fn accumulate_shap_samples(
-    model: &dyn FpcPredictor,
-    mean_scores: &[f64],
-    obs_scores: &[f64],
-    obs_z: &[f64],
-    ncomp: usize,
-    n_samples: usize,
-    rng_i: &mut rand::prelude::StdRng,
-    f_base: f64,
-    coal_scores: &mut [f64],
-    ata: &mut [f64],
-    atb: &mut [f64],
-) {
-    for _ in 0..n_samples {
-        let (coalition, s_size) = sample_random_coalition(rng_i, ncomp);
-        let weight = shapley_kernel_weight(ncomp, s_size);
-        for (k, &in_coal) in coalition.iter().enumerate() {
-            coal_scores[k] = if in_coal {
-                obs_scores[k]
-            } else {
-                mean_scores[k]
-            };
+    let mut values = FdMatrix::zeros(n, ncomp);
+    for (i, row) in rows.iter().enumerate() {
+        for (k, &v) in row.iter().enumerate() {
+            values[(i, k)] = v;
         }
-        let f_coal = model.predict_from_scores(
-            coal_scores,
-            if obs_z.is_empty() { None } else { Some(obs_z) },
-        );
-        let y_val = f_coal - f_base;
-        accumulate_kernel_shap_sample(ata, atb, &coalition, weight, y_val, ncomp);
+    }
+    FpcShapValues {
+        values,
+        base_value,
+        mean_scores,
     }
 }
 
-/// Generic Kernel SHAP values for any FPC-based model.
+/// Sampled SHAP values for any FPC-based model.
 ///
-/// Uses sampling-based Kernel SHAP. The values are exact for models that are linear in the scores,
-/// if there are enough samples. For other models they are an approximation that does not converge to
-/// the Shapley values: `base_value` plus the values of a curve is not exactly its prediction.
+/// The value of a coalition of components is the prediction with the scores of the curve for these
+/// components and the mean scores for the others. With `n_samples >= 2^ncomp`, all coalitions are
+/// evaluated, and the values are the Shapley values of [`generic_exact_shap_values`]; `seed` then has
+/// no effect. Otherwise they are means over random orders of the components, without bias, that
+/// converge to the Shapley values. For models that are linear in the scores they are exact for any
+/// `n_samples`.
 ///
-/// If the model has scalar covariates, the values of a curve explain the difference between its
+/// `n_samples` is the number of predictions per curve, and at least `ncomp + 1` are used.
+///
+/// For a model without scalar covariates, `base_value` plus the values of a curve is its prediction,
+/// up to rounding and for any `n_samples`.
+///
+/// If the model has scalar covariates, the values of a curve add up to the difference between its
 /// prediction and that at the mean scores and *its own* covariates, while `base_value` is the
-/// prediction at the mean covariates. Use [`generic_exact_shap_values`] for values with one base value
-/// per curve that add up to the predictions. If `scalar_covariates` is `None`, the covariate terms are
-/// left out everywhere.
+/// prediction at the mean covariates: a single base value cannot fit all curves. Use
+/// [`generic_exact_shap_values`] for one base value per curve. If `scalar_covariates` is `None`, the
+/// covariate terms are left out everywhere.
 ///
 /// # Errors
 ///
@@ -108,6 +75,29 @@ fn accumulate_shap_samples(
 /// model has zero components.
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given but does not have one
 /// row per curve, or not the columns the model was fitted with.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain_generic::generic_shap_values;
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::scalar_on_function::functional_logistic;
+///
+/// let (n, m) = (20, 30);
+/// let data = FdMatrix::from_column_major(
+///     (0..n * m).map(|k| (((k % n) as f64 + 1.0) * (k / n) as f64 * 0.2).sin()).collect(),
+///     n, m,
+/// ).unwrap();
+/// let y: Vec<f64> = (0..n).map(|i| f64::from(i % 3 == 0)).collect();
+/// let fit = functional_logistic(&data, &y, None, 4, 25, 1e-6).unwrap();
+///
+/// // 10 samples are not enough for all 16 coalitions, but the sum is always right.
+/// let shap = generic_shap_values(&fit, &data, None, 10, 42).unwrap();
+/// for i in 0..n {
+///     let sum = shap.base_value + shap.values.row(i).iter().sum::<f64>();
+///     assert!((sum - fit.probabilities[i]).abs() < 1e-10);
+/// }
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn generic_shap_values(
     model: &dyn FpcPredictor,
@@ -116,9 +106,6 @@ pub fn generic_shap_values(
     n_samples: usize,
     seed: u64,
 ) -> Result<FpcShapValues, FdarError> {
-    #[cfg(feature = "parallel")]
-    use rayon::iter::ParallelIterator;
-
     let (n, m) = data.shape();
     if n == 0 {
         return Err(FdarError::InvalidDimension {
@@ -140,61 +127,22 @@ pub fn generic_shap_values(
             message: "n_samples must be > 0".into(),
         });
     }
-    let ncomp = model.ncomp();
-    if ncomp == 0 {
+    if model.ncomp() == 0 {
         return Err(FdarError::InvalidParameter {
             parameter: "ncomp",
             message: "model has 0 components".into(),
         });
     }
-    let p_scalar = scalar_covariates.map_or(0, crate::matrix::FdMatrix::ncols);
     check_prediction_covariates(model, scalar_covariates, n)?;
     let scores = model.project(data);
-    let mean_scores = compute_column_means(&scores, ncomp);
-    let mean_z = compute_mean_scalar(scalar_covariates, p_scalar, n);
-
-    let base_value = model.predict_from_scores(
-        &mean_scores,
-        if mean_z.is_empty() {
-            None
-        } else {
-            Some(&mean_z)
-        },
-    );
-
-    let rows: Vec<Vec<f64>> = iter_maybe_parallel!(0..n)
-        .map(|i| {
-            shap_row_for_obs(
-                model,
-                &scores,
-                scalar_covariates,
-                &mean_scores,
-                &mean_z,
-                p_scalar,
-                ncomp,
-                n_samples,
-                seed,
-                i,
-            )
-        })
-        .collect();
-
-    let mut values = FdMatrix::zeros(n, ncomp);
-    for (i, row) in rows.iter().enumerate() {
-        for (k, &v) in row.iter().enumerate() {
-            values[(i, k)] = v;
-        }
-    }
-
-    Ok(FpcShapValues {
-        values,
-        base_value,
-        mean_scores,
-    })
+    Ok(shap_values_from_scores(
+        model,
+        &scores,
+        scalar_covariates,
+        n_samples,
+        seed,
+    ))
 }
-
-/// Largest number of components for [`generic_exact_shap_values`]: about 10^6 predictions per curve.
-const MAX_EXACT_SHAP_COMPONENTS: usize = 20;
 
 /// Exact Shapley values of the FPC scores, from [`generic_exact_shap_values`].
 ///
@@ -211,52 +159,6 @@ pub struct ExactShapValues {
     pub predictions: Vec<f64>,
     /// Mean FPC scores (length ncomp).
     pub mean_scores: Vec<f64>,
-}
-
-/// Weights `|S|! (ncomp - |S| - 1)! / ncomp!` of a coalition S without the component, by size.
-fn shapley_weights(ncomp: usize) -> Vec<f64> {
-    // 1 / (ncomp * C(ncomp - 1, s))
-    let mut binomial = 1.0;
-    (0..ncomp)
-        .map(|s| {
-            if s > 0 {
-                binomial *= (ncomp - s) as f64 / s as f64;
-            }
-            1.0 / (ncomp as f64 * binomial)
-        })
-        .collect()
-}
-
-/// Predictions of all coalitions: bit `k` of the index says whether score `k` is that of the
-/// curve or the mean.
-fn coalition_predictions(
-    model: &dyn FpcPredictor,
-    obs_scores: &[f64],
-    mean_scores: &[f64],
-    z: Option<&[f64]>,
-) -> Vec<f64> {
-    let mut s = vec![0.0; obs_scores.len()];
-    (0..1usize << obs_scores.len())
-        .map(|mask| {
-            for (k, v) in s.iter_mut().enumerate() {
-                *v = if mask >> k & 1 == 1 {
-                    obs_scores[k]
-                } else {
-                    mean_scores[k]
-                };
-            }
-            model.predict_from_scores(&s, z)
-        })
-        .collect()
-}
-
-/// Shapley value of component `k` from the predictions of all coalitions.
-fn shapley_value(f: &[f64], weights: &[f64], k: usize) -> f64 {
-    let bit = 1usize << k;
-    (0..f.len())
-        .filter(|mask| mask & bit == 0)
-        .map(|mask| weights[mask.count_ones() as usize] * (f[mask | bit] - f[mask]))
-        .sum()
 }
 
 /// Exact Shapley values of the FPC scores for any FPC-based model.
@@ -330,14 +232,12 @@ pub fn generic_exact_shap_values(
     check_metric_covariates(model, scalar_covariates, n)?;
     let scores = model.try_project(data)?;
     let mean_scores = compute_column_means(&scores, ncomp);
-    let weights = shapley_weights(ncomp);
 
     let rows: Vec<(Vec<f64>, f64, f64)> = iter_maybe_parallel!(0..n)
         .map(|i| {
             let z = covariate_row(scalar_covariates, i);
-            let f = coalition_predictions(model, &scores.row(i), &mean_scores, z.as_deref());
-            let phi = (0..ncomp).map(|k| shapley_value(&f, &weights, k)).collect();
-            (phi, f[0], f[f.len() - 1])
+            let predict = |s: &[f64]| model.predict_from_scores(s, z.as_deref());
+            exact_shapley(&predict, &scores.row(i), &mean_scores)
         })
         .collect();
 
