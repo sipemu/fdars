@@ -402,7 +402,7 @@ impl WarpOptimConfig {
 
     /// The default DP with the first-order (`L2Gam`) penalty weight `lambda` —
     /// the configuration of the plain (non-`_with_config`) entry points.
-    pub(super) fn classic_dp(lambda: f64) -> Self {
+    pub(crate) fn classic_dp(lambda: f64) -> Self {
         Self {
             lambda,
             ..Self::default()

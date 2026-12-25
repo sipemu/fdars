@@ -140,6 +140,7 @@ pub mod elastic;
 pub mod elastic_changepoint;
 pub mod elastic_explain;
 pub mod elastic_fpca;
+mod elastic_fpca_project;
 pub mod elastic_pfi;
 pub mod elastic_regression;
 pub mod explain;
@@ -328,16 +329,16 @@ pub use alignment::{
     ElasticDepthResult, ElasticOutlierConfig, ElasticOutlierResult, ElasticPhaseBoxplot,
     FpnsResult, GenerativeModelResult, GeodesicPath, GeodesicPathNd, IterativeShiftConfig,
     IterativeShiftResult, KMedoidsConfig, KMedoidsResult, KarcherMeanResult, KarcherMeanResultNd,
-    LambdaCvConfig, LambdaCvResult, LandmarkLocation, LandmarkShiftConfig, LandmarkShiftResult,
-    LinearWarpClass, Linkage, MultiresConfig, OrbitRepresentative, OutlierThreshold,
-    PartialMatchConfig, PartialMatchResult, PcaNdResult, PersistenceDiagramResult, PhaseBoxplot,
-    RobustKarcherConfig, RobustKarcherResult, ShapeCiConfig, ShapeCiResult, ShapeDistanceResult,
-    ShapeMeanResult, ShapeQuotient, ShiftExtrapolation, ShiftRegistrationResult, ShiftTemplate,
-    ShiftedCurves, SparseAlignConfig, SparseAlignmentResult, SparseCurve, SparseElasticMeanConfig,
-    SparseElasticMeanResult, SparseMeanType, SrsfSmoothing, TransferAlignConfig,
-    TransferAlignResult, TransportMethod, TsrvfResult, WarpObjectivePenalty, WarpOptimConfig,
-    WarpOptimMethod, WarpPenaltyType, WarpStatistics, WfdaChoice, WfdaConfig, WfdaCostMeasure,
-    WfdaResult,
+    KarcherTemplate, LambdaCvConfig, LambdaCvResult, LandmarkLocation, LandmarkShiftConfig,
+    LandmarkShiftResult, LinearWarpClass, Linkage, MultiresConfig, OrbitRepresentative,
+    OutlierThreshold, PartialMatchConfig, PartialMatchResult, PcaNdResult,
+    PersistenceDiagramResult, PhaseBoxplot, RobustKarcherConfig, RobustKarcherResult,
+    ShapeCiConfig, ShapeCiResult, ShapeDistanceResult, ShapeMeanResult, ShapeQuotient,
+    ShiftExtrapolation, ShiftRegistrationResult, ShiftTemplate, ShiftedCurves, SparseAlignConfig,
+    SparseAlignmentResult, SparseCurve, SparseElasticMeanConfig, SparseElasticMeanResult,
+    SparseMeanType, SrsfSmoothing, TransferAlignConfig, TransferAlignResult, TransportMethod,
+    TsrvfResult, WarpObjectivePenalty, WarpOptimConfig, WarpOptimMethod, WarpPenaltyType,
+    WarpStatistics, WfdaChoice, WfdaConfig, WfdaCostMeasure, WfdaResult,
 };
 pub use alignment::{
     align_to_target_with_config, elastic_align_pair_constrained_with_config,
@@ -632,11 +633,12 @@ pub use jfpca_model::PrincipalDirections;
 pub use elastic_regression::{
     elastic_logistic, elastic_logistic_with_config, elastic_multinomial, elastic_pcr,
     elastic_pcr_with_config, elastic_regression, elastic_regression_with_config,
-    predict_elastic_logistic, predict_elastic_multinomial, predict_elastic_regression,
-    predict_scalar_on_shape, scalar_on_shape, try_predict_elastic_logistic,
-    try_predict_elastic_multinomial, try_predict_elastic_regression, ElasticConfig,
-    ElasticLogisticResult, ElasticMultinomialResult, ElasticPcrConfig, ElasticPcrResult,
-    ElasticRegressionResult, IndexMethod, PcaMethod, ScalarOnShapeConfig, ScalarOnShapeResult,
+    predict_elastic_logistic, predict_elastic_multinomial, predict_elastic_pcr,
+    predict_elastic_regression, predict_scalar_on_shape, scalar_on_shape,
+    try_predict_elastic_logistic, try_predict_elastic_multinomial, try_predict_elastic_pcr,
+    try_predict_elastic_regression, ElasticConfig, ElasticLogisticResult, ElasticMultinomialResult,
+    ElasticPcrConfig, ElasticPcrResult, ElasticRegressionResult, IndexMethod, PcaMethod,
+    ScalarOnShapeConfig, ScalarOnShapeResult,
 };
 
 // Re-export SPM types

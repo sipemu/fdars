@@ -66,6 +66,7 @@ mod fpns;
 mod generative;
 mod geodesic;
 mod karcher;
+mod karcher_template;
 mod lambda_cv;
 mod landmark_shift;
 mod local_difference;
@@ -186,6 +187,7 @@ pub use karcher::{
     karcher_mean, karcher_mean_banded, karcher_mean_with_band, karcher_mean_with_config,
     try_karcher_mean, try_karcher_mean_banded, try_karcher_mean_with_band,
 };
+pub use karcher_template::KarcherTemplate;
 pub use lambda_cv::{lambda_cv, LambdaCvConfig, LambdaCvResult};
 pub use landmark_shift::{
     landmark_shift_deltas, landmark_shift_deltas_multi, landmark_shift_registration,
@@ -282,7 +284,10 @@ pub use warp_stats::{warp_statistics, WarpStatistics};
 pub use wfda::{pairwise_synchronization, WfdaChoice, WfdaConfig, WfdaCostMeasure, WfdaResult};
 
 // Re-export pub(crate) items so other crate modules can use them.
-pub(crate) use karcher::sqrt_mean_inverse;
+pub(crate) use checks::check_curve_set;
+pub(crate) use karcher::{
+    karcher_mean_with_config_and_template, sqrt_mean_inverse, try_karcher_mean_with_template,
+};
 
 use crate::helpers::linear_interp;
 use crate::matrix::FdMatrix;

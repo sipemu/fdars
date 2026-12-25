@@ -1,12 +1,18 @@
 //! Elastic principal component regression.
 
-use crate::alignment::{try_karcher_mean, KarcherMeanResult};
-use crate::elastic_fpca::{
-    horiz_fpca, joint_fpca, vert_fpca, HorizFpcaResult, JointFpcaResult, VertFpcaResult,
+use crate::alignment::{
+    try_karcher_mean_with_template, KarcherMeanResult, KarcherTemplate, WarpOptimConfig,
 };
+use crate::elastic_fpca::{
+    horiz_fpca, joint_fpca, joint_training_means, vert_fpca, HorizFpcaResult, JointFpcaResult,
+    VertFpcaResult,
+};
+use crate::elastic_fpca_project::{horizontal_scores, vertical_scores, JointBasis};
+use crate::error::FdarError;
 use crate::grid::validate_argvals;
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_curve_length, check_grid_length};
 use nalgebra::{DMatrix, DVector};
 
 use super::{ElasticPcrConfig, PcaMethod};
@@ -38,6 +44,10 @@ pub struct ElasticPcrResult {
     pub joint_fpca: Option<JointFpcaResult>,
     /// Evaluation points of the curves, length m.
     pub argvals: Vec<f64>,
+    /// Alignment penalty of the fit, which predictions use as well.
+    pub lambda: f64,
+    /// What the fit aligned the curves to. Predictions align new curves with it.
+    pub template: KarcherTemplate,
 }
 
 /// Elastic principal component regression.
@@ -89,7 +99,7 @@ pub fn elastic_pcr(
     validate_argvals(argvals, m)?;
 
     // Karcher mean alignment
-    let km = try_karcher_mean(data, argvals, max_iter, tol, lambda)?;
+    let (km, template) = try_karcher_mean_with_template(data, argvals, max_iter, tol, lambda)?;
 
     // FPCA
     let mut stored_vert: Option<VertFpcaResult> = None;
@@ -145,6 +155,8 @@ pub fn elastic_pcr(
         horiz_fpca: stored_horiz,
         joint_fpca: stored_joint,
         argvals: argvals.to_vec(),
+        lambda,
+        template,
     })
 }
 
@@ -170,7 +182,178 @@ pub fn elastic_pcr_with_config(
     )
 }
 
+/// Predict new responses using a fitted elastic principal component regression.
+///
+/// Aligns each new curve as the fit aligned the training curves (same target, penalty and centring,
+/// see [`KarcherTemplate`]), computes its scores on the components of `fit` and applies the regression
+/// coefficients. No response is needed, and the predictions for the training curves are the fitted
+/// values up to rounding.
+///
+/// # Arguments
+/// * `fit` — A fitted [`ElasticPcrResult`]
+/// * `new_data` — New functional data (n_new × m)
+/// * `argvals` — Evaluation points of the fit (length m)
+///
+/// # Invalid input
+///
+/// A curve with a NaN or infinite value gets NaN; the other predictions do not change.
+/// If `new_data` does not have the training grid length, or `argvals` is not the training grid, every
+/// prediction is NaN. Use [`try_predict_elastic_pcr`] to get an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::elastic_regression::{elastic_pcr, predict_elastic_pcr, PcaMethod};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// // One peak whose height is the response and whose position is random.
+/// let t: Vec<f64> = (0..31).map(|j| j as f64 / 30.0).collect();
+/// let peaks = |n: usize, first: usize| {
+///     let mut x = FdMatrix::zeros(n, 31);
+///     let y: Vec<f64> = (0..n).map(|i| 2.0 + (1.7 * (i + first) as f64).cos()).collect();
+///     for i in 0..n {
+///         let centre = 0.5 + 0.1 * (2.0 * (i + first) as f64).sin();
+///         for j in 0..31 {
+///             x[(i, j)] = y[i] * (-50.0 * (t[j] - centre).powi(2)).exp();
+///         }
+///     }
+///     (x, y)
+/// };
+/// let (x, y) = peaks(20, 0);
+/// let fit = elastic_pcr(&x, &y, &t, 2, PcaMethod::Vertical, 0.0, 10, 1e-4).unwrap();
+///
+/// // The training curves get back their fitted values.
+/// let p = predict_elastic_pcr(&fit, &x, &t);
+/// assert!(p.iter().zip(&fit.fitted_values).all(|(a, b)| (a - b).abs() < 1e-8));
+///
+/// // New curves; the responses are between 1 and 3.
+/// let (x_new, y_new) = peaks(5, 100);
+/// let p = fit.predict(&x_new, &t);
+/// assert!(p.iter().zip(&y_new).all(|(a, b)| (a - b).abs() < 0.3));
+/// ```
+#[must_use = "prediction result should not be discarded"]
+pub fn predict_elastic_pcr(
+    fit: &ElasticPcrResult,
+    new_data: &FdMatrix,
+    argvals: &[f64],
+) -> Vec<f64> {
+    try_predict_elastic_pcr(fit, new_data, argvals)
+        .unwrap_or_else(|_| vec![f64::NAN; new_data.nrows()])
+}
+
+/// Fallible counterpart of [`predict_elastic_pcr`].
+///
+/// On valid input it returns exactly the same predictions as [`predict_elastic_pcr`] (bit for bit).
+/// A curve with a NaN or infinite value gets NaN here as well.
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if `new_data` or `argvals` does not have the training grid
+/// length, [`FdarError::InvalidParameter`] if `argvals` is not finite and strictly increasing or is not
+/// the training grid. A `fit` whose public fields were changed is an error if the FPCA of its method
+/// is missing, or `template` or `coefficients` have the wrong length.
+#[must_use = "prediction result should not be discarded"]
+pub fn try_predict_elastic_pcr(
+    fit: &ElasticPcrResult,
+    new_data: &FdMatrix,
+    argvals: &[f64],
+) -> Result<Vec<f64>, FdarError> {
+    check_grid_length(new_data, fit.argvals.len(), "new_data")?;
+    check_training_grid(argvals, &fit.argvals)?;
+    if new_data.nrows() == 0 {
+        return Ok(Vec::new());
+    }
+    let scores = new_scores(fit, new_data)?;
+    check_curve_length(fit.coefficients.len(), scores.ncols(), "coefficients")?;
+    Ok((0..scores.nrows())
+        .map(|i| {
+            let parts = fit.coefficients.iter().enumerate();
+            parts.fold(fit.alpha, |s, (k, c)| s + c * scores[(i, k)])
+        })
+        .collect())
+}
+
+impl ElasticPcrResult {
+    /// Predict responses for new data. Delegates to [`predict_elastic_pcr`].
+    #[must_use = "prediction result should not be discarded"]
+    pub fn predict(&self, new_data: &FdMatrix, argvals: &[f64]) -> Vec<f64> {
+        predict_elastic_pcr(self, new_data, argvals)
+    }
+
+    /// Fallible counterpart of [`predict`](Self::predict). Delegates to [`try_predict_elastic_pcr`].
+    ///
+    /// # Errors
+    ///
+    /// As [`try_predict_elastic_pcr`].
+    #[must_use = "prediction result should not be discarded"]
+    pub fn try_predict(&self, new_data: &FdMatrix, argvals: &[f64]) -> Result<Vec<f64>, FdarError> {
+        try_predict_elastic_pcr(self, new_data, argvals)
+    }
+}
+
 // ─── Internal helpers ───────────────────────────────────────────────────────
+
+/// Require the grid of the fit. SRSFs and warps are in units of the grid, so another one would give
+/// wrong scores without any sign of it.
+fn check_training_grid(argvals: &[f64], fitted: &[f64]) -> Result<(), FdarError> {
+    let m = fitted.len();
+    validate_argvals(argvals, m)?;
+    let tolerance = 1e-8 * (fitted[m - 1] - fitted[0]).abs();
+    let differs = |(a, b): (&f64, &f64)| (a - b).abs() > tolerance;
+    match argvals.iter().zip(fitted).position(differs) {
+        None => Ok(()),
+        Some(j) => Err(FdarError::InvalidParameter {
+            parameter: "argvals",
+            message: format!(
+                "must be the grid of the fit, got {} instead of {} at index {j}",
+                argvals[j], fitted[j]
+            ),
+        }),
+    }
+}
+
+/// Scores of new curves on the components of `fit` (n_new x ncomp).
+fn new_scores(fit: &ElasticPcrResult, new_data: &FdMatrix) -> Result<FdMatrix, FdarError> {
+    let argvals = &fit.argvals;
+    fit.template.check(argvals.len())?;
+    let cfg = WarpOptimConfig::classic_dp(fit.lambda);
+    let (gammas, aligned) = fit.template.align(new_data, argvals, &cfg);
+    let mut scores = match fit.pca_method {
+        PcaMethod::Vertical => {
+            let fpca = stored(fit.vert_fpca.as_ref(), "vert_fpca")?;
+            vertical_scores(fpca, &aligned, argvals)
+        }
+        PcaMethod::Horizontal => {
+            let fpca = stored(fit.horiz_fpca.as_ref(), "horiz_fpca")?;
+            horizontal_scores(fpca, &gammas, argvals)
+        }
+        PcaMethod::Joint => {
+            let fpca = stored(fit.joint_fpca.as_ref(), "joint_fpca")?;
+            let (mean_q, mean_psi) = joint_training_means(&fit.karcher, argvals);
+            let basis = JointBasis {
+                mean_q: &mean_q,
+                mean_psi: &mean_psi,
+                balance_c: fpca.balance_c,
+                vert_component: &fpca.vert_component,
+                horiz_component: &fpca.horiz_component,
+            };
+            basis.scores(&aligned, &gammas, argvals)
+        }
+    };
+    // The slope of a NaN warp counts as 0, which would give finite phase scores.
+    for i in (0..scores.nrows()).filter(|&i| gammas[(i, 0)].is_nan()) {
+        (0..scores.ncols()).for_each(|k| scores[(i, k)] = f64::NAN);
+    }
+    Ok(scores)
+}
+
+/// The FPCA of the method of the fit.
+fn stored<'a, T>(fpca: Option<&'a T>, field: &str) -> Result<&'a T, FdarError> {
+    fpca.ok_or_else(|| FdarError::ComputationFailed {
+        operation: "elastic PCR prediction",
+        detail: format!("the fit has no {field}"),
+    })
+}
 
 /// Largest root mean square of the scores of a component, relative to the size of the decomposed vectors,
 /// that is taken as rounding error.

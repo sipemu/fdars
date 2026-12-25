@@ -1,7 +1,7 @@
 use super::mvtol::{mvnorm_tolerance_factor, MvTolMethod};
 use crate::alignment::{
-    align_to_target_with_config, karcher_mean_with_config, srsf_transform, DpEdgeCost,
-    KarcherMeanResult, WarpOptimConfig,
+    align_to_target_with_config, check_curve_set, karcher_mean_with_config_and_template,
+    srsf_transform, DpEdgeCost, KarcherMeanResult, KarcherTemplate, WarpOptimConfig,
 };
 use crate::elastic_fpca::{
     build_augmented_srsfs_at, joint_fpca_from_alignment_core, shooting_vectors_from_psis,
@@ -99,7 +99,8 @@ pub struct ElasticPcaToleranceRegion {
     pub score_cov_inv: FdMatrix,
     /// Squared Mahalanobis distances of the training curves (length `n`).
     pub training_mahalanobis_sq: Vec<f64>,
-    /// Alignment template for new curves (Karcher mean, length `m`).
+    /// Karcher mean (length `m`); the alignment template for new curves if there is no
+    /// [`karcher_template`](Self::karcher_template).
     pub template: Vec<f64>,
     /// Mean augmented SRSF of the training curves (length `m + 1`).
     pub mean_q: Vec<f64>,
@@ -109,8 +110,15 @@ pub struct ElasticPcaToleranceRegion {
     pub augmentation_index: usize,
     /// Evaluation grid (length `m`).
     pub argvals: Vec<f64>,
-    /// Warp optimiser used to align new curves to `template`.
+    /// Warp optimiser used to align new curves.
     pub warp: WarpOptimConfig,
+    /// What the Karcher mean aligned the training curves to. New curves are aligned with it, so
+    /// that a training curve gets its training scores.
+    ///
+    /// `None` for a region from [`elastic_pca_tolerance_region_from_karcher`] or saved by a version
+    /// without this field: new curves are then aligned to [`template`](Self::template).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub karcher_template: Option<KarcherTemplate>,
 }
 
 /// fdasrvf `jointFPCA`'s augmentation index `id = round(m/2)` (R rounds half
@@ -251,8 +259,13 @@ pub fn elastic_pca_tolerance_region(
 ) -> Result<ElasticPcaToleranceRegion, FdarError> {
     let (n, m) = data.shape();
     validate_config(cfg, n, m)?;
-    let karcher = karcher_mean_with_config(data, argvals, cfg.max_iter, cfg.tol, &cfg.warp)?;
-    elastic_pca_tolerance_region_from_karcher(&karcher, argvals, cfg)
+    let (karcher, template) =
+        karcher_mean_with_config_and_template(data, argvals, cfg.max_iter, cfg.tol, &cfg.warp)?;
+    let region = elastic_pca_tolerance_region_from_karcher(&karcher, argvals, cfg)?;
+    Ok(ElasticPcaToleranceRegion {
+        karcher_template: Some(template),
+        ..region
+    })
 }
 
 /// [`elastic_pca_tolerance_region`] from an existing alignment.
@@ -322,6 +335,7 @@ pub fn elastic_pca_tolerance_region_from_karcher(
         augmentation_index: aug,
         argvals: argvals.to_vec(),
         warp: cfg.warp.clone(),
+        karcher_template: None,
     })
 }
 
@@ -471,13 +485,20 @@ impl ElasticPcaToleranceRegion {
         Ok(scores)
     }
 
-    /// Joint FPCA scores of new (unaligned) curves: each curve is aligned to
-    /// [`template`](Self::template) with [`warp`](Self::warp), then projected
-    /// with [`project_aligned`](Self::project_aligned).
+    /// Joint FPCA scores of new (unaligned) curves: each curve is aligned as the training curves
+    /// ([`karcher_template`](Self::karcher_template)), or to [`template`](Self::template), with
+    /// [`warp`](Self::warp), then projected with [`project_aligned`](Self::project_aligned).
     ///
     /// # Errors
-    /// [`FdarError::InvalidDimension`] if `data.ncols() != m`.
+    /// [`FdarError::InvalidDimension`] if `data.ncols() != m`, [`FdarError::InvalidParameter`] if a
+    /// value is NaN or infinite.
     pub fn project(&self, data: &FdMatrix) -> Result<FdMatrix, FdarError> {
+        if let Some(template) = &self.karcher_template {
+            check_curve_set(data, &self.argvals)?;
+            template.check(self.argvals.len())?;
+            let (gammas, aligned) = template.align(data, &self.argvals, &self.warp);
+            return self.project_aligned(&aligned, &gammas);
+        }
         let aln = align_to_target_with_config(data, &self.template, &self.argvals, &self.warp)?;
         self.project_aligned(&aln.aligned_data, &aln.gammas)
     }

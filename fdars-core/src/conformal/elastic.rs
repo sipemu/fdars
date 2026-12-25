@@ -1,17 +1,15 @@
-//! Split-conformal prediction intervals for elastic regression models and
-//! elastic prediction helpers.
+//! Split-conformal prediction intervals for elastic regression models.
 
 use crate::cv::subset_vec;
 use crate::elastic_regression::{
-    elastic_pcr, elastic_regression, try_predict_elastic_regression, ElasticPcrResult, PcaMethod,
+    elastic_pcr, elastic_regression, try_predict_elastic_pcr, try_predict_elastic_regression,
+    PcaMethod,
 };
 use crate::error::FdarError;
 use crate::explain::subsample_rows;
-use crate::grid::{uneven_cell_widths, validate_argvals, weighted_point_sum};
+use crate::grid::validate_argvals;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
-use crate::warp_grid::gradient_on_grid;
-use crate::warping::sqrt_or_zero;
 
 use super::{
     build_regression_result, conformal_split, validate_split_inputs, ConformalConfig,
@@ -113,7 +111,8 @@ pub fn conformal_elastic_regression(
 
 /// Split-conformal prediction intervals for elastic PCR.
 ///
-/// Refits [`elastic_pcr`] on the proper-training subset.
+/// Refits [`elastic_pcr`] on the proper-training subset and predicts the calibration and test curves
+/// with [`try_predict_elastic_pcr`], which aligns them as the fit aligned the proper-training curves.
 ///
 /// # Errors
 ///
@@ -173,7 +172,7 @@ pub fn conformal_elastic_pcr(
 
     // Calibration predictions
     let cal_data = subsample_rows(data, &cal_idx);
-    let cal_preds = predict_elastic_pcr_fn(&refit, &cal_data, argvals)?;
+    let cal_preds = try_predict_elastic_pcr(&refit, &cal_data, argvals)?;
     let cal_residuals: Vec<f64> = cal_idx
         .iter()
         .enumerate()
@@ -181,7 +180,7 @@ pub fn conformal_elastic_pcr(
         .collect();
 
     // Test predictions
-    let test_preds = predict_elastic_pcr_fn(&refit, test_data, argvals)?;
+    let test_preds = try_predict_elastic_pcr(&refit, test_data, argvals)?;
 
     Ok(build_regression_result(
         cal_residuals,
@@ -251,157 +250,4 @@ pub fn conformal_elastic_pcr_with_config(
         config.alpha,
         config.seed,
     )
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-// Elastic prediction helpers
-// ═══════════════════════════════════════════════════════════════════════════
-
-/// Project new SRSFs onto vertical FPCA components (Vertical PCA path).
-fn project_vert_pca(
-    q_new: &FdMatrix,
-    result: &ElasticPcrResult,
-    argvals: &[f64],
-) -> Result<FdMatrix, FdarError> {
-    let (n_new, m) = q_new.shape();
-    let mean_srsf = &result.karcher.mean_srsf;
-    let fpca = result
-        .vert_fpca
-        .as_ref()
-        .ok_or_else(|| FdarError::ComputationFailed {
-            operation: "predict_elastic_pcr",
-            detail: "vertical FPCA result missing".to_string(),
-        })?;
-    let ncomp = fpca.scores.ncols();
-    let widths = uneven_cell_widths(argvals);
-    let mut sc = FdMatrix::zeros(n_new, ncomp);
-    for i in 0..n_new {
-        let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
-        let gam = crate::alignment::dp_alignment_core(mean_srsf, &qi, argvals, 0.0);
-        let q_warped = crate::alignment::reparameterize_curve_unchecked(&qi, argvals, &gam);
-        let gam_deriv = gradient_on_grid(&gam, argvals);
-        for k in 0..ncomp {
-            sc[(i, k)] = weighted_point_sum(m, widths.as_deref(), |j| {
-                let q_aligned = q_warped[j] * gam_deriv[j].max(0.0).sqrt();
-                let centered = q_aligned - mean_srsf[j.min(mean_srsf.len() - 1)];
-                centered * fpca.eigenfunctions_q[(k, j)]
-            });
-        }
-    }
-    Ok(sc)
-}
-
-/// Project new SRSFs onto horizontal FPCA components (Horizontal PCA path).
-fn project_horiz_pca(
-    q_new: &FdMatrix,
-    result: &ElasticPcrResult,
-    argvals: &[f64],
-) -> Result<FdMatrix, FdarError> {
-    let (n_new, m) = q_new.shape();
-    let mean_srsf = &result.karcher.mean_srsf;
-    let fpca = result
-        .horiz_fpca
-        .as_ref()
-        .ok_or_else(|| FdarError::ComputationFailed {
-            operation: "predict_elastic_pcr",
-            detail: "horizontal FPCA result missing".to_string(),
-        })?;
-    let ncomp = fpca.scores.ncols().min(result.coefficients.len());
-    let widths = uneven_cell_widths(argvals);
-    let mut sc = FdMatrix::zeros(n_new, ncomp);
-    for i in 0..n_new {
-        let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
-        let gam = crate::alignment::dp_alignment_core(mean_srsf, &qi, argvals, 0.0);
-        let gam_deriv = gradient_on_grid(&gam, argvals);
-        let psi: Vec<f64> = gam_deriv.iter().map(|&g| sqrt_or_zero(g)).collect();
-        for k in 0..ncomp {
-            sc[(i, k)] = weighted_point_sum(m, widths.as_deref(), |j| {
-                let centered = psi[j] - fpca.mean_psi[j];
-                centered * fpca.eigenfunctions_psi[(k, j)]
-            });
-        }
-    }
-    Ok(sc)
-}
-
-/// Project new SRSFs onto joint FPCA components (Joint PCA path).
-fn project_joint_pca(
-    q_new: &FdMatrix,
-    result: &ElasticPcrResult,
-    argvals: &[f64],
-) -> Result<FdMatrix, FdarError> {
-    let (n_new, m) = q_new.shape();
-    let mean_srsf = &result.karcher.mean_srsf;
-    let fpca = result
-        .joint_fpca
-        .as_ref()
-        .ok_or_else(|| FdarError::ComputationFailed {
-            operation: "predict_elastic_pcr",
-            detail: "joint FPCA result missing".to_string(),
-        })?;
-    let ncomp = fpca.scores.ncols().min(result.coefficients.len());
-    let widths = uneven_cell_widths(argvals);
-    let mut sc = FdMatrix::zeros(n_new, ncomp);
-    for i in 0..n_new {
-        let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
-        let gam = crate::alignment::dp_alignment_core(mean_srsf, &qi, argvals, 0.0);
-        let q_warped = crate::alignment::reparameterize_curve_unchecked(&qi, argvals, &gam);
-        let gam_deriv = gradient_on_grid(&gam, argvals);
-        for k in 0..ncomp {
-            sc[(i, k)] = weighted_point_sum(m, widths.as_deref(), |j| {
-                let q_aligned = q_warped[j] * gam_deriv[j].max(0.0).sqrt();
-                let centered = q_aligned - mean_srsf[j.min(mean_srsf.len() - 1)];
-                centered * fpca.vert_component[(k, j.min(fpca.vert_component.ncols() - 1))]
-            });
-        }
-    }
-    Ok(sc)
-}
-
-/// Project new curves onto elastic PCA eigenfunctions to obtain PC scores.
-///
-/// Aligns each new SRSF to the Karcher mean, then projects the centered/aligned
-/// representation onto the stored eigenfunctions for the chosen PCA method.
-fn rebuild_elastic_pcr_model(
-    result: &ElasticPcrResult,
-    q_new: &FdMatrix,
-    argvals: &[f64],
-) -> Result<FdMatrix, FdarError> {
-    match result.pca_method {
-        PcaMethod::Vertical => project_vert_pca(q_new, result, argvals),
-        PcaMethod::Horizontal => project_horiz_pca(q_new, result, argvals),
-        PcaMethod::Joint => project_joint_pca(q_new, result, argvals),
-    }
-}
-
-/// Apply the elastic PCR linear model: y_i = alpha + sum_k(coef_k * score_ik).
-fn predict_from_elastic_pca(alpha: f64, coefficients: &[f64], scores: &FdMatrix) -> Vec<f64> {
-    let n = scores.nrows();
-    let ncomp = coefficients.len().min(scores.ncols());
-    let mut preds = vec![0.0; n];
-    for i in 0..n {
-        preds[i] = alpha;
-        for k in 0..ncomp {
-            preds[i] += coefficients[k] * scores[(i, k)];
-        }
-    }
-    preds
-}
-
-/// Predict from elastic PCR result on new data.
-///
-/// Aligns new curves to the Karcher mean, projects onto stored FPCA components,
-/// and applies the linear model.
-fn predict_elastic_pcr_fn(
-    result: &ElasticPcrResult,
-    new_data: &FdMatrix,
-    argvals: &[f64],
-) -> Result<Vec<f64>, FdarError> {
-    let q_new = crate::alignment::srsf_transform(new_data, argvals);
-    let scores = rebuild_elastic_pcr_model(result, &q_new, argvals)?;
-    Ok(predict_from_elastic_pca(
-        result.alpha,
-        &result.coefficients,
-        &scores,
-    ))
 }

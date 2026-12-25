@@ -536,6 +536,28 @@ pub(crate) fn joint_fpca_from_alignment_core(
     })
 }
 
+/// Mean of the augmented SRSFs (length m+1) and Karcher mean of the warps on the Hilbert sphere
+/// (length m) that [`joint_fpca`] uses but does not return.
+pub(crate) fn joint_training_means(
+    karcher: &KarcherMeanResult,
+    argvals: &[f64],
+) -> (Vec<f64>, Vec<f64>) {
+    let (n, m) = karcher.aligned_data.shape();
+    let recomputed;
+    let qn = match &karcher.aligned_srsfs {
+        Some(srsfs) => srsfs,
+        None => {
+            recomputed = srsf_transform(&karcher.aligned_data, argvals);
+            &recomputed
+        }
+    };
+    let q_aug = augment_srsfs(qn, &karcher.aligned_data, argvals);
+    let (_, mean_q) = center_matrix(&q_aug, n, m + 1);
+    let psis = warps_to_normalized_psi(&karcher.gammas, argvals);
+    let mean_psi = sphere_karcher_mean(&psis, &WarpGrid::new(argvals).time, 50);
+    (mean_q, mean_psi)
+}
+
 // ─── Shared Helpers ────────────────────────────────────────────────────────
 
 /// Compute cumulative proportion of variance explained from eigenvalues.

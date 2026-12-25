@@ -48,7 +48,7 @@ pub(super) fn check_matrix_params(
 }
 
 /// Require at least one curve with finite values on a usable grid.
-pub(super) fn check_curve_set(data: &FdMatrix, argvals: &[f64]) -> Result<(), FdarError> {
+pub(crate) fn check_curve_set(data: &FdMatrix, argvals: &[f64]) -> Result<(), FdarError> {
     check_curves(data, 2, "data")?;
     check_alignment_grid(argvals, data.ncols())
 }

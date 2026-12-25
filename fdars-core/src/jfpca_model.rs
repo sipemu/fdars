@@ -11,18 +11,12 @@
 //! This module wraps the existing [`joint_fpca`] machinery into a persistent
 //! model that stores all state needed for out-of-sample projection.
 //!
-//! # Round-trip precision note
+//! # Round trip
 //!
-//! `model.transform(&training_curves)` re-aligns each curve independently to
-//! the stored Karcher-mean template via [`align_to_target`].  The Karcher-mean
-//! algorithm post-centers its stored gammas (via `sqrt_mean_inverse`), so the
-//! re-alignment gammas are not bit-identical to the training-time gammas.  The
-//! training-time gammas and aligned data are stored in
-//! [`JfpcaModel::training_gammas`] / [`JfpcaModel::training_aligned`]; downstream
-//! consumers that need exact training-set reproducibility should use those fields.
-//! The scoring *formula* is verified at < 1e-8 using the stored training
-//! alignment; the re-alignment round-trip tolerance is bounded by the Karcher
-//! convergence tolerance.
+//! `model.transform(&training_curves)` gives the training scores up to rounding: the model keeps what
+//! the last Karcher iteration aligned the curves to and the centring applied to the warps afterwards
+//! ([`JfpcaModel::template`]). A model saved by a version without this field aligns to the Karcher
+//! mean instead, which is only an approximation; [`JfpcaModel::score_training`] is exact for it too.
 //!
 //! # Example
 //!
@@ -55,12 +49,12 @@
 //! # Ok::<(), fdars_core::FdarError>(())
 //! ```
 
-use crate::alignment::{align_to_target, srsf_inverse_unchecked, srsf_transform, try_karcher_mean};
-use crate::elastic_fpca::{
-    augment_srsfs, center_matrix, horiz_fpca, joint_fpca, shooting_vectors_from_psis,
-    warps_to_normalized_psi, JointFpcaResult,
+use crate::alignment::{
+    align_to_target, srsf_inverse_unchecked, try_karcher_mean_with_template, KarcherTemplate,
+    WarpOptimConfig,
 };
-use crate::grid::uneven_cell_widths;
+use crate::elastic_fpca::{joint_fpca, joint_training_means, JointFpcaResult};
+use crate::elastic_fpca_project::JointBasis;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::warp_grid::WarpGrid;
@@ -100,7 +94,7 @@ pub struct PrincipalDirections {
 pub struct JfpcaModel {
     /// Trained Karcher-mean template curve (length m).
     ///
-    /// New curves are aligned to this fixed template during [`JfpcaModel::transform`].
+    /// See [`JfpcaModel::template`] for what [`JfpcaModel::transform`] aligns new curves to.
     pub karcher_mean: Vec<f64>,
     /// Mean of augmented SRSF matrix (length m+1).
     ///
@@ -140,9 +134,7 @@ pub struct JfpcaModel {
     /// Warping functions from the training-time Karcher alignment (n_train × m).
     ///
     /// Stored so downstream consumers can reproduce the exact training-set scores
-    /// using the scoring formula directly, without re-running alignment.  The
-    /// Karcher-mean algorithm post-centers its gammas (via `sqrt_mean_inverse`),
-    /// so these differ from `align_to_target` gammas even for the training curves.
+    /// using the scoring formula directly, without re-running alignment.
     pub training_gammas: FdMatrix,
     /// Training curves aligned to the Karcher-mean template (n_train × m).
     ///
@@ -158,6 +150,13 @@ pub struct JfpcaModel {
     /// Stored so [`JfpcaModel::principal_directions`] can reconstruct amplitude
     /// curves at `c = 0` that exactly reproduce `karcher_mean` within 1e-10.
     pub mean_srsf: Vec<f64>,
+    /// What the fit aligned the curves to. [`JfpcaModel::transform`] aligns new curves with it.
+    ///
+    /// `None` in a model saved by a version without this field: `transform` then aligns to
+    /// [`JfpcaModel::karcher_mean`], as that version did, and the scores of the training curves are only
+    /// approximately those of the fit.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub template: Option<KarcherTemplate>,
 }
 
 /// Output of [`JfpcaModel::transform`] — projections of new curves onto the
@@ -235,36 +234,23 @@ pub fn jfpca_fit(
     }
 
     // Step 1: Karcher-mean alignment — stores post-centered gammas and aligned_data.
-    let karcher = try_karcher_mean(data, argvals, max_iter, 1e-4, lambda)?;
+    let (karcher, template) =
+        try_karcher_mean_with_template(data, argvals, max_iter, 1e-4, lambda)?;
 
     // Step 2: Joint FPCA — training scores live here; reuse directly so scores
     // are bit-identical (not merely close) to a standalone joint_fpca call.
     let joint_result = joint_fpca(&karcher, argvals, ncomp, balance_c)?;
 
-    // Step 3: Horizontal FPCA to capture mean_psi.
-    // joint_fpca internally calls horiz_fpca but discards its mean_psi; we
-    // must capture it here for out-of-sample shooting-vector computation.
-    let horiz = horiz_fpca(&karcher, argvals, ncomp)?;
+    // Step 3: the means that joint_fpca uses but does not return.
+    let (mean_q, mean_psi) = joint_training_means(&karcher, argvals);
 
-    // Step 4: Recompute mean_q using the same path as joint_fpca.
-    // joint_fpca discards _mean_q (prefixed with _); we must store it for
-    // out-of-sample centering.
-    let (n_k, m_k) = karcher.aligned_data.shape();
-    let m_aug = m_k + 1;
-    let qn = match &karcher.aligned_srsfs {
-        Some(srsfs) => srsfs.clone(),
-        None => srsf_transform(&karcher.aligned_data, argvals),
-    };
-    let q_aug = augment_srsfs(&qn, &karcher.aligned_data, argvals);
-    let (_, mean_q) = center_matrix(&q_aug, n_k, m_aug);
-
-    // Step 5: Clamped ncomp from the joint_result (joint_fpca clamps to n-1)
+    // Step 4: Clamped ncomp from the joint_result (joint_fpca clamps to n-1)
     let ncomp_actual = joint_result.eigenvalues.len();
 
     Ok(JfpcaModel {
         karcher_mean: karcher.mean.clone(),
         mean_q,
-        mean_psi: horiz.mean_psi,
+        mean_psi,
         vert_component: joint_result.vert_component.clone(),
         horiz_component: joint_result.horiz_component.clone(),
         balance_c: joint_result.balance_c,
@@ -276,21 +262,17 @@ pub fn jfpca_fit(
         mean_srsf: karcher.mean_srsf.clone(),
         joint_result,
         lambda,
+        template: Some(template),
     })
 }
 
 impl JfpcaModel {
     /// Project new curves onto the trained joint-FPCA basis.
     ///
-    /// Aligns each new curve to the **trained Karcher-mean template** (does NOT
-    /// re-run a fresh Karcher mean), centers with the trained `mean_q`, computes
-    /// shooting vectors from the trained `mean_psi`, and scores via the exact
-    /// dot-product formula derived from the right singular vectors.
-    ///
-    /// For training-set reproducibility at < 1e-8, use [`JfpcaModel::score_training`]
-    /// which uses the stored training alignment directly.  `transform` re-aligns via
-    /// [`align_to_target`] which does not exactly reproduce the Karcher-mean's
-    /// post-centered gammas; the score error is bounded by the alignment tolerance.
+    /// Aligns each new curve as the fit aligned the training curves ([`JfpcaModel::template`], no fresh
+    /// Karcher mean), centers with the trained `mean_q`, computes shooting vectors from the trained
+    /// `mean_psi`, and scores via the exact dot-product formula derived from the right singular
+    /// vectors. The training curves get back their training scores up to rounding.
     ///
     /// # Arguments
     ///
@@ -324,40 +306,37 @@ impl JfpcaModel {
         }
         check_finite_input(new_curves.as_slice(), "new_curves")?;
 
-        // Step 1: Align new curves to the FIXED trained Karcher-mean template.
-        // Do NOT run a fresh karcher_mean — that changes the coordinate system.
-        let aln = align_to_target(new_curves, &self.karcher_mean, &self.argvals, self.lambda);
-
-        // Step 2: Psi-space shooting vectors for new warps.
-        let time = WarpGrid::new(&self.argvals).time;
-        let psis = warps_to_normalized_psi(&aln.gammas, &self.argvals);
-        let shooting = shooting_vectors_from_psis(&psis, &self.mean_psi, &time);
-
-        // Step 3: Augmented SRSF matrix for the newly aligned curves.
-        let qn_new = srsf_transform(&aln.aligned_data, &self.argvals);
-        let q_aug = augment_srsfs(&qn_new, &aln.aligned_data, &self.argvals);
-
-        // Step 4: Center with the TRAINED mean_q — do NOT recompute from new data.
-        let m_aug = m + 1;
-        let mut q_aug_centered = q_aug;
-        for i in 0..n_new {
-            for j in 0..m_aug {
-                q_aug_centered[(i, j)] -= self.mean_q[j];
-            }
-        }
-
-        // Step 5: Score via the verified joint-FPCA dot-product formula (RESEARCH §9).
-        // score_i_k = Σ_j q_aug_centered[i,j] * vert_component[k,j]
-        //           + balance_c * Σ_j shooting[i,j] * horiz_component[k,j]
-        // This is NOT project_onto_eigenvectors (which uses covariance SVD U and
-        // gives numerically different results for joint FPCA).
-        let scores = self.project_joint(&q_aug_centered, &shooting, n_new);
+        // Align to the trained template; a fresh Karcher mean would change the coordinate system.
+        let (warping, aligned) = self.align_new(new_curves)?;
+        let scores = self.basis().scores(&aligned, &warping, &self.argvals);
 
         Ok(JfpcaTransform {
             scores,
-            aligned: aln.aligned_data,
-            warping: aln.gammas,
+            aligned,
+            warping,
         })
+    }
+
+    /// Warps and aligned curves of new curves.
+    fn align_new(&self, new_curves: &FdMatrix) -> Result<(FdMatrix, FdMatrix), FdarError> {
+        let Some(template) = &self.template else {
+            // A model saved without the template.
+            let aln = align_to_target(new_curves, &self.karcher_mean, &self.argvals, self.lambda);
+            return Ok((aln.gammas, aln.aligned_data));
+        };
+        template.check(self.argvals.len())?;
+        let cfg = WarpOptimConfig::classic_dp(self.lambda);
+        Ok(template.align(new_curves, &self.argvals, &cfg))
+    }
+
+    fn basis(&self) -> JointBasis<'_> {
+        JointBasis {
+            mean_q: &self.mean_q,
+            mean_psi: &self.mean_psi,
+            balance_c: self.balance_c,
+            vert_component: &self.vert_component,
+            horiz_component: &self.horiz_component,
+        }
     }
 
     /// Score the training set using the stored alignment (< 1e-8 round-trip precision).
@@ -392,21 +371,9 @@ impl JfpcaModel {
             });
         }
 
-        let time = WarpGrid::new(&self.argvals).time;
-        let psis = warps_to_normalized_psi(&self.training_gammas, &self.argvals);
-        let shooting = shooting_vectors_from_psis(&psis, &self.mean_psi, &time);
-
-        let qn = srsf_transform(&self.training_aligned, &self.argvals);
-        let q_aug = augment_srsfs(&qn, &self.training_aligned, &self.argvals);
-        let m_aug = m + 1;
-        let mut q_aug_centered = q_aug;
-        for i in 0..n_tr {
-            for j in 0..m_aug {
-                q_aug_centered[(i, j)] -= self.mean_q[j];
-            }
-        }
-
-        let scores = self.project_joint(&q_aug_centered, &shooting, n_tr);
+        let scores =
+            self.basis()
+                .scores(&self.training_aligned, &self.training_gammas, &self.argvals);
 
         Ok(JfpcaTransform {
             scores,
@@ -505,35 +472,6 @@ impl JfpcaModel {
             amplitude_curves,
             phase_curves,
         })
-    }
-
-    /// Inner dot-product projection onto the joint right-singular vectors.
-    ///
-    /// `score_i_k = dot(q_aug_centered_i, vert_component[k]) + balance_c * dot(shooting_i, horiz_component[k])`
-    fn project_joint(&self, q_aug_centered: &FdMatrix, shooting: &FdMatrix, n: usize) -> FdMatrix {
-        let m = self.argvals.len();
-        let ncomp = self.ncomp;
-        // On an uneven grid each point counts with the width of its cell, as in the FPCA.
-        let widths = uneven_cell_widths(&self.argvals);
-        let weighted = |j: usize, v: f64| widths.as_ref().map_or(v, |w| w[j] * v);
-        let mut scores = FdMatrix::zeros(n, ncomp);
-        for k in 0..ncomp {
-            for i in 0..n {
-                let mut s = 0.0;
-                // Amplitude part: m points and the level of the curve
-                for j in 0..m {
-                    s += weighted(j, q_aug_centered[(i, j)] * self.vert_component[(k, j)]);
-                }
-                s += q_aug_centered[(i, m)] * self.vert_component[(k, m)];
-                // Phase part: m dimensions scaled by balance_c
-                for j in 0..m {
-                    let v = self.balance_c * shooting[(i, j)] * self.horiz_component[(k, j)];
-                    s += weighted(j, v);
-                }
-                scores[(i, k)] = s;
-            }
-        }
-        scores
     }
 }
 

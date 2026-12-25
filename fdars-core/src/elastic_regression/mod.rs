@@ -18,6 +18,9 @@
 //! therefore the fitted values, unless identical curves have different responses. The fit comes close
 //! to the responses whatever they are, so its residuals say little about the error for new curves; use
 //! held-out curves or the [`conformal`](crate::conformal) functions for that.
+//!
+//! [`elastic_pcr`] aligns the curves without their responses, so [`predict_elastic_pcr`] aligns a new
+//! curve exactly as the fit aligned the training curves.
 
 pub mod logistic;
 pub mod pcr;
@@ -33,7 +36,10 @@ pub use logistic::{
     predict_elastic_multinomial, try_predict_elastic_logistic, try_predict_elastic_multinomial,
     ElasticLogisticResult, ElasticMultinomialResult,
 };
-pub use pcr::{elastic_pcr, elastic_pcr_with_config, ElasticPcrResult};
+pub use pcr::{
+    elastic_pcr, elastic_pcr_with_config, predict_elastic_pcr, try_predict_elastic_pcr,
+    ElasticPcrResult,
+};
 pub use regression::{
     elastic_regression, elastic_regression_with_config, predict_elastic_regression,
     try_predict_elastic_regression, ElasticRegressionResult,

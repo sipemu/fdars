@@ -129,7 +129,7 @@ pub use crate::alignment::{
     CurveShapeOutlierResult, CurveShapePcaResult, CurveShapeTsrvfResult, Dendrogram,
     ElasticBoxplots, ElasticDepthResult, ElasticOutlierResult, ElasticPhaseBoxplot, FpnsResult,
     GenerativeModelResult, GeodesicPath, KMedoidsResult, KarcherMeanResult, KarcherMeanResultNd,
-    LambdaCvResult, PartialMatchResult, PcaNdResult, PersistenceDiagramResult,
+    KarcherTemplate, LambdaCvResult, PartialMatchResult, PcaNdResult, PersistenceDiagramResult,
     PhaseAmplitudeTestResult, PhaseBoxplot, RobustKarcherResult, ShapeCiResult, ShapeMeanResult,
     SparseAlignmentResult, SparseCurve, SparseElasticMeanResult, TransferAlignResult,
     WarpStatistics,

@@ -4,7 +4,7 @@ use super::checks::{check_band, check_curve_set, check_iterations, nan_karcher};
 use super::optim::{check_grid, optimal_warp, WarpOptimConfig};
 use super::set::apply_stored_warps;
 use super::srsf::{reparameterize_curve_unchecked, srsf_inverse_unchecked, srsf_transform};
-use super::{band_radius, KarcherMeanResult};
+use super::{band_radius, KarcherMeanResult, KarcherTemplate};
 use crate::error::FdarError;
 use crate::fdata::mean_1d;
 use crate::grid::{is_even_grid, uneven_cell_widths, weighted_point_sum};
@@ -224,13 +224,14 @@ fn pre_center_template(
     (mu_q_new, mu_new)
 }
 
-/// Post-convergence centering: center mean SRSF and warps via SqrtMeanInverse.
+/// Post-convergence centering: center mean SRSF and warps via SqrtMeanInverse. The last value is the
+/// centring warp.
 fn post_center_results(
     data: &FdMatrix,
     mu_q: &[f64],
     final_gammas: &mut FdMatrix,
     argvals: &[f64],
-) -> (Vec<f64>, Vec<f64>, FdMatrix) {
+) -> (Vec<f64>, Vec<f64>, FdMatrix, Vec<f64>) {
     let (n, m) = data.shape();
     let gam_inv = sqrt_mean_inverse(final_gammas, argvals);
     let gam_inv_dev = gradient_on_grid(&gam_inv, argvals);
@@ -253,7 +254,7 @@ fn post_center_results(
     let initial_mean = mean_1d(data);
     let mu = srsf_inverse_unchecked(&mu_q_centered, argvals, initial_mean[0]);
     let final_aligned = apply_stored_warps(data, final_gammas, argvals);
-    (mu, mu_q_centered, final_aligned)
+    (mu, mu_q_centered, final_aligned, gam_inv)
 }
 
 /// Downsample argvals and signal by `factor`, keeping first and last points.
@@ -415,9 +416,7 @@ pub fn try_karcher_mean_banded(
     lambda: f64,
     band_frac: f64,
 ) -> Result<KarcherMeanResult, FdarError> {
-    check_curve_set(data, argvals)?;
-    check_iterations(max_iter, tol)?;
-    check_not_negative(lambda, "lambda")?;
+    check_karcher_input(data, argvals, max_iter, tol, lambda)?;
     check_band(band_frac)?;
     Ok(karcher_mean_impl(
         data,
@@ -426,6 +425,34 @@ pub fn try_karcher_mean_banded(
         tol,
         &WarpOptimConfig::classic_dp(lambda),
         band_frac,
+    ))
+}
+
+fn check_karcher_input(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_iter: usize,
+    tol: f64,
+    lambda: f64,
+) -> Result<(), FdarError> {
+    check_curve_set(data, argvals)?;
+    check_iterations(max_iter, tol)?;
+    check_not_negative(lambda, "lambda")
+}
+
+/// [`try_karcher_mean`] with what is needed to align new curves as the last iteration aligned the
+/// training curves.
+pub(crate) fn try_karcher_mean_with_template(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_iter: usize,
+    tol: f64,
+    lambda: f64,
+) -> Result<(KarcherMeanResult, KarcherTemplate), FdarError> {
+    check_karcher_input(data, argvals, max_iter, tol, lambda)?;
+    let cfg = WarpOptimConfig::classic_dp(lambda);
+    Ok(karcher_mean_and_template(
+        data, argvals, max_iter, tol, &cfg, 0.0,
     ))
 }
 
@@ -535,6 +562,17 @@ pub fn karcher_mean_with_config(
     tol: f64,
     cfg: &WarpOptimConfig,
 ) -> Result<KarcherMeanResult, FdarError> {
+    karcher_mean_with_config_and_template(data, argvals, max_iter, tol, cfg).map(|(km, _)| km)
+}
+
+/// [`karcher_mean_with_config`] with the template for new curves.
+pub(crate) fn karcher_mean_with_config_and_template(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_iter: usize,
+    tol: f64,
+    cfg: &WarpOptimConfig,
+) -> Result<(KarcherMeanResult, KarcherTemplate), FdarError> {
     if data.nrows() == 0 {
         return Err(FdarError::InvalidDimension {
             parameter: "data",
@@ -546,7 +584,9 @@ pub fn karcher_mean_with_config(
     cfg.validate()?;
     check_finite_input(data.as_slice(), "data")?;
     check_iterations(max_iter, tol)?;
-    Ok(karcher_mean_impl(data, argvals, max_iter, tol, cfg, 0.0))
+    Ok(karcher_mean_and_template(
+        data, argvals, max_iter, tol, cfg, 0.0,
+    ))
 }
 
 pub(super) fn karcher_mean_impl(
@@ -557,6 +597,17 @@ pub(super) fn karcher_mean_impl(
     cfg: &WarpOptimConfig,
     band_frac: f64,
 ) -> KarcherMeanResult {
+    karcher_mean_and_template(data, argvals, max_iter, tol, cfg, band_frac).0
+}
+
+fn karcher_mean_and_template(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_iter: usize,
+    tol: f64,
+    cfg: &WarpOptimConfig,
+    band_frac: f64,
+) -> (KarcherMeanResult, KarcherTemplate) {
     let (n, m) = data.shape();
     // Band radius on the full (fine) grid; the coarse phase derives its own.
     let fine_band = band_radius(band_frac, m);
@@ -641,6 +692,8 @@ pub(super) fn karcher_mean_impl(
         converged = false; // Fine phase must independently converge
     }
     let fine_start = n_iter;
+    // What `final_gammas` align the curves to: the mean before its last update.
+    let mut template = mu_q.clone();
     for iter in 0..fine_iters {
         n_iter = fine_start + iter + 1;
 
@@ -653,11 +706,11 @@ pub(super) fn karcher_mean_impl(
         let rel = relative_change(&mu_q, &mu_q_new);
         if rel < tol {
             converged = true;
-            mu_q = mu_q_new;
+            template = std::mem::replace(&mut mu_q, mu_q_new);
             break;
         }
 
-        mu_q = mu_q_new;
+        template = std::mem::replace(&mut mu_q, mu_q_new);
         mu = srsf_inverse_unchecked(&mu_q, argvals, mu[0]);
     }
 
@@ -667,13 +720,13 @@ pub(super) fn karcher_mean_impl(
             .map(|i| align_srsf_pair_cfg(&mu_q, &data_srsfs[i], argvals, cfg, fine_band))
             .collect();
         let mu_q_new = accumulate_alignments(&align_results, &mut final_gammas, m, n);
-        mu_q = mu_q_new;
+        template = std::mem::replace(&mut mu_q, mu_q_new);
     }
 
-    let (mu_final, mu_q_final, final_aligned) =
+    let (mu_final, mu_q_final, final_aligned, centering_warp) =
         post_center_results(data, &mu_q, &mut final_gammas, argvals);
 
-    KarcherMeanResult {
+    let karcher = KarcherMeanResult {
         mean: mu_final,
         mean_srsf: mu_q_final,
         gammas: final_gammas,
@@ -681,5 +734,10 @@ pub(super) fn karcher_mean_impl(
         n_iter,
         converged,
         aligned_srsfs: None,
-    }
+    };
+    let template = KarcherTemplate {
+        srsf: template,
+        centering_warp,
+    };
+    (karcher, template)
 }

@@ -35,6 +35,11 @@ Changed below).
 - **`ElasticRegressionResult::training_srsfs` and `ElasticLogisticResult::training_srsfs`** (GH #159): the SRSFs of
   the training curves, which predictions for new curves need. `None` in a logistic or multinomial result that an
   older version saved with `serde`.
+- **`predict_elastic_pcr`, `try_predict_elastic_pcr`, `ElasticPcrResult::predict` and `ElasticPcrResult::try_predict`** (GH #161):
+  predictions of elastic principal component regression for new curves. They need the grid of the fit.
+- **`KarcherTemplate`** (GH #161): what the last Karcher iteration aligned the curves to, and the centring of the warps
+  afterwards. New fields `ElasticPcrResult::template`, `ElasticPcrResult::lambda`, `JfpcaModel::template` and
+  `ElasticPcaToleranceRegion::karcher_template` keep what the alignment of new curves needs.
 
 ### Fixed
 - **Classifiers no longer fall back to an arbitrary class** (GH #121).
@@ -239,6 +244,21 @@ Changed below).
     responses, and the iteration did not converge. **`beta`, warps, fitted values and `r_squared` of
     `elastic_regression` change.** The residuals are now close to 0 for most data, as in fdasrvf, because the
     alignment of the training curves uses their responses; judge the model by its error on new curves.
+- **New curves get the elastic FPCA scores of the fit** (GH #161).
+  - `conformal_elastic_pcr` computed other scores than `elastic_pcr`: it aligned without `lambda`, used the Karcher mean instead
+    of the mean of the aligned SRSFs, left out the level of the curves, did not map the warps to shooting vectors, and
+    had no phase part for the joint method. It now uses `try_predict_elastic_pcr`, whose predictions for the training curves are the
+    fitted values up to rounding. **Its predictions and intervals change.** The coverage was right and still is (0.90 to 0.91 for a
+    nominal 0.9 in a simulation). The median width of the intervals there, before and after: joint 2.7 and 0.9 with `lambda = 0`, 3.4 and 2.1 with
+    `lambda = 1`; horizontal 3.0 and 3.0, 15.4 and 4.2; vertical 2.6 and 2.7, 3.4 and 2.1.
+  - `elastic_pcr` gave coefficients of 1e15 and more to components whose scores are only rounding errors, which occur if the curves or
+    warps vary in fewer directions than `ncomp`, for example with the horizontal method and a large `lambda`. The fitted values then
+    depended on the order of the curves, and predictions could be larger than 1e30. Such a component now gets the coefficient 0.
+    **Only these fits change**, and the results based on them; all others have the same bits.
+  - `JfpcaModel::transform`, and `project` and `contains_curves` of the region from `elastic_pca_tolerance_region`, aligned new curves to the
+    centred Karcher mean, so the training curves did not get their training scores (differences of 2 to 6 % in an example). They now align
+    as the fit does. **Their results for new curves change slightly.** The fits have the same bits. Models and regions saved with
+    `serde` by an older version, and regions from `elastic_pca_tolerance_region_from_karcher`, align to the mean as before.
 
 ## [0.50.0] - 2026-12-24
 

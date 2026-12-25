@@ -869,3 +869,39 @@ fn conformal_elastic_functions_use_the_predictions_of_the_model() {
     scores.sort_by(f64::total_cmp);
     assert_eq!(r.calibration_scores, scores);
 }
+
+/// GH #161: calibration curves and new curves get the scores of the refit, see
+/// `try_predict_elastic_pcr`.
+#[test]
+fn conformal_elastic_pcr_uses_the_predictions_of_the_model() {
+    use crate::cv::subset_vec;
+    use crate::elastic_regression::{elastic_pcr, PcaMethod};
+    use crate::explain::subsample_rows;
+
+    let (data, y, test_data, t) = make_elastic_test_data(24, 31, 7);
+    let (proper, cal) = conformal_split(24, 0.3, 42);
+    let (x_fit, x_cal) = (subsample_rows(&data, &proper), subsample_rows(&data, &cal));
+    let y_fit = subset_vec(&y, &proper);
+    for method in [PcaMethod::Vertical, PcaMethod::Horizontal, PcaMethod::Joint] {
+        for lambda in [0.0, 1.0] {
+            let fit = elastic_pcr(&x_fit, &y_fit, &t, 2, method, lambda, 20, 1e-4).unwrap();
+            let run = |new: &FdMatrix| {
+                conformal_elastic_pcr(&data, &y, new, &t, 2, method, lambda, 0.3, 0.1, 42).unwrap()
+            };
+            let r = run(&test_data);
+            assert_eq!(r.predictions, fit.predict(&test_data, &t));
+            let p_cal = fit.predict(&x_cal, &t);
+            let mut residuals: Vec<f64> = p_cal
+                .iter()
+                .zip(&cal)
+                .map(|(p, &i)| (y[i] - p).abs())
+                .collect();
+            residuals.sort_by(f64::total_cmp);
+            assert_eq!(r.calibration_scores, residuals);
+            // The curves of the refit are predicted by their fitted values.
+            for (p, f) in run(&x_fit).predictions.iter().zip(&fit.fitted_values) {
+                assert!((p - f).abs() < 1e-9, "{method:?} lambda {lambda}: {p} {f}");
+            }
+        }
+    }
+}
