@@ -334,11 +334,21 @@ jobs:
         run: cargo build --target wasm32-unknown-unknown --no-default-features --features js
 
   coverage:
-    name: Coverage
+    name: Coverage (${{ matrix.part }})
     runs-on: ubuntu-latest
-    # #107: the instrumented opt-level-0 suite took 1.0-3.1 h. With the
-    # settings below it is expected to take ~25-40 min; explicit cap.
+    # The whole suite took 1.1 h to more than 2 h, depending on the runner, and
+    # the alignment unit tests are about half of it. The two filters are exact
+    # complements, so together the jobs run every test once. Codecov merges
+    # their reports (codecov.yml waits for both).
     timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - part: alignment
+            filter: "alignment::"
+          - part: other
+            filter: "--skip alignment::"
     defaults:
       run:
         working-directory: fdars-core
@@ -390,7 +400,7 @@ jobs:
       - name: Generate coverage
         # Explicit feature list excludes dhat-heap (parallel-profiler panic risk) and
         # js (WASM-only). Run dhat profiling separately: cargo test --features dhat-heap
-        run: cargo llvm-cov --features linalg,parallel,serde --lcov --output-path lcov.info
+        run: cargo llvm-cov --features linalg,parallel,serde --lcov --output-path lcov.info -- ${{ matrix.filter }}
 
       - name: Upload coverage to Codecov
         uses: codecov/codecov-action@v4
