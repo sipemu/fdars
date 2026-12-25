@@ -7,20 +7,22 @@
 //!
 //! # Gaussian negative gradients
 //!
-//! - μ-step (identity link):   u_μ,i(t) = (Y_i(t) − μ_i(t)) / σ_i(t)²
+//! - μ-step (identity link):   u_μ,i(t) = s² (Y_i(t) − μ_i(t)) / max(σ_i(t), s)²
 //! - σ-step (log link):        u_σ,i(t) = −1 + (Y_i(t) − μ_i(t))² / σ_i(t)²
 //!
 //! σ is maintained in log space (η_σ = log σ); after every σ update:
-//! `σ_i(t) = exp(η_σ_i(t)).max(NUMERICAL_EPS)` to guarantee positivity.
+//! `σ_i(t) = exp(η_σ_i(t))`, which is positive. `s` is the marginal standard deviation of the
+//! response. The factor s² makes a step of the μ-model independent of the units of the response: ν = 1
+//! is a full least-squares step where σ ≤ s, as in `boost_fosr`.
 //!
 //! # Cyclic algorithm
 //!
-//! **Initialization:** μ̂(t) = Ȳ(t); η_σ = 0 → σ̂ = 1 everywhere.
+//! **Initialization:** μ̂(t) = Ȳ(t); σ̂ = s everywhere.
 //!
 //! **For** m = 1, …, mstop:
 //! 1. Compute U_μ from (Y, μ̂, σ̂); run one boosting step on U_μ; update μ̂ += ν·ĥ_μ.
 //! 2. Compute U_σ from (Y, μ̂ updated, σ̂); run one boosting step on U_σ;
-//!    update η_σ += ν·ĥ_σ; then σ̂ = exp(η_σ).max(NUMERICAL_EPS) pointwise.
+//!    update η_σ += ν·ĥ_σ; then σ̂ = exp(η_σ) pointwise.
 //! 3. Push gaussian_loglik(Y, μ̂, σ̂) to ll_path.
 //!
 //! # References
@@ -38,11 +40,10 @@
 //! Only the Gaussian family (location + scale) is implemented.
 //! Link functions: identity for μ, log for σ.
 
-use super::boost_fosr::{build_bspline_design_at, BaseLearner};
+use super::boost_fosr::{build_bspline_design_at, factor_base_learner, BaseLearner};
 use super::{BoostingConfig, GamlssResult};
 use crate::error::FdarError;
-use crate::helpers::NUMERICAL_EPS;
-use crate::linalg::cholesky_factor;
+use crate::linalg::varies;
 use crate::matrix::FdMatrix;
 use crate::smooth_basis::bspline_penalty_matrix;
 
@@ -52,18 +53,21 @@ use crate::smooth_basis::bspline_penalty_matrix;
 
 /// Negative gradient of the Gaussian log-likelihood w.r.t. μ (identity link).
 ///
-/// `u_μ,i(t) = (Y_i(t) − μ_i(t)) / σ_i(t)²`
+/// `u_μ,i(t) = s² (Y_i(t) − μ_i(t)) / max(σ_i(t), s)²` with `s = sigma_marg`
 ///
-/// The σ used in the denominator is floored at `sigma_floor` (the marginal
+/// The gradient times s². Without this factor a step has the size ν/σ² instead of ν: the fit
+/// diverged for responses with a small variance and hardly moved for a large one (GH #160).
+///
+/// The σ used in the denominator is floored at `sigma_marg` (the marginal
 /// residual scale), NOT at machine epsilon. This is the key stability guard
 /// (Pitfall 2, RESEARCH.md): if σ were allowed to collapse toward zero in this
 /// denominator, the μ working-response `(Y−μ)/σ²` would explode, boosting μ into
 /// overflow and, through the coupled σ-step, saturate σ at the wrong scale. A
 /// marginal-scale floor caps the working-response magnitude while leaving the
 /// μ fit essentially unchanged wherever σ is at or above the marginal scale.
-fn mu_neg_gradient(y: &FdMatrix, mu: &FdMatrix, sigma: &FdMatrix, sigma_floor: f64) -> FdMatrix {
+fn mu_neg_gradient(y: &FdMatrix, mu: &FdMatrix, sigma: &FdMatrix, sigma_marg: f64) -> FdMatrix {
     let (n, m) = y.shape();
-    let floor2 = (sigma_floor * sigma_floor).max(NUMERICAL_EPS);
+    let floor2 = sigma_marg * sigma_marg;
     let mut u = FdMatrix::zeros(n, m);
     for t in 0..m {
         let y_col = y.column(t);
@@ -72,7 +76,7 @@ fn mu_neg_gradient(y: &FdMatrix, mu: &FdMatrix, sigma: &FdMatrix, sigma_floor: f
         let u_col = u.column_mut(t);
         for i in 0..n {
             let s2 = (sig_col[i] * sig_col[i]).max(floor2);
-            u_col[i] = (y_col[i] - mu_col[i]) / s2;
+            u_col[i] = (y_col[i] - mu_col[i]) * (floor2 / s2);
         }
     }
     u
@@ -81,8 +85,6 @@ fn mu_neg_gradient(y: &FdMatrix, mu: &FdMatrix, sigma: &FdMatrix, sigma_floor: f
 /// Negative gradient of the Gaussian log-likelihood w.r.t. η_σ = log σ (log link).
 ///
 /// `u_σ,i(t) = −1 + (Y_i(t) − μ_i(t))² / σ_i(t)²`
-///
-/// σ is clipped at `NUMERICAL_EPS` before division.
 fn sigma_neg_gradient(y: &FdMatrix, mu: &FdMatrix, sigma: &FdMatrix) -> FdMatrix {
     let (n, m) = y.shape();
     let mut u = FdMatrix::zeros(n, m);
@@ -92,7 +94,7 @@ fn sigma_neg_gradient(y: &FdMatrix, mu: &FdMatrix, sigma: &FdMatrix) -> FdMatrix
         let sig_col = sigma.column(t);
         let u_col = u.column_mut(t);
         for i in 0..n {
-            let s = sig_col[i].max(NUMERICAL_EPS);
+            let s = sig_col[i];
             let r2 = (y_col[i] - mu_col[i]).powi(2);
             u_col[i] = -1.0 + r2 / (s * s);
         }
@@ -103,8 +105,6 @@ fn sigma_neg_gradient(y: &FdMatrix, mu: &FdMatrix, sigma: &FdMatrix) -> FdMatrix
 /// Gaussian log-likelihood summed over all observations and time points.
 ///
 /// `ℓ = Σ_i Σ_t [ −log σ_i(t) − (Y_i(t) − μ_i(t))² / (2 σ_i(t)²) ]`
-///
-/// σ is clipped at `NUMERICAL_EPS` before log and division.
 fn gaussian_loglik(y: &FdMatrix, mu: &FdMatrix, sigma: &FdMatrix) -> f64 {
     let (n, m) = y.shape();
     let mut ll = 0.0f64;
@@ -113,7 +113,7 @@ fn gaussian_loglik(y: &FdMatrix, mu: &FdMatrix, sigma: &FdMatrix) -> f64 {
         let mu_col = mu.column(t);
         let sig_col = sigma.column(t);
         for i in 0..n {
-            let s = sig_col[i].max(NUMERICAL_EPS);
+            let s = sig_col[i];
             let r = y_col[i] - mu_col[i];
             ll += -s.ln() - r * r / (2.0 * s * s);
         }
@@ -157,7 +157,7 @@ fn build_learners(
             bspline_penalty_matrix(&x_argvals_for_penalty, actual_k, order, config.lfd_order);
 
         let k = actual_k;
-        let mut a = vec![0.0f64; k * k];
+        let mut gram = vec![0.0f64; k * k];
 
         // Φ'Φ (row-major)
         for row in 0..k {
@@ -166,26 +166,18 @@ fn build_learners(
                 for i in 0..n {
                     s += phi[i + row * n] * phi[i + col * n];
                 }
-                a[row * k + col] = s;
-                a[col * k + row] = s;
+                gram[row * k + col] = s;
+                gram[col * k + row] = s;
             }
         }
 
-        // Add λ·Rⱼ (convert column-major R to row-major A)
-        for col in 0..k {
-            for row in 0..k {
-                a[row * k + col] += lambda * r_col_major[row + col * k];
+        let l = factor_base_learner(&gram, &r_col_major, lambda, k).map_err(|e| {
+            FdarError::ComputationFailed {
+                operation: "gamlss_fosr base-learner Cholesky",
+                detail: format!(
+                    "predictor j={j}: {e:?} — try increasing lambda or decreasing nbasis"
+                ),
             }
-        }
-
-        // Ridge jitter
-        for i in 0..k {
-            a[i * k + i] += 1e-10;
-        }
-
-        let l = cholesky_factor(&a, k).map_err(|e| FdarError::ComputationFailed {
-            operation: "gamlss_fosr base-learner Cholesky",
-            detail: format!("predictor j={j}: {e:?} — try increasing lambda or decreasing nbasis"),
         })?;
 
         learners.push(BaseLearner { phi, l, k });
@@ -300,6 +292,21 @@ fn gamlss_init_mu(data: &FdMatrix, n: usize, m_t: usize) -> (Vec<f64>, FdMatrix)
     (mu_intercept, mu_fitted)
 }
 
+/// Standard deviation of `data` for its sum of squares `ss` around some mean, or 1e-6 of the size of
+/// the data if they do not vary, where the density needs a positive σ.
+fn sd_or_small(ss: f64, data: &FdMatrix) -> f64 {
+    let values = data.as_slice();
+    let raw: f64 = values.iter().map(|v| v * v).sum();
+    let mean_square = |sum: f64| sum / values.len() as f64;
+    if varies(ss, raw) {
+        mean_square(ss).sqrt()
+    } else if raw > 0.0 {
+        1e-6 * mean_square(raw).sqrt()
+    } else {
+        1e-6
+    }
+}
+
 /// Warm-start σ̂ at the marginal residual scale.
 /// Returns (sigma_marg, sigma_intercept, eta_sigma, sigma_fitted).
 fn gamlss_init_sigma(
@@ -309,7 +316,6 @@ fn gamlss_init_sigma(
     m_t: usize,
 ) -> (f64, Vec<f64>, FdMatrix, FdMatrix) {
     let sigma_marg = {
-        let total = (n * m_t) as f64;
         let mut ss = 0.0f64;
         for t in 0..m_t {
             for i in 0..n {
@@ -317,7 +323,7 @@ fn gamlss_init_sigma(
                 ss += d * d;
             }
         }
-        (ss / total).sqrt().max(1e-6)
+        sd_or_small(ss, data)
     };
     let eta0 = sigma_marg.ln();
     let sigma_intercept: Vec<f64> = vec![sigma_marg; m_t];
@@ -355,7 +361,7 @@ fn gamlss_scale_bounds(data: &FdMatrix, n: usize, m_t: usize) -> (f64, f64) {
             var += d * d;
         }
     }
-    let scale_ref = (var / total).sqrt().max(1e-6);
+    let scale_ref = sd_or_small(var, data);
     ((scale_ref * 1e-2).ln(), (scale_ref * 1e2).ln())
 }
 
@@ -462,10 +468,11 @@ fn gamlss_sigma_step(
 ///
 /// # Algorithm
 ///
-/// - **μ-step** (identity link): pseudo-response is `(Y − μ) / σ²`; one boosting
+/// - **μ-step** (identity link): pseudo-response is `s² (Y − μ) / max(σ, s)²` with the marginal
+///   standard deviation `s` of the response; one boosting
 ///   step selects the best base-learner for μ and updates `μ̂ += ν·ĥ_μ`.
 /// - **σ-step** (log link): pseudo-response is `−1 + (Y − μ)² / σ²`; one boosting
-///   step updates the log-σ accumulator `η_σ += ν·ĥ_σ`; then `σ̂ = exp(η_σ).max(ε)`.
+///   step updates the log-σ accumulator `η_σ += ν·ĥ_σ`; then `σ̂ = exp(η_σ)`.
 /// - The Gaussian log-likelihood is tracked in `ll_path` after each cyclic iteration.
 ///
 /// **Gaussian family only.** For additional distribution families, extend the

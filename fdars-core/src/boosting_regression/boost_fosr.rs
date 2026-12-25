@@ -30,6 +30,7 @@
 
 use crate::basis::bspline::bspline_basis;
 use crate::error::FdarError;
+use crate::function_on_scalar::pointwise_r_squared;
 use crate::linalg::{cholesky_factor, cholesky_forward_back};
 use crate::matrix::FdMatrix;
 use crate::smooth_basis::bspline_penalty_matrix;
@@ -65,27 +66,6 @@ fn phi_t_times_vec(phi: &[f64], u_col: &[f64], n: usize, k: usize) -> Vec<f64> {
         .map(|kk| {
             let phi_col = &phi[kk * n..(kk + 1) * n]; // column kk of Φ (contiguous)
             phi_col.iter().zip(u_col).map(|(&p, &u)| p * u).sum::<f64>()
-        })
-        .collect()
-}
-
-// ---------------------------------------------------------------------------
-// Pointwise R² helper (mirrors function_on_scalar.rs)
-// ---------------------------------------------------------------------------
-pub(crate) fn pointwise_r_squared(data: &FdMatrix, fitted: &FdMatrix) -> Vec<f64> {
-    let (n, m) = data.shape();
-    (0..m)
-        .map(|t| {
-            let mean_t: f64 = (0..n).map(|i| data[(i, t)]).sum::<f64>() / n as f64;
-            let ss_tot: f64 = (0..n).map(|i| (data[(i, t)] - mean_t).powi(2)).sum();
-            let ss_res: f64 = (0..n)
-                .map(|i| (data[(i, t)] - fitted[(i, t)]).powi(2))
-                .sum();
-            if ss_tot > 1e-15 {
-                1.0 - ss_res / ss_tot
-            } else {
-                0.0
-            }
         })
         .collect()
 }
@@ -285,6 +265,43 @@ fn boost_fosr_init(data: &FdMatrix, n: usize, m_t: usize) -> (Vec<f64>, FdMatrix
     (intercept, f_current)
 }
 
+/// Largest size of the penalty relative to Φ'Φ that [`factor_base_learner`] can solve accurately.
+const LARGEST_PENALTY: f64 = 1e9;
+
+/// Cholesky factor of Φ'Φ + λR + ε·I, given `gram` = Φ'Φ and `penalty` = R.
+///
+/// λ has the units of the predictor to the power `2 * lfd_order - 1`, so a predictor with small values
+/// makes the penalty so large that Φ'Φ is lost in rounding errors. The fit has then
+/// reached its limit, a polynomial, which a penalty of [`LARGEST_PENALTY`] gives as well.
+pub(super) fn factor_base_learner(
+    gram: &[f64],
+    penalty: &[f64],
+    lambda: f64,
+    k: usize,
+) -> Result<Vec<f64>, FdarError> {
+    let factor = |lambda: f64| {
+        // R is symmetric, so its layout does not matter.
+        let mut a: Vec<f64> = gram
+            .iter()
+            .zip(penalty)
+            .map(|(g, r)| g + lambda * r)
+            .collect();
+        for i in 0..k {
+            a[i * k + i] += 1e-10;
+        }
+        cholesky_factor(&a, k)
+    };
+    let largest = |a: &[f64]| (0..k).map(|i| a[i * k + i]).fold(0.0, f64::max);
+    let limit = LARGEST_PENALTY * largest(gram) / largest(penalty);
+    factor(lambda).or_else(|e| {
+        if lambda > limit {
+            factor(limit)
+        } else {
+            Err(e)
+        }
+    })
+}
+
 /// Pre-compute base-learners (Φⱼ, Lⱼ) for each predictor column.
 fn boost_fosr_build_learners(
     predictors: &FdMatrix,
@@ -314,28 +331,24 @@ fn boost_fosr_build_learners(
             bspline_penalty_matrix(&x_argvals_for_penalty, actual_k, order, config.lfd_order);
 
         let k = actual_k;
-        let mut a = vec![0.0f64; k * k];
+        let mut gram = vec![0.0f64; k * k];
         for row in 0..k {
             for col in row..k {
                 let mut s = 0.0f64;
                 for i in 0..n {
                     s += phi[i + row * n] * phi[i + col * n];
                 }
-                a[row * k + col] = s;
-                a[col * k + row] = s;
+                gram[row * k + col] = s;
+                gram[col * k + row] = s;
             }
         }
-        for col in 0..k {
-            for row in 0..k {
-                a[row * k + col] += lambda * r_col_major[row + col * k];
+        let l = factor_base_learner(&gram, &r_col_major, lambda, k).map_err(|e| {
+            FdarError::ComputationFailed {
+                operation: "boost_fosr base-learner Cholesky",
+                detail: format!(
+                    "predictor j={j}: {e:?} — try increasing lambda or decreasing nbasis"
+                ),
             }
-        }
-        for i in 0..k {
-            a[i * k + i] += 1e-10;
-        }
-        let l = cholesky_factor(&a, k).map_err(|e| FdarError::ComputationFailed {
-            operation: "boost_fosr base-learner Cholesky",
-            detail: format!("predictor j={j}: {e:?} — try increasing lambda or decreasing nbasis"),
         })?;
         learners.push(BaseLearner { phi, l, k });
     }

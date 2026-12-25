@@ -53,6 +53,7 @@
 
 use super::{BoostFofrResult, BoostingConfig};
 use crate::error::FdarError;
+use crate::function_on_scalar::pointwise_r_squared;
 use crate::linalg::{add_common_ridge, cholesky_factor, cholesky_forward_back};
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
@@ -71,27 +72,6 @@ fn st_times_vec(scores: &FdMatrix, u_col: &[f64]) -> Vec<f64> {
                 .zip(u_col.iter())
                 .map(|(&s, &u)| s * u)
                 .sum::<f64>()
-        })
-        .collect()
-}
-
-// ---------------------------------------------------------------------------
-// Pointwise R² helper (mirrors boost_fosr.rs / function_on_scalar.rs)
-// ---------------------------------------------------------------------------
-fn pointwise_r_squared(data: &FdMatrix, fitted: &FdMatrix) -> Vec<f64> {
-    let (n, m) = data.shape();
-    (0..m)
-        .map(|t| {
-            let mean_t: f64 = (0..n).map(|i| data[(i, t)]).sum::<f64>() / n as f64;
-            let ss_tot: f64 = (0..n).map(|i| (data[(i, t)] - mean_t).powi(2)).sum();
-            let ss_res: f64 = (0..n)
-                .map(|i| (data[(i, t)] - fitted[(i, t)]).powi(2))
-                .sum();
-            if ss_tot > 1e-15 {
-                1.0 - ss_res / ss_tot
-            } else {
-                0.0
-            }
         })
         .collect()
 }

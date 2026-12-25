@@ -275,6 +275,31 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     for binary models name the label instead of reporting too few refits, or using only the resamples without it.
   - `cv_conformal_classification` used the probability of the wrong class for labels that are not indices into the class
     probabilities, such as 1 to `g`. It now returns an error if no fold has a probability for the largest label.
+- **Results no longer depend on the units of the curves, the response, the covariates or the grid through hidden constants** (GH #160). Penalties, priors
+  and tuning constants that are arguments keep their units, which the docs now state; their defaults are unchanged.
+  - **Changed results: `gamlss_fosr`.** The step length of the model of the mean was divided by the variance of the response. With a standard deviation of 3
+    the mean explained 42 % of the variance after 40 iterations where `boost_fosr` explained 81 %, with 30 it was 0.6 %, and with 0.15 or less the
+    fit diverged. The step now has the size `nu` in all units. **All fits change**, except for a response with standard deviation 1, where the
+    difference is rounding. A value of `mstop` chosen for the old steps should be chosen again.
+  - **Changed results: `fclassif_lda`, `fclassif_qda`, their `_fit` versions and `fclassif_cv` with "lda" or "qda".** The ridge of 1e-6 on the covariance is now
+    relative to the variance of the scores, and of each covariate with a variance below 1. Class probabilities changed by up to 4e-4 in ordinary units (up to 0.012 with
+    8 components for 36 curves), and 0 of 32400 classes for LDA and 2 of 32400 for QDA. For curves or covariates with values around 1e-3 or
+    less, the ridge decided the classes.
+    For collinear covariates with large values (around 1e4 and above) it depended on rounding whether there was an error; now there always is one.
+  - **Changed results: `fregre_l1` and `fregre_huber`.** The iterations stop when the fit no longer changes, not the coefficients in whatever units they have, and
+    the smallest residual of `fregre_l1` is relative to the standard deviation of the response. Fitted values changed by up to 2e-4 (L1) and
+    7e-6 (Huber), relative to the largest.
+  - **Changed results: `smooth_monotone`.** The ridge, the start and the stopping rule are relative to the ranges of the data and the grid. For data
+    with a range around 1 or less, the iterations stalled far from the solution in some examples, with `converged = false`; they now converge.
+    Fits that converged change by about 1e-11.
+  - `boost_fosr` and `gamlss_fosr` returned an error for a predictor with values around 1e-6, whose penalty exceeds the data by far. They now give the
+    limit of a large penalty, the least-squares line. Other fits of `boost_fosr` have the same bits.
+  - `fem_smooth`, `fem_basis_eval` and `assemble_fem_matrices` rejected meshes smaller than about 1e-6, and B-spline bases were 0 on grids with knots closer than 1e-10.
+  - `pace_fpca` and `optimal_design` with a `sigma2` so small that a covariance is singular add a ridge relative to it. They gave an error for large values and
+    other results for small ones. **These fits change** by about 5e-5; all others have the same bits. The candidates of `optimal_design` are matched with a tolerance relative
+    to a grid shorter than 1.
+  - R² was 0 for a response with very small values (a sum of squares below 1e-15): `r_squared`, `metric_r_squared`, `fosr`, `boost_fosr`, `boost_fofr` and the F statistic of `fanova`.
+    `functional_explained_variance` was wrong already for values around 1e-6. The limit is now relative; other values have the same bits.
 
 ## [0.50.0] - 2026-12-24
 

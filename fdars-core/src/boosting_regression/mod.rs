@@ -60,6 +60,10 @@ pub struct BoostingConfig {
     /// Penalty derivative order (typically 2 for roughness).
     pub lfd_order: usize,
     /// Smoothing parameter λ > 0 for penalized base-learners.
+    ///
+    /// It has the units of the predictor to the power `2 * lfd_order - 1`: for a predictor in units that
+    /// make its values `c` times as large, λ must be `c³` times as large (with `lfd_order = 2`) for the
+    /// same fit.
     pub lambda: f64,
     /// Number of predictor FPC components for FoFR base-learners (REG-06-02).
     pub ncomp_x: usize,
@@ -102,11 +106,14 @@ pub struct BayesianConfig {
     pub ncomp: usize,
     /// Prior variance τ² on FPC-space coefficients (default: 100.0).
     ///
-    /// Large `τ²` gives a weakly informative prior; very small values are dogmatic.
+    /// Large `τ²` gives a weakly informative prior; very small values are dogmatic. It has the units of
+    /// the squared response times the domain, divided by those of the squared predictors. The default is
+    /// for responses and predictors with values around 1.
     pub tau2: f64,
     /// Inverse-Gamma prior shape a₀ (default: 0.001 — weakly informative).
     pub ig_a0: f64,
-    /// Inverse-Gamma prior rate b₀ (default: 0.001 — weakly informative).
+    /// Inverse-Gamma prior rate b₀ (default: 0.001 — weakly informative), in the units of the squared
+    /// response times the domain.
     pub ig_b0: f64,
     /// Number of Gibbs iterations retained after burn-in (must be ≥ 1).
     pub n_iter: usize,
