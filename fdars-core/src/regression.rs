@@ -29,7 +29,7 @@
 use crate::autodiff::Scalar;
 use crate::error::FdarError;
 use crate::grid::{fpca_weights, validate_norm_grid};
-#[cfg(test)]
+#[cfg(all(test, feature = "linalg"))]
 use crate::helpers::simpsons_weights;
 #[cfg(not(feature = "linalg"))]
 use crate::linalg::svd_checked;
