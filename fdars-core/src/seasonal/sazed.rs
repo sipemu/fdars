@@ -1,12 +1,14 @@
+use super::acf_peaks::{acf_peaks, period_peak};
 use super::checks::{check_even_curves, check_series};
+use super::period::refined_fft_period;
 use crate::error::FdarError;
 use crate::grid::validate_even_grid;
 use crate::matrix::FdMatrix;
 use crate::utility::check_not_negative;
 
 use super::{
-    autocorrelation, compute_mean_curve, find_consensus_period, find_first_acf_peak, find_peaks_1d,
-    periodogram, validate_sazed_component,
+    autocorrelation, compute_mean_curve, find_consensus_period, periodogram,
+    validate_sazed_component,
 };
 
 /// Result of SAZED ensemble period detection.
@@ -59,8 +61,9 @@ fn no_consensus() -> SazedResult {
 ///
 /// A parameter-free ensemble method for robust period detection.
 /// Combines 5 detection components:
-/// 1. Spectral (FFT) - peaks in periodogram
-/// 2. ACF peak - first significant peak in autocorrelation
+/// 1. Spectral (FFT) - largest peak in the periodogram, moved between two FFT frequencies if the data show it
+///    (see [`estimate_period_fft_refined`](crate::seasonal::estimate_period_fft_refined))
+/// 2. ACF peak - the peak of [`estimate_period_acf`](crate::seasonal::estimate_period_acf)
 /// 3. ACF average - weighted mean of ACF peaks
 /// 4. Zero-crossing - period from ACF zero crossings
 /// 5. Spectral differencing - FFT on first-differenced signal
@@ -294,18 +297,23 @@ fn sazed_spectral_with_confidence(data: &[f64], argvals: &[f64]) -> (f64, f64) {
     let freq = frequencies[max_idx + 1];
 
     if freq > 1e-15 {
-        (1.0 / freq, power_ratio)
+        let period = refined_fft_period(data, argvals, freq, 1.0 / freq);
+        (period, power_ratio)
     } else {
         (f64::NAN, 0.0)
     }
 }
 
-/// ACF peak component with confidence: returns (period, acf_value_at_peak)
+/// ACF peak component with confidence: returns (period, confidence)
+///
+/// The confidence is the ACF at the peak, but at most 1.5 times the height of the peak above its valleys: with a
+/// trend the ACF is large everywhere.
 fn sazed_acf_peak_with_confidence(data: &[f64], dt: f64, max_lag: usize) -> (f64, f64) {
-    let acf = autocorrelation(data, max_lag);
-
-    match find_first_acf_peak(&acf) {
-        Some((peak_lag, acf_value)) => (peak_lag as f64 * dt, acf_value),
+    match period_peak(&acf_peaks(&autocorrelation(data, max_lag))) {
+        Some(peak) => (
+            peak.lag as f64 * dt,
+            peak.value.max(0.0).min(1.5 * peak.prominence),
+        ),
         None => (f64::NAN, 0.0),
     }
 }
@@ -314,23 +322,22 @@ fn sazed_acf_peak_with_confidence(data: &[f64], dt: f64, max_lag: usize) -> (f64
 fn sazed_acf_average(data: &[f64], dt: f64, max_lag: usize) -> f64 {
     let acf = autocorrelation(data, max_lag);
 
-    if acf.len() < 4 {
+    let peaks = acf_peaks(&acf);
+    let Some(first) = period_peak(&peaks) else {
         return f64::NAN;
-    }
-
-    // Find all peaks in ACF
-    let peaks = find_peaks_1d(&acf[1..], 1);
-
-    if peaks.is_empty() {
-        return f64::NAN;
-    }
+    };
+    // Peaks of the period get lower with the lag. Those from noise are smaller.
+    let expected = |lag: usize| first.prominence * (1.0 - lag as f64 / data.len() as f64);
+    let peaks = peaks
+        .iter()
+        .filter(|p| p.lag >= first.lag && p.prominence >= 0.5 * expected(p.lag));
 
     // Weight peaks by their ACF value
     let mut weighted_sum = 0.0;
     let mut weight_sum = 0.0;
 
-    for (i, &peak_idx) in peaks.iter().enumerate() {
-        let lag = peak_idx + 1;
+    for (i, peak) in peaks.enumerate() {
+        let lag = peak.lag;
         let weight = acf[lag].max(0.0);
 
         if i == 0 {
@@ -339,7 +346,7 @@ fn sazed_acf_average(data: &[f64], dt: f64, max_lag: usize) -> f64 {
             weight_sum += weight;
         } else {
             // Later peaks: estimate fundamental by dividing by harmonic number
-            let expected_fundamental = peaks[0] + 1;
+            let expected_fundamental = first.lag;
             let harmonic = ((lag as f64 / expected_fundamental as f64) + 0.5) as usize;
             if harmonic > 0 {
                 let fundamental_est = lag as f64 / harmonic as f64;

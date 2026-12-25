@@ -55,6 +55,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - New field `argvals` on `FpcaResult`, `PlsResult`, `PeerResult`, `LocalPeerResult`, `FtsmResult`, `ElasticLogisticResult` (all
     `Option`, `None` in results saved by an older version), `KmeansResult`, `FuzzyCmeansResult`, `ElasticRegressionResult`,
     `ScalarOnShapeResult` and `ProfileChart`; `MfSpmChart::argvals_list`.
+- **`estimate_period_fft_refined`** (GH #157): the period of `estimate_period_fft`, moved between two FFT frequencies if the data
+  show it. It returns a `Result`. `estimate_period_fft` still returns the period of the FFT frequency.
 
 ### Fixed
 - **Classifiers no longer fall back to an arbitrary class** (GH #121).
@@ -315,6 +317,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     to a grid shorter than 1.
   - R² was 0 for a response with very small values (a sum of squares below 1e-15): `r_squared`, `metric_r_squared`, `fosr`, `boost_fosr`, `boost_fofr` and the F statistic of `fanova`.
     `functional_explained_variance` was wrong already for values around 1e-6. The limit is now relative; other values have the same bits.
+- **Period detectors return the period instead of an FFT frequency, a short lag, a multiple or a part** (GH #157). **Results
+  change.** The shares are for 7392 simulated series (6 shapes, 2.2 to 80 cycles, 50 to 400 points, with and without noise
+  and trend) that were not used for tuning; right means within 5 % or half a point.
+  - `autoperiod` and `cfd_autoperiod` refine the periods of their 5 strongest candidates between the FFT frequencies: 86 % right instead
+    of 60 and 58 %. With 2.5 cycles they were 25 % off. The gradient ascent of `autoperiod` can now also go to shorter periods, and moves
+    only if the autocorrelation is clearly higher there. Both take several milliseconds longer per series.
+  - `estimate_period_acf` returns the first peak that is about as prominent as the largest one, not the first local
+    maximum, which was often noise at lag 2 or 3: 89 % right instead of 46 %. It also finds a period of 2 points.
+  - `sazed` uses both: 83 % right instead of 51 %. For noise with a trend it reports a period in 7 % of the series instead of 56 %.
+  - `ssa` recognises oscillations with periods from about 20 points to two window lengths. They were
+    put in the trend, and 2 or another short lag was reported: 65 % right instead of 32 %. `trend`, `seasonal` and `noise` change with
+    this, and `detected_period` need not be a whole number. A trend component is no longer also part of `seasonal`.
+  - `matrix_profile` reports a period inside the exclusion zone (1/8 of the length by default) instead of a multiple of it: 89 % right
+    instead of 44 %. `detected_periods` then no longer holds the multiples, and `confidence` counts all of them. The profile
+    itself does not change.
+  - `detect_multiple_periods` finds one period of two steps in an alternating series of odd length also with noise. The amplitude was
+    wrong, sometimes by orders of magnitude, and the rest was reported as further periods.
+- **`lomb_scargle`: right false alarm probability for `nyquist_factor > 1`** (GH #157). **Results change** for uneven times and
+  frequencies above the pseudo-Nyquist frequency: the count of independent frequencies stopped at the number of values, so that
+  noise fell below 5 % in 18 % of the series for a factor of 5 and in 58 % for 20 (100 random times). Now it is 5 % or less.
+  Results up to a factor of 1 and for evenly spaced times stay the same, bit for bit.
 
 ## [0.50.0] - 2026-12-24
 

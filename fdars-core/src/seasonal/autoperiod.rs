@@ -1,4 +1,5 @@
 use super::checks::{check_even_curves, check_series};
+use super::tones::refined_periods;
 use crate::error::FdarError;
 use crate::grid::validate_even_grid;
 use crate::matrix::FdMatrix;
@@ -49,39 +50,37 @@ fn empty_autoperiod_result() -> AutoperiodResult {
     }
 }
 
-/// Build an autoperiod candidate from a spectral peak, refining with gradient ascent on ACF.
-fn build_autoperiod_candidate(
-    peak_idx: usize,
-    frequencies: &[f64],
-    power_no_dc: &[f64],
-    acf: &[f64],
-    dt: f64,
-    steps: usize,
-    total_power: f64,
-) -> Option<AutoperiodCandidate> {
-    let freq = frequencies[peak_idx + 1];
-    if freq < 1e-15 {
-        return None;
+/// The series without its least-squares line.
+pub(super) fn detrend(data: &[f64], argvals: &[f64]) -> Vec<f64> {
+    let n = data.len();
+    let mean_x: f64 = argvals.iter().sum::<f64>() / n as f64;
+    let mean_y: f64 = data.iter().sum::<f64>() / n as f64;
+    let mut num = 0.0;
+    let mut den = 0.0;
+    for i in 0..n {
+        let dx = argvals[i] - mean_x;
+        num += dx * (data[i] - mean_y);
+        den += dx * dx;
     }
-    let fft_power = power_no_dc[peak_idx];
-    let normalized_power = fft_power / total_power.max(1e-15);
-    let refined_period = refine_period_gradient(acf, 1.0 / freq, dt, steps);
-    let refined_acf_score = validate_period_acf(acf, refined_period, dt);
-    Some(AutoperiodCandidate {
-        period: refined_period,
-        fft_power,
-        acf_score: refined_acf_score,
-        combined_score: normalized_power * refined_acf_score,
-    })
+    let slope = if den.abs() > 1e-15 { num / den } else { 0.0 };
+    data.iter()
+        .zip(argvals.iter())
+        .map(|(&y, &x)| y - (mean_y + slope * (x - mean_x)))
+        .collect()
 }
 
 /// Autoperiod: Hybrid FFT + ACF Period Detection
 ///
 /// Implements the Autoperiod algorithm (Vlachos et al. 2005) which:
 /// 1. Computes the periodogram via FFT to find candidate periods
-/// 2. Validates each candidate using the autocorrelation function
-/// 3. Applies gradient ascent to refine the period estimate
-/// 4. Returns the period with the highest combined confidence
+/// 2. Refines their periods, which can lie between two FFT frequencies
+/// 3. Applies gradient ascent on the autocorrelation function (ACF), if the ACF is clearly higher
+///    at a period nearby
+/// 4. Validates each candidate using the ACF
+/// 5. Returns the period with the highest combined confidence
+///
+/// Only the 5 strongest candidates are refined in step 2. An FFT period stays as it is unless the data
+/// show another one (see [`detect_multiple_periods`](crate::seasonal::detect_multiple_periods)).
 ///
 /// This method is more robust than pure FFT because ACF validation
 /// filters out spurious spectral peaks that don't correspond to
@@ -99,7 +98,7 @@ fn build_autoperiod_candidate(
 /// * `data` - Input signal (1D time series)
 /// * `argvals` - Time points corresponding to data
 /// * `n_candidates` - Maximum number of FFT peaks to consider (default: 5)
-/// * `gradient_steps` - Number of gradient ascent refinement steps (default: 10)
+/// * `gradient_steps` - Number of gradient ascent refinement steps of half a grid step (default: 10)
 ///
 /// # Returns
 /// * `AutoperiodResult` containing the best period and validation details
@@ -171,27 +170,31 @@ fn compute_autoperiod(
     // Step 2: Compute ACF for validation
     let acf = autocorrelation(data, max_lag);
 
-    // Step 3: Validate each candidate and refine with gradient ascent
+    // Step 3: Periods of the candidates, also between two FFT frequencies. A trend would hide them.
+    let bins: Vec<(usize, f64)> = peak_indices
+        .iter()
+        .take(max_candidates)
+        .map(|&i| (i + 1, 1.0 / frequencies[i + 1]))
+        .collect();
+    let starts = refined_periods(detrend(data, argvals), argvals, &bins);
+
+    // Step 4: Validate each candidate and refine with gradient ascent
     let total_power: f64 = power_no_dc.iter().sum();
     let candidates: Vec<AutoperiodCandidate> = peak_indices
         .iter()
-        .take(max_candidates)
-        .filter_map(|&peak_idx| {
-            build_autoperiod_candidate(
-                peak_idx,
-                &frequencies,
-                &power_no_dc,
-                &acf,
-                dt,
-                steps,
-                total_power,
-            )
+        .zip(starts)
+        .map(|(&peak_idx, start)| {
+            let fft_power = power_no_dc[peak_idx];
+            let period = refine_period_gradient(&acf, start, dt, steps, n);
+            let acf_score = validate_period_acf(&acf, period, dt);
+            AutoperiodCandidate {
+                period,
+                fft_power,
+                acf_score,
+                combined_score: fft_power / total_power.max(1e-15) * acf_score,
+            }
         })
         .collect();
-
-    if candidates.is_empty() {
-        return empty_autoperiod_result();
-    }
 
     // Select best candidate based on combined score
     let best = candidates
@@ -201,7 +204,7 @@ fn compute_autoperiod(
                 .partial_cmp(&b.combined_score)
                 .unwrap_or(std::cmp::Ordering::Equal)
         })
-        .expect("checked: candidates is non-empty");
+        .expect("checked: there is a spectral peak and n_candidates > 0");
 
     AutoperiodResult {
         period: best.period,
@@ -356,28 +359,13 @@ pub(super) fn empty_cfd_result() -> CfdAutoperiodResult {
     }
 }
 
-/// Extract spectral candidates from differenced data: difference, periodogram, peak-find, generate.
+/// Extract spectral candidates from detrended data: periodogram, peak-find, generate.
 fn extract_cfd_spectral_candidates(data: &[f64], argvals: &[f64]) -> Option<Vec<(f64, f64)>> {
-    let n = data.len();
     // Linear detrending instead of first-order differencing.
     // Differencing is a high-pass filter that attenuates long-period signals
     // by (2π/period)², making them undetectable. Linear detrending removes
     // the DC/trend component without any frequency-dependent distortion.
-    let mean_x: f64 = argvals.iter().sum::<f64>() / n as f64;
-    let mean_y: f64 = data.iter().sum::<f64>() / n as f64;
-    let mut num = 0.0;
-    let mut den = 0.0;
-    for i in 0..n {
-        let dx = argvals[i] - mean_x;
-        num += dx * (data[i] - mean_y);
-        den += dx * dx;
-    }
-    let slope = if den.abs() > 1e-15 { num / den } else { 0.0 };
-    let detrended: Vec<f64> = data
-        .iter()
-        .zip(argvals.iter())
-        .map(|(&y, &x)| y - (mean_y + slope * (x - mean_x)))
-        .collect();
+    let detrended = detrend(data, argvals);
     let (frequencies, power) = periodogram(&detrended, argvals);
     if frequencies.len() < 3 {
         return None;
@@ -387,7 +375,18 @@ fn extract_cfd_spectral_candidates(data: &[f64], argvals: &[f64]) -> Option<Vec<
     if peak_indices.is_empty() {
         return None;
     }
-    let candidates = generate_cfd_candidates(&frequencies, &power_no_dc, &peak_indices);
+    let mut candidates = generate_cfd_candidates(&frequencies, &power_no_dc, &peak_indices);
+    let bins: Vec<(usize, f64)> = peak_indices
+        .iter()
+        .zip(&candidates)
+        .map(|(&i, c)| (i + 1, c.0))
+        .collect();
+    for (c, period) in candidates
+        .iter_mut()
+        .zip(refined_periods(detrended, argvals, &bins))
+    {
+        c.0 = period;
+    }
     if candidates.is_empty() {
         None
     } else {
@@ -398,9 +397,10 @@ fn extract_cfd_spectral_candidates(data: &[f64], argvals: &[f64]) -> Option<Vec<
 /// CFDAutoperiod: Clustered Filtered Detrended Autoperiod
 ///
 /// Implements the CFDAutoperiod algorithm (Puech et al. 2020) which:
-/// 1. Applies first-order differencing to remove trends
+/// 1. Removes a linear trend
 /// 2. Computes FFT on the detrended signal
-/// 3. Identifies candidate periods from periodogram peaks
+/// 3. Identifies candidate periods from periodogram peaks, and refines those of the 5 largest, which
+///    can lie between two FFT frequencies
 /// 4. Clusters nearby candidates using density-based clustering
 /// 5. Validates cluster centers using ACF on the original signal
 ///

@@ -1,3 +1,5 @@
+use std::f64::consts::PI;
+
 use super::checks::check_series;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
@@ -72,6 +74,14 @@ fn undecomposed(values: &[f64], window_length: usize) -> SsaResult {
 ///   not limit the indices in `trend_components` and `seasonal_components`.
 /// * `trend_components` - Indices of components for trend (0-based).
 /// * `seasonal_components` - Indices of components for seasonal.
+///
+/// # Groups and period
+/// Two consecutive components are an oscillation if one is the other one shifted by a quarter period, also
+/// if the window covers less than one cycle. This finds periods of up to two window lengths, or half the length of
+/// the series if that is shorter; slower oscillations count as trend. Pass a longer `window_length` for
+/// longer periods. Periods that the autocorrelation of a component shows, up to half a window, are whole
+/// numbers of points. `detected_period` is the period of the strongest oscillation, which is not the longest
+/// one if a harmonic is stronger.
 ///
 /// The groups are detected only if both are None. If one is given, the other group is empty (zeros)
 /// unless it is given too, and no period is detected (`detected_period` and `confidence` are 0).
@@ -308,10 +318,8 @@ pub(super) fn apply_ssa_grouping_defaults(
         trend_idx.push(0);
     }
     if seasonal_idx.is_empty() && n_comp >= 3 {
-        seasonal_idx.push(1);
-        if n_comp > 2 {
-            seasonal_idx.push(2);
-        }
+        // A component of the trend must not be counted twice
+        seasonal_idx.extend([1, 2].iter().filter(|&i| !trend_idx.contains(i)));
     }
 }
 
@@ -320,7 +328,7 @@ pub(super) fn auto_group_ssa_components(
     u: &[f64],
     sigma: &[f64],
     l: usize,
-    _k: usize,
+    k: usize,
     n_comp: usize,
 ) -> (Vec<usize>, Vec<usize>, f64, f64) {
     let mut trend_idx = Vec::new();
@@ -328,9 +336,28 @@ pub(super) fn auto_group_ssa_components(
     let mut detected_period = 0.0;
     let mut confidence = 0.0;
 
-    for i in 0..n_comp.min(sigma.len()) {
-        let u_col: Vec<f64> = (0..l).map(|j| u[j + i * l]).collect();
-        match classify_ssa_component(&u_col, trend_idx.len()) {
+    let count = n_comp.min(sigma.len());
+    let column = |i: usize| &u[i * l..(i + 1) * l];
+    let mut paired = false;
+
+    for i in 0..count {
+        if std::mem::take(&mut paired) {
+            seasonal_idx.push(i);
+            continue;
+        }
+        let u_col = column(i);
+        let pair = (i + 1 < sigma.len()).then(|| column(i + 1));
+        let slow = pair.and_then(|next| slow_oscillation(u_col, next, l + k - 1));
+        if let Some(period) = slow {
+            seasonal_idx.push(i);
+            paired = true;
+            if detected_period == 0.0 {
+                detected_period = period;
+                confidence = sigma[i] / sigma[0].max(1e-15);
+            }
+            continue;
+        }
+        match classify_ssa_component(u_col, trend_idx.len()) {
             SsaComponentKind::Trend => trend_idx.push(i),
             SsaComponentKind::Seasonal(period) => {
                 seasonal_idx.push(i);
@@ -345,6 +372,58 @@ pub(super) fn auto_group_ssa_components(
 
     apply_ssa_grouping_defaults(&mut trend_idx, &mut seasonal_idx, n_comp);
     (trend_idx, seasonal_idx, detected_period, confidence)
+}
+
+/// Period of two consecutive components that look like trends but are one oscillation.
+///
+/// A sinusoid gives two components, and a window that covers few cycles of it shows as few sign changes as for a
+/// trend. Limited to two window lengths, and to two cycles in the series of `n` values.
+fn slow_oscillation(first: &[f64], second: &[f64], n: usize) -> Option<f64> {
+    if !is_trend_component(first) && !is_trend_component(second) {
+        return None;
+    }
+    let longest = (2.0 * first.len() as f64).min(n as f64 / 2.0);
+    rotation_period(first, second).filter(|&period| period <= longest)
+}
+
+/// Period of the rotation that takes the points `(a[j], b[j])` to `(a[j + 1], b[j + 1])`.
+///
+/// For the two components of a sinusoid a linear map does this exactly, with eigenvalues
+/// `exp(+-2 pi i / period)` (ESPRIT). `None` if there is no such map: no rotation, growth or decay by more
+/// than a quarter per step, or a residual that is not small compared with the steps themselves.
+fn rotation_period(a: &[f64], b: &[f64]) -> Option<f64> {
+    const MAX_RESIDUAL: f64 = 0.4;
+
+    let last = a.len() - 1;
+    let dot = |x: &[f64], y: &[f64]| -> f64 { x.iter().zip(y).map(|(x, y)| x * y).sum() };
+    let (a0, b0, a1, b1) = (&a[..last], &b[..last], &a[1..], &b[1..]);
+    let (aa, ab, bb) = (dot(a0, a0), dot(a0, b0), dot(b0, b0));
+    let gram = aa * bb - ab * ab;
+    if gram <= 1e-12 * aa * bb {
+        return None;
+    }
+    // y = p a + q b, and the sum of squares that is left
+    let fit = |y: &[f64]| {
+        let (ya, yb) = (dot(a0, y), dot(b0, y));
+        let (p, q) = ((bb * ya - ab * yb) / gram, (aa * yb - ab * ya) / gram);
+        let left: f64 = (0..last)
+            .map(|j| (y[j] - p * a0[j] - q * b0[j]).powi(2))
+            .sum();
+        (p, q, left)
+    };
+    let (aa1, ab1, left_a) = fit(a1);
+    let (ba1, bb1, left_b) = fit(b1);
+
+    let half_trace = 0.5 * (aa1 + bb1);
+    let determinant = aa1 * bb1 - ab1 * ba1;
+    let growth = determinant.max(0.0).sqrt();
+    if determinant <= half_trace * half_trace || !(0.8..=1.25).contains(&growth) {
+        return None;
+    }
+    let angle = (half_trace / growth).acos();
+    // A rotation by a small angle moves the points by `angle` times their size.
+    let moved = angle * angle * (dot(a1, a1) + dot(b1, b1));
+    (left_a + left_b < MAX_RESIDUAL * moved).then_some(2.0 * PI / angle)
 }
 
 /// Check if a singular vector represents a trend component.
@@ -382,21 +461,24 @@ pub(super) fn is_periodic_component(u_col: &[f64]) -> (bool, f64) {
         return (false, 0.0);
     }
 
-    // Find first significant peak in autocorrelation
+    // Highest significant peak in autocorrelation. Smooth vectors have large values at short lags, but
+    // no peak there.
+    let acf = |lag: usize| -> f64 {
+        let products = centered.iter().zip(&centered[lag..]).map(|(x, y)| x * y);
+        products.sum::<f64>() / var
+    };
     let mut best_period = 0.0;
     let mut best_acf = 0.0;
+    let mut before = acf(1);
+    let mut here = acf(2);
 
     for lag in 2..n / 2 {
-        let mut acf = 0.0;
-        for i in 0..(n - lag) {
-            acf += centered[i] * centered[i + lag];
-        }
-        acf /= var;
-
-        if acf > best_acf && acf > 0.3 {
-            best_acf = acf;
+        let after = acf(lag + 1);
+        if here > before && here >= after && here > best_acf && here > 0.3 {
+            best_acf = here;
             best_period = lag as f64;
         }
+        (before, here) = (here, after);
     }
 
     let is_periodic = best_acf > 0.3 && best_period > 0.0;

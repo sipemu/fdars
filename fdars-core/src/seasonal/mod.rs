@@ -22,6 +22,7 @@
 //! Each function without a `Result` has a `try_*` counterpart that returns an error for input it
 //! cannot use.
 
+mod acf_peaks;
 mod autoperiod;
 mod change;
 mod checks;
@@ -72,9 +73,9 @@ pub use matrix_profile::{
 };
 pub use peak::{detect_peaks, try_detect_peaks};
 pub use period::{
-    detect_multiple_periods, estimate_period_acf, estimate_period_fft, estimate_period_regression,
-    try_detect_multiple_periods, try_estimate_period_acf, try_estimate_period_fft,
-    try_estimate_period_regression,
+    detect_multiple_periods, estimate_period_acf, estimate_period_fft, estimate_period_fft_refined,
+    estimate_period_regression, try_detect_multiple_periods, try_estimate_period_acf,
+    try_estimate_period_fft, try_estimate_period_regression,
 };
 pub use sazed::{sazed, sazed_fdata, try_sazed, try_sazed_fdata, SazedComponents, SazedResult};
 pub use ssa::{
@@ -805,6 +806,7 @@ pub(super) fn count_agreeing_periods(
 }
 
 /// Find the end of the initial ACF descent (first negative or first uptick).
+#[cfg(test)]
 pub(super) fn find_acf_descent_end(acf: &[f64]) -> usize {
     for i in 1..acf.len() {
         if acf[i] < 0.0 {
@@ -815,22 +817,6 @@ pub(super) fn find_acf_descent_end(acf: &[f64]) -> usize {
         }
     }
     1
-}
-
-/// Find the first ACF peak after initial descent. Returns Some((lag, acf_value)).
-pub(super) fn find_first_acf_peak(acf: &[f64]) -> Option<(usize, f64)> {
-    if acf.len() < 4 {
-        return None;
-    }
-
-    let min_search_start = find_acf_descent_end(acf);
-    let peaks = find_peaks_1d(&acf[min_search_start..], 1);
-    if peaks.is_empty() {
-        return None;
-    }
-
-    let peak_lag = peaks[0] + min_search_start;
-    Some((peak_lag, acf[peak_lag].max(0.0)))
 }
 
 /// Compute per-cycle seasonal strengths and identify weak seasons.
@@ -1137,29 +1123,40 @@ pub(super) fn validate_period_acf(acf: &[f64], period: f64, dt: f64) -> f64 {
 }
 
 /// Refine period estimate using gradient ascent on ACF
+///
+/// The period stays as it is unless the score rises by more than the standard error of an
+/// autocorrelation of `n` values: noise moves the maximum of the ACF, too.
 pub(super) fn refine_period_gradient(
     acf: &[f64],
     initial_period: f64,
     dt: f64,
     steps: usize,
+    n: usize,
 ) -> f64 {
+    let score = |period: f64| validate_period_acf(acf, period, dt);
     let mut period = initial_period;
-    let step_size = dt * 0.5; // Search step size
+    let step_size = dt * 0.5;
 
     for _ in 0..steps {
-        let current_score = validate_period_acf(acf, period, dt);
-        let left_score = validate_period_acf(acf, period - step_size, dt);
-        let right_score = validate_period_acf(acf, period + step_size, dt);
+        let current_score = score(period);
+        // The scores of the next lags. Half a step to the left would round back to the same lag.
+        let left_score = score(period - dt);
+        let right_score = score(period + dt);
 
         if left_score > current_score && left_score > right_score {
             period -= step_size;
         } else if right_score > current_score {
             period += step_size;
+        } else {
+            break;
         }
-        // If current is best, we've converged
     }
 
-    period.max(dt) // Ensure period is at least one time step
+    if score(period) - score(initial_period) > 1.0 / (n as f64).sqrt() {
+        period.max(dt) // Ensure period is at least one time step
+    } else {
+        initial_period
+    }
 }
 
 /// Cluster periods using a simple density-based approach

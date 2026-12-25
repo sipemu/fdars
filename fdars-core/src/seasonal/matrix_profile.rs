@@ -1,3 +1,4 @@
+use super::acf_peaks::{acf_peaks, AcfPeak, MIN_RELATIVE_PROMINENCE};
 use super::checks::check_series;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
@@ -15,13 +16,13 @@ pub struct MatrixProfileResult {
     pub profile_index: Vec<usize>,
     /// Subsequence length used
     pub subsequence_length: usize,
-    /// Detected periods from arc analysis
+    /// Detected periods from arc analysis, the primary one first
     pub detected_periods: Vec<f64>,
     /// Arc counts at each index distance (for period detection)
     pub arc_counts: Vec<usize>,
     /// Most prominent detected period
     pub primary_period: f64,
-    /// Confidence score for primary period (based on arc prominence)
+    /// Confidence score for primary period: share of the arcs that show it
     pub confidence: f64,
 }
 
@@ -61,6 +62,13 @@ fn no_profile(subsequence_length: usize) -> MatrixProfileResult {
 /// 2. Use FFT to compute first row of distance matrix
 /// 3. Update subsequent rows incrementally using the dot product update rule
 /// 4. Track minimum distance and index at each position
+///
+/// # Period
+/// The most frequent distance between a window and its nearest neighbour. This can be a multiple of the period,
+/// always so for periods inside the exclusion zone (1/8 of the length with the defaults). If the windows are nearly
+/// as similar at a fraction of this distance, the fraction is the primary period. It need not be a whole number
+/// of points. The distances that are multiples of it are then not in `detected_periods`, and count
+/// for `confidence`.
 ///
 /// # Arguments
 /// * `values` - Time series values
@@ -159,8 +167,15 @@ fn compute_matrix_profile(
     let (profile, profile_index) = stomp_core(values, m, &means, &stds, exclusion_radius);
 
     // Perform arc analysis to detect periods
-    let (arc_counts, detected_periods, primary_period, confidence) =
+    let (arc_counts, mut detected_periods, mut primary_period, mut confidence) =
         analyze_arcs(&profile_index, profile_len, m);
+    let similarity = |lag: usize| window_correlation(values, m, &means, &stds, lag);
+    if let Some(period) = shorter_period(similarity, primary_period as usize, exclusion_radius) {
+        detected_periods.retain(|&d| !is_multiple(d, period));
+        detected_periods.insert(0, period);
+        primary_period = period;
+        confidence = share_of_multiples(&arc_counts, period).max(confidence);
+    }
 
     MatrixProfileResult {
         profile,
@@ -393,6 +408,78 @@ fn analyze_arcs(
     };
 
     (arc_counts, detected_periods, primary_period, confidence)
+}
+
+/// Mean correlation of the windows that are `lag` points apart.
+fn window_correlation(values: &[f64], m: usize, means: &[f64], stds: &[f64], lag: usize) -> f64 {
+    let pairs = means.len() - lag;
+    let product = |i: usize| values[i] * values[i + lag];
+    let mut dot: f64 = (0..m).map(product).sum();
+    let mut sum = 0.0;
+    for i in 0..pairs {
+        if i > 0 {
+            dot += product(i + m - 1) - product(i - 1);
+        }
+        let j = i + lag;
+        let covariance = dot / m as f64 - means[i] * means[j];
+        sum += (covariance / (stds[i] * stds[j])).clamp(-1.0, 1.0);
+    }
+    sum / pairs as f64
+}
+
+/// The period of which the distance of the nearest neighbours is a multiple, if there is one.
+///
+/// Nearest neighbours cannot be closer than the exclusion zone, and with noise a later cycle is often nearer
+/// than the next one. The period is the first lag at which the windows are nearly as similar, on average,
+/// as at `distance`. The limit is lower for lags in the exclusion zone, which the neighbours could not have.
+fn shorter_period(
+    similarity: impl Fn(usize) -> f64,
+    distance: usize,
+    exclusion_radius: usize,
+) -> Option<f64> {
+    const MIN_SIMILARITY: f64 = 0.3;
+    const MIN_RELATIVE_OUTSIDE: f64 = 0.85;
+
+    if distance < 4 {
+        return None;
+    }
+    let similarity: Vec<f64> = (0..=distance).map(similarity).collect();
+    if similarity[distance] < MIN_SIMILARITY {
+        return None;
+    }
+    let lowest = similarity.iter().copied().fold(f64::INFINITY, f64::min);
+    let height = similarity[distance] - lowest;
+    let stands_out = |p: &AcfPeak| {
+        let share = if p.lag <= exclusion_radius {
+            MIN_RELATIVE_PROMINENCE
+        } else {
+            MIN_RELATIVE_OUTSIDE
+        };
+        p.prominence >= share * height
+    };
+    let lag = acf_peaks(&similarity).into_iter().find(stands_out)?.lag as f64;
+    let cycles = (distance as f64 / lag).round();
+    let period = distance as f64 / cycles;
+    (cycles >= 2.0 && (period - lag).abs() <= 1.0).then_some(period)
+}
+
+/// Whether a distance is a multiple of `period`, up to rounding.
+fn is_multiple(distance: f64, period: f64) -> bool {
+    let cycles = (distance / period).round();
+    cycles >= 1.0 && (distance - cycles * period).abs() <= 0.5
+}
+
+/// Share of the arcs whose length is a multiple of `period`, beyond the share by chance.
+fn share_of_multiples(arc_counts: &[usize], period: f64) -> f64 {
+    let total: usize = arc_counts.iter().sum();
+    let hits: usize = arc_counts
+        .iter()
+        .enumerate()
+        .filter(|(d, _)| is_multiple(*d as f64, period))
+        .map(|(_, c)| c)
+        .sum();
+    let chance = 1.0 / period;
+    ((hits as f64 / total.max(1) as f64 - chance) / (1.0 - chance)).max(0.0)
 }
 
 /// Compute Matrix Profile for functional data (multiple curves).

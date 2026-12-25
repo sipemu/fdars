@@ -1,6 +1,8 @@
+use super::acf_peaks::{acf_peaks, period_peak};
+use super::autoperiod::detrend;
 use super::checks::{check_any_curves, check_even_curves, check_flat};
-use super::tones::Tones;
-use super::{compute_mean_curve, find_peaks_1d, periodogram, DetectedPeriod, PeriodEstimate};
+use super::tones::{refined_periods, Tones};
+use super::{compute_mean_curve, periodogram, DetectedPeriod, PeriodEstimate};
 use crate::basis::fourier_basis_with_period;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
@@ -25,7 +27,7 @@ fn no_period() -> PeriodEstimate {
 /// returns the corresponding period.
 ///
 /// The frequencies are whole numbers of cycles over the series, so that the period can be off by half a
-/// cycle: 25 % for 2.5 cycles, 5 % for 10.5. [`detect_multiple_periods`] and
+/// cycle: 25 % for 2.5 cycles, 5 % for 10.5. [`estimate_period_fft_refined`], [`detect_multiple_periods`] and
 /// [`lomb_scargle`](crate::seasonal::lomb_scargle) also find periods in between.
 ///
 /// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
@@ -126,9 +128,76 @@ fn compute_estimate_period_fft(data: &FdMatrix, argvals: &[f64]) -> PeriodEstima
     }
 }
 
+/// Estimate period using FFT periodogram, also between two FFT frequencies.
+///
+/// Finds the FFT frequency of [`estimate_period_fft`] and moves the period to where the neighbouring Fourier
+/// coefficients put it. It stays the same, with the same bits, unless they show another one (see
+/// [`detect_multiple_periods`]). `frequency` is `1 / period`; `power` and `confidence` are those of the FFT
+/// frequency.
+///
+/// The largest value of the periodogram decides, so that a trend is still reported as a period of about the
+/// length of the series, and a shape with several humps as a fraction of its period.
+///
+/// # Errors
+///
+/// Those of [`try_estimate_period_fft`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::seasonal::{estimate_period_fft, estimate_period_fft_refined};
+///
+/// // 2.5 cycles
+/// let t: Vec<f64> = (0..200).map(f64::from).collect();
+/// let y = t.iter().map(|t| (2.0 * std::f64::consts::PI * t / 80.0).sin()).collect();
+/// let data = FdMatrix::from_column_major(y, 1, 200).unwrap();
+/// assert!((estimate_period_fft(&data, &t).period - 80.0).abs() > 10.0);
+/// assert!((estimate_period_fft_refined(&data, &t).unwrap().period - 80.0).abs() < 1.0);
+/// ```
+pub fn estimate_period_fft_refined(
+    data: &FdMatrix,
+    argvals: &[f64],
+) -> Result<PeriodEstimate, FdarError> {
+    let mut est = try_estimate_period_fft(data, argvals)?;
+    let mean_curve = compute_mean_curve(data);
+    est.period = refined_fft_period(&mean_curve, argvals, est.frequency, est.period);
+    if est.period.is_finite() {
+        est.frequency = 1.0 / est.period;
+    }
+    Ok(est)
+}
+
+/// Period near the FFT frequency `frequency` with the period `period`.
+pub(super) fn refined_fft_period(
+    data: &[f64],
+    argvals: &[f64],
+    frequency: f64,
+    period: f64,
+) -> f64 {
+    let m = data.len();
+    let span = (argvals[m - 1] - argvals[0]) / (m - 1) as f64 * m as f64;
+    let bin = (frequency * span).round() as usize;
+    if bin == 0 || !period.is_finite() {
+        return period;
+    }
+    // A trend leaks into the coefficients, but a single cycle would largely be taken for a trend.
+    let y = if bin == 1 {
+        data.to_vec()
+    } else {
+        detrend(data, argvals)
+    };
+    refined_periods(y, argvals, &[(bin, period)])[0]
+}
+
 /// Estimate period using autocorrelation function.
 ///
-/// Finds the first significant peak in the ACF after lag 0.
+/// Finds the first peak in the ACF after lag 0 that stands out from its valleys at least 75 % as much as the
+/// most prominent peak. Peaks from noise at short lags and the smaller ones of a shape with
+/// several humps are passed over. The period is a whole number of grid steps.
+///
+/// Data without a period still have a peak: check that `confidence`, the autocorrelation at the period, is
+/// well above `2 / sqrt(m)`.
 ///
 /// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
 /// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
@@ -189,24 +258,18 @@ fn compute_estimate_period_acf(data: &FdMatrix, argvals: &[f64], max_lag: usize)
 
     let acf = super::autocorrelation(&mean_curve, max_lag);
 
-    // Find first peak after lag 0 (skip first few lags to avoid finding lag 0)
-    let min_lag = 2;
-    let peaks = find_peaks_1d(&acf[min_lag..], 1);
-
-    if peaks.is_empty() {
+    let Some(peak) = period_peak(&acf_peaks(&acf)) else {
         return no_period();
-    }
-
-    let peak_lag = peaks[0] + min_lag;
+    };
     let dt = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
-    let period = peak_lag as f64 * dt;
+    let period = peak.lag as f64 * dt;
     let frequency = if period > 1e-15 { 1.0 / period } else { 0.0 };
 
     PeriodEstimate {
         period,
         frequency,
-        power: acf[peak_lag],
-        confidence: acf[peak_lag].abs(),
+        power: peak.value,
+        confidence: peak.value.abs(),
     }
 }
 
@@ -376,7 +439,8 @@ fn compute_estimate_period_regression(
 /// 1. Finds the dominant FFT frequency
 /// 2. Refines the period if the sinusoid lies between two FFT frequencies
 /// 3. Checks both FFT confidence and seasonal strength as stopping criteria
-/// 4. Fits amplitude and phase by least squares and subtracts the sinusoid
+/// 4. Fits amplitude and phase by least squares and subtracts the sinusoid, or the alternating wave
+///    1, -1, 1, ... if the period is two steps
 /// 5. Repeats on the residual until stopping criteria are met, or only rounding errors are left
 ///
 /// # Refinement

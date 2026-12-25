@@ -23,6 +23,9 @@ const MAX_SHIFT: f64 = 0.75;
 /// Most sinusoids that are fitted jointly. The ones before them are then no longer changed.
 const MAX_JOINT: usize = 10;
 
+/// Most periods that [`refined_periods`] refines. The time grows faster than their square.
+const MAX_REFINED: usize = 5;
+
 /// A sinusoid with `bin + shift` cycles over the series.
 #[derive(Clone, Copy)]
 struct Cycles {
@@ -331,6 +334,57 @@ impl JointFit {
     }
 }
 
+/// How a sinusoid is removed.
+enum Wave {
+    /// At its own period, together with others.
+    Joint(JointFit),
+    /// At the period of the FFT frequency.
+    OnBin,
+    /// The wave 1, -1, 1, ... of the shortest period, and the series without it.
+    Alternating { amplitude: f64, rest: Vec<f64> },
+}
+
+/// Sum of squares around the mean.
+fn sum_of_squares(y: &[f64]) -> f64 {
+    let mean = y.iter().sum::<f64>() / y.len() as f64;
+    y.iter().map(|v| (v - mean).powi(2)).sum()
+}
+
+/// Periods of the sinusoids near FFT frequencies, given as (whole cycles, period), the largest first.
+///
+/// The FFT period stays, with the same bits, if the data do not show another one ([`Tones::on_bin`]), and
+/// also after the first [`MAX_REFINED`] ones, which are too small to matter.
+pub(super) fn refined_periods(y: Vec<f64>, argvals: &[f64], bins: &[(usize, f64)]) -> Vec<f64> {
+    let mut tones = Tones::new(y, argvals);
+    for &(bin, bin_period) in bins.iter().take(MAX_REFINED) {
+        let new = Cycles {
+            bin,
+            shift: 0.0,
+            bin_period,
+        };
+        tones.detected.push(DetectedPeriod {
+            period: bin_period,
+            confidence: 0.0,
+            strength: 0.0,
+            amplitude: 0.0,
+            phase: 0.0,
+            iteration: 0,
+        });
+        if tones.is_exhausted() {
+            continue;
+        }
+        let wave = tones.fit_wave(new);
+        if matches!(wave, Wave::Alternating { .. }) {
+            let last = tones.detected.len() - 1;
+            tones.detected[last].period = tones.shortest_period();
+        }
+        tones.remove(new, wave);
+    }
+    let refined = tones.detected.iter().map(|d| d.period);
+    let others = bins.iter().skip(MAX_REFINED).map(|b| b.1);
+    refined.chain(others).collect()
+}
+
 /// Removes one sinusoid after the other from a series.
 pub(super) struct Tones<'a> {
     argvals: &'a [f64],
@@ -367,9 +421,7 @@ impl<'a> Tones<'a> {
 
     /// Whether only rounding errors are left.
     fn is_exhausted(&self) -> bool {
-        let mean = self.rest.iter().sum::<f64>() / self.rest.len() as f64;
-        let left: f64 = self.rest.iter().map(|v| (v - mean).powi(2)).sum();
-        left <= 1e-20 * self.size
+        sum_of_squares(&self.rest) <= 1e-20 * self.size
     }
 
     /// Finds and removes the next sinusoid. `false` if there is none.
@@ -391,11 +443,12 @@ impl<'a> Tones<'a> {
             shift: 0.0,
             bin_period: est.period,
         };
-        let joint = self.fit_with(new);
+        let wave = self.fit_wave(new);
         // The period, and the series without the other sinusoids
-        let (period, single) = match &joint {
-            Some(fit) => fit.last_alone(self.argvals, self.span),
-            None => (est.period, rest),
+        let (period, single) = match &wave {
+            Wave::Joint(fit) => fit.last_alone(self.argvals, self.span),
+            Wave::OnBin => (est.period, rest),
+            Wave::Alternating { .. } => (self.shortest_period(), rest),
         };
         let strength = seasonal_strength_variance(&single, self.argvals, period, 3);
         if strength < min_strength || strength.is_nan() {
@@ -410,11 +463,77 @@ impl<'a> Tones<'a> {
             phase: 0.0,
             iteration: self.detected.len() + 1,
         });
-        match joint {
-            Some(fit) => self.accept(fit),
-            None => self.remove_on_bin(new),
-        }
+        self.remove(new, wave);
         true
+    }
+
+    /// Two steps of the grid.
+    fn shortest_period(&self) -> f64 {
+        2.0 * self.span / self.rest.len() as f64
+    }
+
+    /// Best description of a new sinusoid near an FFT frequency.
+    fn fit_wave(&mut self, new: Cycles) -> Wave {
+        let joint = self.fit_with(new);
+        if 2 * new.bin + 1 == self.rest.len() {
+            let left = match &joint {
+                Some(fit) if self.is_plausible(fit) => sum_of_squares(&fit.rest),
+                Some(_) => f64::INFINITY,
+                None => {
+                    let mut rest = self.rest.clone();
+                    fit_and_subtract_sinusoid(&mut rest, self.argvals, new.bin_period);
+                    sum_of_squares(&rest)
+                }
+            };
+            if let Some(wave) = self.alternating(left) {
+                return wave;
+            }
+        }
+        joint.map_or(Wave::OnBin, Wave::Joint)
+    }
+
+    /// Whether the last sinusoid of a fit is at most twice as large as the series it is fitted to.
+    ///
+    /// Next to the shortest period cosine and sine are nearly the same, so that a small difference of two
+    /// huge waves can fit the noise.
+    fn is_plausible(&self, fit: &JointFit) -> bool {
+        let [a, b] = fit.waves[fit.waves.len() - 1];
+        let mean = self.rest.iter().sum::<f64>() / self.rest.len() as f64;
+        let largest = |a: f64, v: &f64| a.max((v - mean).abs());
+        a.hypot(b) <= 2.0 * self.rest.iter().fold(0.0, largest)
+    }
+
+    /// The wave 1, -1, 1, ... in a series of odd length, if a sinusoid that leaves `left` is no better.
+    ///
+    /// It has half a cycle more than the largest FFT frequency. Cosine and sine are the same there, so that
+    /// the fit of a sinusoid stops beside it.
+    fn alternating(&self, left: f64) -> Option<Wave> {
+        let m = self.rest.len() as f64;
+        let sign = |j: usize| if j % 2 == 0 { 1.0 } else { -1.0 };
+        let product = |(j, y): (usize, &f64)| (sign(j) - 1.0 / m) * y;
+        let amplitude = self.rest.iter().enumerate().map(product).sum::<f64>() / (m - 1.0 / m);
+        let without = |(j, y): (usize, &f64)| y - amplitude * sign(j);
+        let rest: Vec<f64> = self.rest.iter().enumerate().map(without).collect();
+        // The sinusoid has two more parameters. Noise makes it better by this much in 1 of 30 series.
+        let limit = left * (1.0 + 7.0 / m) + 1e-20 * self.size;
+        (sum_of_squares(&rest) <= limit).then_some(Wave::Alternating { amplitude, rest })
+    }
+
+    /// Removes the last sinusoid of `detected`.
+    fn remove(&mut self, new: Cycles, wave: Wave) {
+        match wave {
+            Wave::Joint(fit) => self.accept(fit),
+            Wave::OnBin => self.remove_on_bin(new),
+            Wave::Alternating { amplitude, rest } => {
+                self.rest = rest;
+                self.start_group();
+                let phase = 2.0 * PI * self.argvals[0] / self.shortest_period();
+                let (sin, cos) = phase.sin_cos();
+                let last = self.detected.len() - 1;
+                self.detected[last].amplitude = amplitude.abs();
+                self.detected[last].phase = (amplitude * sin).atan2(amplitude * cos);
+            }
+        }
     }
 
     /// Joint fit with a new sinusoid, or `None` if all of them have whole cycles.

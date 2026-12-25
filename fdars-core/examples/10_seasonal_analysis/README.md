@@ -30,6 +30,6 @@ Period estimates from all methods (should be near 2.0), SAZED component breakdow
 ## Key concepts
 
 - **FFT period**: dominant frequency peak in the power spectrum
-- **ACF period**: first significant peak in the autocorrelation function
+- **ACF period**: first prominent peak in the autocorrelation function
 - **SAZED**: ensemble of 5 components (spectral, ACF peak, ACF average, zero-crossing, spectral diff)
 - **Seasonal strength**: how much variance is explained by the seasonal component (0 = none, 1 = all)

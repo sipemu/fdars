@@ -68,6 +68,11 @@ fn no_peak() -> LombScargleResult {
 /// 2. Compute the normalized power P(omega)
 /// 3. Estimate false alarm probability using the exponential distribution
 ///
+/// The false alarm probability counts one independent frequency per value up to the pseudo-Nyquist frequency,
+/// and more in proportion for a wider range of frequencies. Times on a grid, also with gaps, have no more of
+/// them above half the sampling frequency of the grid. It is close to the share in white noise for 100 or more
+/// values, and too large (cautious) for fewer or if `frequencies` cover a narrow range.
+///
 /// # Arguments
 /// * `times` - Observation times (not necessarily evenly spaced)
 /// * `values` - Observed values at each time
@@ -205,7 +210,7 @@ fn compute_lomb_scargle(
     };
 
     // Compute false alarm probability
-    let n_indep = estimate_independent_frequencies(times, freqs.len());
+    let n_indep = independent_frequencies(times, &freqs);
     let fap = lomb_scargle_fap(peak_power, n_indep, n);
 
     // Compute periods from frequencies
@@ -350,6 +355,54 @@ pub(super) fn estimate_independent_frequencies(times: &[f64], n_freq: usize) -> 
     // A conservative estimate is min(n_data, n_frequencies)
     let n = times.len();
     n.min(n_freq)
+}
+
+/// Number of independent frequencies among `freqs`.
+///
+/// At least [`estimate_independent_frequencies`], which is right up to the pseudo-Nyquist frequency.
+/// A wider range has two per cycle over the time span, as far as the frequencies are different ones: on a
+/// grid of times, those above half the sampling frequency repeat the ones below.
+fn independent_frequencies(times: &[f64], freqs: &[f64]) -> usize {
+    let (first, last) = range(times);
+    let (low, high) = range(freqs);
+    let step = common_step(times, 0.5 / high.abs().max(low.abs()));
+    let width = (high - low).min(step.map_or(f64::INFINITY, |s| 0.5 / s));
+    let wide = (2.0 * (last - first) * width) as usize;
+    estimate_independent_frequencies(times, freqs.len()).max(wide.min(freqs.len()))
+}
+
+/// Smallest and largest value.
+fn range(values: &[f64]) -> (f64, f64) {
+    values
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(a, b), &v| {
+            (a.min(v), b.max(v))
+        })
+}
+
+/// The step of the grid on which all times lie, if it is at least `shortest`.
+fn common_step(times: &[f64], shortest: f64) -> Option<f64> {
+    let mut sorted = times.to_vec();
+    sorted.sort_by(f64::total_cmp);
+    let tolerance = 1e-3 * shortest;
+    let mut step = 0.0;
+    for pair in sorted.windows(2) {
+        // Euclid's algorithm
+        let mut rest = pair[1] - pair[0];
+        while rest > tolerance {
+            (step, rest) = (rest, (step - (step / rest).round() * rest).abs());
+        }
+        if step > 0.0 && step < shortest * (1.0 - 1e-6) {
+            return None;
+        }
+    }
+    let length = sorted[sorted.len() - 1] - sorted[0];
+    let step = length / (length / step).round();
+    let on_grid = |t: &f64| {
+        let steps = (t - sorted[0]) / step;
+        (steps - steps.round()).abs() < 0.01
+    };
+    sorted.iter().all(on_grid).then_some(step)
 }
 
 /// Compute false alarm probability for Lomb-Scargle peak.
