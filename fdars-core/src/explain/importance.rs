@@ -225,8 +225,8 @@ pub fn fpc_permutation_importance_with_covariates(
 /// count does not match `fit.fpca.mean`, or `y.len()` does not match the row
 /// count.
 /// Returns [`FdarError::InvalidDimension`] if the model was fitted with scalar covariates.
-/// Returns [`FdarError::InvalidParameter`] if `n_perm` is zero or `data` or `y` has NaN or infinite
-/// values.
+/// Returns [`FdarError::InvalidParameter`] if `n_perm` is zero, `data` has NaN or infinite values, or
+/// a label is not 0 or 1.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fpc_permutation_importance_logistic(
     fit: &FunctionalLogisticResult,
@@ -704,8 +704,8 @@ pub fn conditional_permutation_importance(
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows, its column
 /// count does not match `fit.fpca.mean`, or `y.len()` does not match the row
 /// count.
-/// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero, or `data`, `y` or
-/// `scalar_covariates` has NaN or infinite values.
+/// Returns [`FdarError::InvalidParameter`] if `n_perm` or `n_bins` is zero, `data` or
+/// `scalar_covariates` has NaN or infinite values, or a label is not 0 or 1.
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
 /// and one column per covariate of the fit, or is `None` for a fit with covariates.
 #[must_use = "expensive computation whose result should not be discarded"]

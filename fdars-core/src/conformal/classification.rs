@@ -10,7 +10,7 @@ use crate::elastic_regression::{
     ElasticLogisticResult,
 };
 use crate::error::FdarError;
-use crate::explain::{project_scores, subsample_rows};
+use crate::explain::{check_binary_labels, project_scores, subsample_rows};
 use crate::explain_generic::FpcPredictor;
 use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
@@ -19,8 +19,8 @@ use crate::scalar_on_function::functional_logistic_with_argvals;
 
 use super::{
     argmax, build_classification_result, check_finite_curves, check_scalar_covariates,
-    compute_cal_scores, conformal_split, not_binary, subset_vec_i8, subset_vec_usize,
-    validate_split_inputs, ClassificationScore, ConformalClassificationResult, ConformalMethod,
+    compute_cal_scores, conformal_split, subset_vec_i8, subset_vec_usize, validate_split_inputs,
+    ClassificationScore, ConformalClassificationResult, ConformalMethod,
 };
 
 /// Split-conformal prediction sets for functional classifiers (LDA / QDA / kNN).
@@ -311,9 +311,7 @@ pub fn conformal_logistic_with_argvals(
         (test_data, scalar_test, "scalar_test"),
     )?;
     // The refit checks only the proper-training labels; -1 would count as class 0 in calibration.
-    if let Some(i) = y.iter().position(|&v| v != 0.0 && v != 1.0) {
-        return Err(not_binary(y[i], i));
-    }
+    check_binary_labels(y)?;
 
     let (proper_idx, cal_idx) = conformal_split(n, cal_fraction, seed);
     if proper_idx.len() < ncomp + 2 {

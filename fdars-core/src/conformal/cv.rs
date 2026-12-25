@@ -410,7 +410,31 @@ fn validate_cv_classif_inputs(
     Ok(n_classes)
 }
 
+/// Require a probability for the largest label, `n_classes - 1`, in at least one fold.
+///
+/// Every class has training curves in some fold, so labels such as `1..=G` for a classifier that
+/// numbers its classes from 0 are the reason if it is missing in all of them.
+fn check_label_probabilities(
+    n_classes: usize,
+    n_probs: usize,
+    n_models: usize,
+) -> Result<(), FdarError> {
+    if n_models == 0 || n_probs >= n_classes {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter: "y",
+        message: format!(
+            "labels must be indices into the class probabilities, got {} but at most {n_probs} \
+             probabilities per curve",
+            n_classes - 1
+        ),
+    })
+}
+
 /// Cross-conformal (CV+) prediction sets for classification.
+///
+/// The labels `y` are indices into the probability vectors: `0, 1, ..., G - 1` for `G` classes.
 ///
 /// The `fit_predict_probs` closure takes `(train_data, train_y, train_sc, predict_data, predict_sc)`,
 /// fits on `train_data`/`train_y`, and returns `Some((probs, _))` — probability vectors on
@@ -423,7 +447,8 @@ fn validate_cv_classif_inputs(
 /// rows in `data`, `y` is empty (no classes can be determined), or the scalar covariates are
 /// given for only one of the two data sets, have different columns, or do not have one row per
 /// curve.
-/// Returns [`FdarError::InvalidParameter`] if `alpha` is not in (0, 1).
+/// Returns [`FdarError::InvalidParameter`] if `alpha` is not in (0, 1), or if no fold has a
+/// probability for the largest label.
 /// Returns [`FdarError::ComputationFailed`] if the `fit_predict_probs` closure returns
 /// `None`, only NaN, or a wrong number of predictions on any fold, or no valid folds are produced.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -455,6 +480,7 @@ pub fn cv_conformal_classification(
     let mut all_cal_scores = vec![0.0; n];
     let mut test_probs_sum: Vec<Vec<f64>> = vec![vec![0.0; n_classes]; n_test];
     let mut n_models = 0usize;
+    let mut n_probs = 0usize;
 
     for fold in 0..n_folds {
         let (train_idx, test_idx) = fold_indices(&folds, fold);
@@ -478,6 +504,7 @@ pub fn cv_conformal_classification(
         for (orig_i, score) in indexed_scores {
             all_cal_scores[orig_i] = score;
         }
+        n_probs = test_probs.iter().map(Vec::len).fold(n_probs, usize::max);
         for j in 0..n_test.min(test_probs.len()) {
             for c in 0..n_classes.min(test_probs[j].len()) {
                 test_probs_sum[j][c] += test_probs[j][c];
@@ -485,6 +512,7 @@ pub fn cv_conformal_classification(
         }
         n_models += 1;
     }
+    check_label_probabilities(n_classes, n_probs, n_models)?;
 
     aggregate_conformal_results(
         all_cal_scores,

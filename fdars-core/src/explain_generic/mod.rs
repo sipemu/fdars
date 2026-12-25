@@ -7,7 +7,7 @@
 //! The generic functions delegate to internal helpers from [`crate::explain`].
 
 use crate::error::FdarError;
-use crate::explain::project_scores;
+use crate::explain::{check_binary_labels, project_scores};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_covariate_rows, check_covariates, check_grid_length};
@@ -54,8 +54,11 @@ pub use stability::{generic_stability, generic_stability_with_argvals, generic_v
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum TaskType {
+    /// A number.
     Regression,
+    /// The classes 0 and 1.
     BinaryClassification,
+    /// The classes `0..g` for the given number `g` of classes.
     MulticlassClassification(usize),
 }
 
@@ -250,7 +253,8 @@ fn check_class_input(
     })
 }
 
-/// [`check_class_input`], and finite labels: a NaN label would count as a wrong prediction.
+/// [`check_class_input`], and the labels of the classes: any other label would count as a wrong
+/// prediction.
 fn check_class_labels(
     model: &dyn FpcPredictor,
     data: &FdMatrix,
@@ -258,10 +262,23 @@ fn check_class_labels(
     y: &[f64],
 ) -> Result<(), FdarError> {
     check_class_input(model, data, scalar_covariates)?;
-    if model.task_type() == TaskType::Regression {
-        return Ok(());
+    let classes = match model.task_type() {
+        TaskType::Regression => return Ok(()),
+        TaskType::BinaryClassification => return check_binary_labels(y),
+        TaskType::MulticlassClassification(g) => 0..g,
+    };
+    let is_class = |v: f64| v.fract() == 0.0 && v >= 0.0 && v < classes.end as f64;
+    match y.iter().position(|&v| !is_class(v)) {
+        None => Ok(()),
+        Some(i) => Err(FdarError::InvalidParameter {
+            parameter: "y",
+            message: format!(
+                "labels must be the classes 0 to {} of the model, got {} at index {i}",
+                classes.end.saturating_sub(1),
+                y[i]
+            ),
+        }),
     }
-    check_finite_input(y, "y")
 }
 
 /// Class 0 or 1 of a probability, NaN if it is NaN.

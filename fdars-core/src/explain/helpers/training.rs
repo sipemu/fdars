@@ -3,6 +3,7 @@
 //! A fit stores its scores, so a curve is recognised by them, also without its covariates. The
 //! stored fitted values are used for the training curves only, which keeps their exact bits.
 
+use super::logistic::check_binary_labels;
 use super::projection::{compute_column_means, compute_score_variance};
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
@@ -327,6 +328,7 @@ pub(crate) fn check_training_labels(
     fit: &FunctionalLogisticResult,
     y: &[f64],
 ) -> Result<(), FdarError> {
+    check_binary_labels(y)?;
     let expected = fit.log_likelihood;
     let actual = logistic_log_likelihood(&fit.probabilities, y);
     if (actual - expected).abs() <= SAME_VALUE * (1.0 + expected.abs()) {

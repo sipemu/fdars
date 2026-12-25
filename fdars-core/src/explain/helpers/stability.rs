@@ -1,5 +1,8 @@
 //! Stability analysis and statistical helpers.
 
+use super::kernel::component_coefficients;
+use crate::regression::FpcaResult;
+
 // Re-export the canonical quantile from helpers for backward compatibility.
 pub(crate) use crate::helpers::quantile_sorted;
 
@@ -123,14 +126,14 @@ fn coefficient_std_from_bootstrap(all_coefs: &[Vec<f64>], ncomp: usize) -> Vec<f
         .collect()
 }
 
-/// Build stability result from collected bootstrap data.
+/// Build stability result from β(t) and the metric of the bootstrap refits.
+///
+/// β(t) and the metric do not depend on how a refit chose its components. Its coefficients do, so
+/// they are taken for the components of `reference`, the FPCA of all curves.
 pub(crate) fn build_stability_result(
     all_beta_t: &[Vec<f64>],
-    all_coefs: &[Vec<f64>],
-    all_abs_coefs: &[Vec<f64>],
     all_metrics: &[f64],
-    m: usize,
-    ncomp: usize,
+    reference: &FpcaResult,
 ) -> Option<super::super::advanced::StabilityAnalysisResult> {
     use super::super::advanced::StabilityAnalysisResult;
 
@@ -138,10 +141,19 @@ pub(crate) fn build_stability_result(
     if n_success < 2 {
         return None;
     }
+    let (m, ncomp) = reference.rotation.shape();
+    let all_coefs: Vec<Vec<f64>> = all_beta_t
+        .iter()
+        .map(|beta_t| component_coefficients(beta_t, reference, ncomp))
+        .collect();
+    let all_abs_coefs: Vec<Vec<f64>> = all_coefs
+        .iter()
+        .map(|coefs| coefs.iter().map(|c| c.abs()).collect())
+        .collect();
     let (_mean, beta_t_std, beta_t_cv) = pointwise_mean_std_cv(all_beta_t, m);
-    let coefficient_std = coefficient_std_from_bootstrap(all_coefs, ncomp);
+    let coefficient_std = coefficient_std_from_bootstrap(&all_coefs, ncomp);
     let metric_std = sample_std(all_metrics);
-    let importance_stability = mean_pairwise_spearman(all_abs_coefs);
+    let importance_stability = mean_pairwise_spearman(&all_abs_coefs);
 
     Some(StabilityAnalysisResult {
         beta_t_std,

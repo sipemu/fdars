@@ -2,15 +2,16 @@
 
 use super::helpers::{
     anchor_beam_search, beta_depth_from_bootstrap, build_stability_result,
-    calibration_gap_weighted, check_logistic_input, check_training_labels, component_coefficients,
-    compute_score_depths, conformal_quantile_and_coverage, predict_from_scores, project_scores,
-    subsample_rows, validate_conformal_inputs, LinearPredictions, LogisticPredictions,
+    calibration_gap_weighted, check_binary_labels, check_logistic_input, check_training_labels,
+    component_coefficients, compute_score_depths, conformal_quantile_and_coverage,
+    predict_from_scores, project_scores, subsample_rows, validate_conformal_inputs,
+    LinearPredictions, LogisticPredictions,
 };
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_covariate_pair, check_covariate_rows, check_covariates};
-use crate::regression::FpcaResult;
+use crate::regression::{fdata_to_pc, FpcaResult};
 use crate::scalar_on_function::{
     fregre_lm_with_argvals, functional_logistic_with_argvals, sigmoid, FregreLmResult,
     FunctionalLogisticResult,
@@ -530,7 +531,7 @@ pub fn regression_depth(
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 rows,
 /// zero columns, or `y.len()` does not match the row count.
-/// Returns [`FdarError::InvalidParameter`] if `n_boot` is zero.
+/// Returns [`FdarError::InvalidParameter`] if `n_boot` is zero or a label is not 0 or 1.
 /// Returns [`FdarError::ComputationFailed`] if score depth computation returns
 /// empty.
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
@@ -576,6 +577,7 @@ pub fn regression_depth_logistic(
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
     validate_argvals(&fit.argvals, m)?;
     check_covariates(scalar_covariates, n, fit.gamma.len(), "scalar_covariates")?;
+    check_binary_labels(y)?;
     let ncomp = fit.ncomp;
     let scores = project_scores(
         data,
@@ -623,21 +625,37 @@ pub fn regression_depth_logistic(
 // ===========================================================================
 
 /// Result of bootstrap stability analysis.
+///
+/// Each refit has its own principal components, which can differ in sign and order from those of the
+/// other refits or be rotated. Its coefficients are therefore taken for the components of all curves,
+/// `∫ β(t) φ_k(t) dt`. β(t) and the metric do not depend on the choice of the components.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct StabilityAnalysisResult {
     /// Pointwise std of β(t) across bootstraps (length m).
     pub beta_t_std: Vec<f64>,
-    /// Std of FPC coefficients γ_k across bootstraps (length ncomp).
+    /// Std across bootstraps of the coefficients γ_k for the components of all curves (length
+    /// ncomp, or fewer if the curves have fewer components: at most `n - 1` and `m`).
     pub coefficient_std: Vec<f64>,
     /// Std of R² or accuracy across bootstraps.
     pub metric_std: f64,
     /// Coefficient of variation of β(t): std / |mean| (length m).
     pub beta_t_cv: Vec<f64>,
-    /// Mean Spearman rank correlation of FPC importance rankings.
+    /// Mean Spearman rank correlation between the refits of the ranking of the components of all
+    /// curves by |γ_k|. It is 0 for a single component.
     pub importance_stability: f64,
     /// Number of successful bootstrap refits.
     pub n_boot_success: usize,
+}
+
+/// Components of all curves, which the fit to all curves has. The refits are compared in them.
+pub(crate) fn reference_components(
+    data: &FdMatrix,
+    ncomp: usize,
+    argvals: &[f64],
+) -> Result<FpcaResult, FdarError> {
+    let (n, m) = data.shape();
+    fdata_to_pc(data, ncomp.min(n - 1).min(m), argvals)
 }
 
 /// Bootstrap stability analysis of a linear functional regression.
@@ -735,12 +753,11 @@ pub fn explanation_stability_with_argvals(
     check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
     validate_argvals(argvals, m)?;
+    let reference = reference_components(data, ncomp, argvals)?;
 
     let mut rng = StdRng::seed_from_u64(seed);
     let mut all_beta_t: Vec<Vec<f64>> = Vec::new();
-    let mut all_coefs: Vec<Vec<f64>> = Vec::new();
     let mut all_metrics: Vec<f64> = Vec::new();
-    let mut all_abs_coefs: Vec<Vec<f64>> = Vec::new();
 
     for _ in 0..n_boot {
         let idx: Vec<usize> = (0..n).map(|_| rng.gen_range(0..n)).collect();
@@ -750,22 +767,12 @@ pub fn explanation_stability_with_argvals(
         if let Ok(refit) =
             fregre_lm_with_argvals(&boot_data, &boot_y, argvals, boot_sc.as_ref(), ncomp)
         {
-            all_beta_t.push(refit.beta_t.clone());
-            let coefs: Vec<f64> = (0..ncomp).map(|k| refit.coefficients[1 + k]).collect();
-            all_abs_coefs.push(coefs.iter().map(|c| c.abs()).collect());
-            all_coefs.push(coefs);
+            all_beta_t.push(refit.beta_t);
             all_metrics.push(refit.r_squared);
         }
     }
 
-    build_stability_result(
-        &all_beta_t,
-        &all_coefs,
-        &all_abs_coefs,
-        &all_metrics,
-        m,
-        ncomp,
-    )
+    build_stability_result(&all_beta_t, &all_metrics, &reference)
     .ok_or_else(|| FdarError::ComputationFailed {
         operation: "explanation_stability",
         detail: "insufficient successful bootstrap refits; try increasing n_boot or check that the model fits reliably on subsampled data".into(),
@@ -781,7 +788,7 @@ pub fn explanation_stability_with_argvals(
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 rows,
 /// zero columns, or `y.len()` does not match the row count.
-/// Returns [`FdarError::InvalidParameter`] if `n_boot < 2` or `ncomp` is zero.
+/// Returns [`FdarError::InvalidParameter`] if `n_boot < 2`, `ncomp` is zero or a label is not 0 or 1.
 /// Returns [`FdarError::ComputationFailed`] if there are insufficient successful
 /// bootstrap refits.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -864,9 +871,11 @@ pub fn explanation_stability_logistic_with_argvals(
     check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
     validate_argvals(argvals, m)?;
+    check_binary_labels(y)?;
+    let reference = reference_components(data, ncomp, argvals)?;
 
     let mut rng = StdRng::seed_from_u64(seed);
-    let (all_beta_t, all_coefs, all_abs_coefs, all_metrics) = bootstrap_logistic_stability(
+    let (all_beta_t, all_metrics) = bootstrap_logistic_stability(
         data,
         y,
         argvals,
@@ -877,14 +886,7 @@ pub fn explanation_stability_logistic_with_argvals(
         &mut rng,
     );
 
-    build_stability_result(
-        &all_beta_t,
-        &all_coefs,
-        &all_abs_coefs,
-        &all_metrics,
-        m,
-        ncomp,
-    )
+    build_stability_result(&all_beta_t, &all_metrics, &reference)
     .ok_or_else(|| FdarError::ComputationFailed {
         operation: "explanation_stability_logistic",
         detail: "insufficient successful bootstrap refits; try increasing n_boot or check that the model fits reliably on subsampled data".into(),
@@ -1214,7 +1216,7 @@ fn compute_equal_width_ece(
     (ece, mce, bin_ece_contributions)
 }
 
-/// Bootstrap logistic stability: collect beta_t, coefs, abs_coefs, and metrics.
+/// Bootstrap logistic stability: collect beta_t and metrics.
 fn bootstrap_logistic_stability(
     data: &FdMatrix,
     y: &[f64],
@@ -1224,10 +1226,8 @@ fn bootstrap_logistic_stability(
     ncomp: usize,
     n_boot: usize,
     rng: &mut StdRng,
-) -> (Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<f64>) {
+) -> (Vec<Vec<f64>>, Vec<f64>) {
     let mut all_beta_t: Vec<Vec<f64>> = Vec::new();
-    let mut all_coefs: Vec<Vec<f64>> = Vec::new();
-    let mut all_abs_coefs: Vec<Vec<f64>> = Vec::new();
     let mut all_metrics: Vec<f64> = Vec::new();
 
     for _ in 0..n_boot {
@@ -1248,15 +1248,12 @@ fn bootstrap_logistic_stability(
             25,
             1e-6,
         ) {
-            all_beta_t.push(refit.beta_t.clone());
-            let coefs: Vec<f64> = (0..ncomp).map(|k| refit.coefficients[1 + k]).collect();
-            all_abs_coefs.push(coefs.iter().map(|c| c.abs()).collect());
-            all_coefs.push(coefs);
+            all_beta_t.push(refit.beta_t);
             all_metrics.push(refit.accuracy);
         }
     }
 
-    (all_beta_t, all_coefs, all_abs_coefs, all_metrics)
+    (all_beta_t, all_metrics)
 }
 
 /// Bootstrap logistic coefficients for regression depth, for the components of `fpca`.

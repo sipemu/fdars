@@ -259,6 +259,22 @@ Changed below).
     centred Karcher mean, so the training curves did not get their training scores (differences of 2 to 6 % in an example). They now align
     as the fit does. **Their results for new curves change slightly.** The fits have the same bits. Models and regions saved with
     `serde` by an older version, and regions from `elastic_pca_tolerance_region_from_karcher`, align to the mean as before.
+- **Stability analysis for the same components, and labels that are not classes** (GH #158).
+  - **Changed results:** `coefficient_std` and `importance_stability` of `explanation_stability`, `explanation_stability_logistic` and
+    `generic_stability` compared coefficients of different components, since each bootstrap refit has its own, which can change
+    their sign and order. The coefficients of the refits are now those for the components of all curves. `coefficient_std` agrees
+    with the standard errors of the linear and the logistic model; it was 2 to 30 times too large in examples with components of similar variance. `beta_t_std`, `beta_t_cv` and `metric_std` do not
+    depend on the components and have the same bits.
+  - These functions panicked, or used coefficients of covariates, if `ncomp` was larger than the number of components of the fits (at most
+    `n - 1` and the number of points). `coefficient_std` then has one value per component of the fits.
+  - **Labels that are not classes of the model are now an error.** They counted as wrong predictions: with labels coded -1 and 1 every curve
+    of class 0. This holds for `fpc_permutation_importance_logistic`, `conditional_permutation_importance_logistic`, `generic_permutation_importance`,
+    `generic_conditional_permutation_importance` and the `*_with_covariates` versions. The classes are 0 and 1, or `0..g` for a
+    model with `g` classes. A classifier fitted to other labels, such as 1 to `g`, numbers its classes in ascending order from 0.
+  - `regression_depth_logistic` returned a `beta_depth` of 0 for such labels, because no refit succeeded. This is now an error, and the stability functions
+    for binary models name the label instead of reporting too few refits, or using only the resamples without it.
+  - `cv_conformal_classification` used the probability of the wrong class for labels that are not indices into the class
+    probabilities, such as 1 to `g`. It now returns an error if no fold has a probability for the largest label.
 
 ## [0.50.0] - 2026-12-24
 

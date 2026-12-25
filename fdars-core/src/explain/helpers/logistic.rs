@@ -43,14 +43,25 @@ pub(crate) fn check_logistic_input(
     })
 }
 
-/// [`check_logistic_input`], and finite labels: a NaN label would count as a wrong prediction.
+/// Require the labels 0 and 1. Any other label, such as -1, would count as a wrong prediction.
+pub(crate) fn check_binary_labels(y: &[f64]) -> Result<(), FdarError> {
+    match y.iter().position(|&v| v != 0.0 && v != 1.0) {
+        None => Ok(()),
+        Some(i) => Err(FdarError::InvalidParameter {
+            parameter: "y",
+            message: format!("labels must be 0 or 1, got {} at index {i}", y[i]),
+        }),
+    }
+}
+
+/// [`check_logistic_input`] and [`check_binary_labels`].
 pub(crate) fn check_logistic_labels(
     data: &FdMatrix,
     scalar_covariates: Option<&FdMatrix>,
     y: &[f64],
 ) -> Result<(), FdarError> {
     check_logistic_input(data, scalar_covariates)?;
-    check_finite_input(y, "y")
+    check_binary_labels(y)
 }
 
 /// Compute logistic accuracy from a score matrix and the covariates of the model. The input must

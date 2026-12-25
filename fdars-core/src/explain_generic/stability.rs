@@ -1,7 +1,7 @@
 use crate::error::FdarError;
 use crate::explain::{
-    build_stability_result, compute_vif_from_scores, subsample_rows, StabilityAnalysisResult,
-    VifResult,
+    build_stability_result, check_binary_labels, compute_vif_from_scores, reference_components,
+    subsample_rows, StabilityAnalysisResult, VifResult,
 };
 use crate::grid::{unit_grid, validate_argvals};
 use crate::matrix::FdMatrix;
@@ -23,8 +23,6 @@ fn boot_regression(
     n: usize,
     rng: &mut StdRng,
     all_beta_t: &mut Vec<Vec<f64>>,
-    all_coefs: &mut Vec<Vec<f64>>,
-    all_abs_coefs: &mut Vec<Vec<f64>>,
     all_metrics: &mut Vec<f64>,
 ) {
     for _ in 0..n_boot {
@@ -35,10 +33,7 @@ fn boot_regression(
         if let Ok(refit) =
             fregre_lm_with_argvals(&boot_data, &boot_y, argvals, boot_sc.as_ref(), ncomp)
         {
-            all_beta_t.push(refit.beta_t.clone());
-            let coefs: Vec<f64> = (0..ncomp).map(|k| refit.coefficients[1 + k]).collect();
-            all_abs_coefs.push(coefs.iter().map(|c| c.abs()).collect());
-            all_coefs.push(coefs);
+            all_beta_t.push(refit.beta_t);
             all_metrics.push(refit.r_squared);
         }
     }
@@ -56,8 +51,6 @@ fn boot_logistic(
     n: usize,
     rng: &mut StdRng,
     all_beta_t: &mut Vec<Vec<f64>>,
-    all_coefs: &mut Vec<Vec<f64>>,
-    all_abs_coefs: &mut Vec<Vec<f64>>,
     all_metrics: &mut Vec<f64>,
 ) {
     for _ in 0..n_boot {
@@ -78,10 +71,7 @@ fn boot_logistic(
             25,
             1e-6,
         ) {
-            all_beta_t.push(refit.beta_t.clone());
-            let coefs: Vec<f64> = (0..ncomp).map(|k| refit.coefficients[1 + k]).collect();
-            all_abs_coefs.push(coefs.iter().map(|c| c.abs()).collect());
-            all_coefs.push(coefs);
+            all_beta_t.push(refit.beta_t);
             all_metrics.push(refit.accuracy);
         }
     }
@@ -90,7 +80,8 @@ fn boot_logistic(
 /// Generic explanation stability via bootstrap resampling.
 ///
 /// Refits the model on bootstrap samples and measures variability of
-/// coefficients, β(t), and metric (R² or accuracy).
+/// coefficients, β(t), and metric (R² or accuracy). See [`StabilityAnalysisResult`] for the
+/// components the coefficients belong to.
 ///
 /// Note: This only works for regression and logistic models since it requires
 /// refitting. For classification models, bootstrap refitting is not yet supported.
@@ -103,7 +94,8 @@ fn boot_logistic(
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 4 rows,
 /// zero columns, `y.len() != n`, or `scalar_covariates` does not have one row per curve.
 /// Returns [`FdarError::InvalidParameter`] if `n_boot < 2`, `ncomp` is
-/// zero, or `task_type` is `MulticlassClassification`.
+/// zero, `task_type` is `MulticlassClassification`, or it is `BinaryClassification` and a label is
+/// not 0 or 1.
 /// Returns [`FdarError::ComputationFailed`] if not enough bootstrap refits
 /// succeed.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -189,12 +181,11 @@ pub fn generic_stability_with_argvals(
     check_covariate_rows(scalar_covariates, n, "scalar_covariates")?;
     crate::linalg::check_finite_regression(data, y, scalar_covariates)?;
     validate_argvals(argvals, m)?;
+    let reference = reference_components(data, ncomp, argvals)?;
 
     let mut rng = StdRng::seed_from_u64(seed);
     let mut all_beta_t: Vec<Vec<f64>> = Vec::new();
-    let mut all_coefs: Vec<Vec<f64>> = Vec::new();
     let mut all_metrics: Vec<f64> = Vec::new();
-    let mut all_abs_coefs: Vec<Vec<f64>> = Vec::new();
 
     match task_type {
         TaskType::Regression => {
@@ -208,12 +199,11 @@ pub fn generic_stability_with_argvals(
                 n,
                 &mut rng,
                 &mut all_beta_t,
-                &mut all_coefs,
-                &mut all_abs_coefs,
                 &mut all_metrics,
             );
         }
         TaskType::BinaryClassification => {
+            check_binary_labels(y)?;
             boot_logistic(
                 data,
                 y,
@@ -224,8 +214,6 @@ pub fn generic_stability_with_argvals(
                 n,
                 &mut rng,
                 &mut all_beta_t,
-                &mut all_coefs,
-                &mut all_abs_coefs,
                 &mut all_metrics,
             );
         }
@@ -237,14 +225,7 @@ pub fn generic_stability_with_argvals(
         }
     }
 
-    build_stability_result(
-        &all_beta_t,
-        &all_coefs,
-        &all_abs_coefs,
-        &all_metrics,
-        m,
-        ncomp,
-    )
+    build_stability_result(&all_beta_t, &all_metrics, &reference)
     .ok_or_else(|| FdarError::ComputationFailed {
         operation: "generic_stability",
         detail: "not enough successful bootstrap refits; try increasing n_boot or check that the model fits reliably on subsampled data".into(),
