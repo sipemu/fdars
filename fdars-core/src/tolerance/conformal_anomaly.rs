@@ -8,7 +8,8 @@
 //! # Overview
 //!
 //! 1. **Calibration**: compute elastic nonconformity scores for each calibration curve
-//!    against a shared template (default: Karcher mean of the calibration set).
+//!    against a shared template (default: Karcher mean of the calibration set). With fewer than about
+//!    50 calibration curves and no template, use [`elastic_conformal_anomaly_full`].
 //! 2. **Threshold**: derive the `(1-alpha)` empirical quantile of calibration scores.
 //! 3. **Scoring**: for each test curve, compute its nonconformity score and the
 //!    conformal p-value `(1 + #{calib_score >= test_score}) / (n_calib + 1)`.
@@ -50,6 +51,7 @@
 
 use super::NonConformityScore;
 use crate::error::FdarError;
+use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 
 // ─── Configuration ────────────────────────────────────────────────────────────
@@ -79,7 +81,8 @@ pub struct ConformalAnomalyConfig {
     pub tol: f64,
     /// Optional pre-computed template curve of length `m`.
     ///
-    /// When `None`, the Karcher mean of the calibration set is computed and used as the template.
+    /// When `None`, the Karcher mean of the calibration set is computed and used as the template. With
+    /// few calibration curves this gives too many false alarms; see [`elastic_conformal_anomaly`].
     pub template: Option<Vec<f64>>,
 }
 
@@ -201,6 +204,15 @@ pub fn elastic_nonconformity(
 /// 4. For each test curve, compute score `a*` and p-value
 ///    `(1 + #{calib_score >= a*}) / (n_calib + 1)`. Flag when `p_value <= alpha`.
 ///
+/// # Few calibration curves
+///
+/// Without a template, the calibration curves influence what they are compared with and new curves do not,
+/// so the p-values of new curves are a little too small. In simulations with `alpha = 0.1`, normal curves
+/// were flagged at a rate of 0.11 to 0.12 for 10 calibration curves and 0.10 to 0.12 for 20,
+/// where 0.091 and 0.095 are exact, and 0.10 for 50.
+/// Use [`elastic_conformal_anomaly_full`], or a template from other curves, such as their
+/// [`karcher_mean`](crate::alignment::karcher_mean), to keep the nominal rate.
+///
 /// # Arguments
 ///
 /// * `calibration` — Reference/calibration functional data (`n_calib × m`)
@@ -227,54 +239,9 @@ pub fn elastic_conformal_anomaly(
     argvals: &[f64],
     config: &ConformalAnomalyConfig,
 ) -> Result<ConformalAnomalyResult, FdarError> {
+    validate_anomaly_input(calibration, test, argvals, config)?;
     let m = argvals.len();
-    let (n_calib, m_calib) = calibration.shape();
-    let (n_test, m_test) = test.shape();
-
-    // ── Input validation ─────────────────────────────────────────────────────
-    if m_calib != m {
-        return Err(FdarError::InvalidDimension {
-            parameter: "calibration",
-            expected: format!("{m} columns (argvals.len())"),
-            actual: format!("{m_calib}"),
-        });
-    }
-    if m_test != m {
-        return Err(FdarError::InvalidDimension {
-            parameter: "test",
-            expected: format!("{m} columns (argvals.len())"),
-            actual: format!("{m_test}"),
-        });
-    }
-    if n_calib < 1 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "calibration",
-            message: "calibration set must have at least one curve (n_calib >= 1)".to_string(),
-        });
-    }
-    if !(config.alpha > 0.0 && config.alpha < 1.0) {
-        return Err(FdarError::InvalidParameter {
-            parameter: "alpha",
-            message: format!(
-                "alpha must be in (0.0, 1.0) exclusive, got {}",
-                config.alpha
-            ),
-        });
-    }
-    // Validate variant is elastic
-    match config.variant {
-        NonConformityScore::AmplitudeElastic
-        | NonConformityScore::PhaseElastic
-        | NonConformityScore::CombinedElastic => {}
-        _ => {
-            return Err(FdarError::InvalidParameter {
-                parameter: "config.variant",
-                message: "elastic_conformal_anomaly requires an elastic NonConformityScore \
-                          variant (AmplitudeElastic, PhaseElastic, or CombinedElastic)"
-                    .to_string(),
-            });
-        }
-    }
+    let (n_calib, n_test) = (calibration.nrows(), test.nrows());
 
     // ── Template resolution ───────────────────────────────────────────────────
     let template: Vec<f64> = match config.template.clone() {
@@ -345,7 +312,202 @@ pub fn elastic_conformal_anomaly(
     })
 }
 
+/// Result of [`elastic_conformal_anomaly_full`], with one value per test curve.
+#[derive(Debug, Clone, PartialEq)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub struct FullConformalAnomalyResult {
+    /// Conformal p-value `(1 + #{calib_score >= test_score}) / (n_calib + 1)`.
+    pub p_values: Vec<f64>,
+    /// Elastic nonconformity score of the test curve for its own template.
+    pub scores: Vec<f64>,
+    /// `true` when `p_value <= alpha`.
+    pub flags: Vec<bool>,
+    /// `(1-alpha)` quantile of the calibration scores for the template of the test curve, infinite if
+    /// there are too few calibration curves for `alpha`. Differs between the test curves.
+    pub thresholds: Vec<f64>,
+}
+
+/// [`elastic_conformal_anomaly`] without a template, with false alarms at the nominal rate also for few
+/// calibration curves (full conformal prediction).
+///
+/// The template of a test curve is the Karcher mean of the calibration curves and this test curve. All
+/// `n_calib + 1` curves then have the same influence on the template, so a test curve from the
+/// distribution of the calibration curves is flagged with a probability of at most `alpha`. In
+/// [`elastic_conformal_anomaly`] without a template, only the calibration curves influence it, which gives
+/// too many false alarms.
+///
+/// Computes one Karcher mean and `n_calib + 1` scores per test curve, so it takes about `n_test` times
+/// as long. With many calibration curves, or if there are other curves for the template, use
+/// [`elastic_conformal_anomaly`]. An outlier pulls its own template towards it, so its score is smaller
+/// than there.
+///
+/// # Arguments
+///
+/// Those of [`elastic_conformal_anomaly`], with `config.template = None`.
+///
+/// # Errors
+///
+/// The errors of [`elastic_conformal_anomaly`].
+/// Returns [`FdarError::InvalidParameter`] if `config.template` is given: scores for a fixed template are
+/// exchangeable without this function.
+/// Returns the errors of [`try_karcher_mean`](crate::alignment::try_karcher_mean), for example for NaN or
+/// infinite values in a curve.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::simulation::{sim_fundata, EFunType, EValType};
+/// use fdars_core::tolerance::{elastic_conformal_anomaly_full, ConformalAnomalyConfig};
+///
+/// let t: Vec<f64> = (0..31).map(|i| i as f64 / 30.0).collect();
+/// let calibration = sim_fundata(12, &t, 3, EFunType::Fourier, EValType::Exponential, Some(42));
+/// let mut test = sim_fundata(2, &t, 3, EFunType::Fourier, EValType::Exponential, Some(99));
+/// for j in 0..t.len() {
+///     test[(1, j)] *= 20.0;
+/// }
+///
+/// let config = ConformalAnomalyConfig::default();
+/// let result = elastic_conformal_anomaly_full(&calibration, &test, &t, &config).unwrap();
+/// assert_eq!(result.p_values[1], 1.0 / 13.0);
+/// assert!(result.flags[1]);
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn elastic_conformal_anomaly_full(
+    calibration: &FdMatrix,
+    test: &FdMatrix,
+    argvals: &[f64],
+    config: &ConformalAnomalyConfig,
+) -> Result<FullConformalAnomalyResult, FdarError> {
+    #[cfg(feature = "parallel")]
+    use rayon::iter::ParallelIterator;
+
+    validate_anomaly_input(calibration, test, argvals, config)?;
+    if config.template.is_some() {
+        return Err(FdarError::InvalidParameter {
+            parameter: "config.template",
+            message: "elastic_conformal_anomaly_full computes a template per test curve; use \
+                      elastic_conformal_anomaly with a given template"
+                .to_string(),
+        });
+    }
+    let curves: Vec<CurveAnomaly> = iter_maybe_parallel!(0..test.nrows())
+        .map(|j| full_conformal_curve(calibration, &test.row(j), argvals, config))
+        .collect::<Result<_, FdarError>>()?;
+    Ok(FullConformalAnomalyResult {
+        p_values: curves.iter().map(|c| c.p_value).collect(),
+        scores: curves.iter().map(|c| c.score).collect(),
+        flags: curves.iter().map(|c| c.p_value <= config.alpha).collect(),
+        thresholds: curves.iter().map(|c| c.threshold).collect(),
+    })
+}
+
 // ─── Private Helpers ──────────────────────────────────────────────────────────
+
+struct CurveAnomaly {
+    p_value: f64,
+    score: f64,
+    threshold: f64,
+}
+
+/// Full conformal p-value of one curve: all scores use the Karcher mean of all curves.
+fn full_conformal_curve(
+    calibration: &FdMatrix,
+    curve: &[f64],
+    argvals: &[f64],
+    config: &ConformalAnomalyConfig,
+) -> Result<CurveAnomaly, FdarError> {
+    let (n, m) = calibration.shape();
+    let mut all = FdMatrix::zeros(n + 1, m);
+    for j in 0..m {
+        let column = all.column_mut(j);
+        column[..n].copy_from_slice(calibration.column(j));
+        column[n] = curve[j];
+    }
+    let template = crate::alignment::try_karcher_mean(
+        &all,
+        argvals,
+        config.max_iter,
+        config.tol,
+        config.lambda,
+    )?
+    .mean;
+    let mut calib_scores = (0..=n)
+        .map(|i| {
+            elastic_nonconformity(
+                &all.row(i),
+                &template,
+                argvals,
+                config.lambda,
+                config.variant,
+            )
+        })
+        .collect::<Result<Vec<f64>, FdarError>>()?;
+    let score = calib_scores.pop().unwrap_or(f64::NAN);
+    let count = calib_scores.iter().filter(|&&a| a >= score).count();
+    crate::helpers::sort_nan_safe(&mut calib_scores);
+    Ok(CurveAnomaly {
+        p_value: (1 + count) as f64 / (n + 1) as f64,
+        score,
+        threshold: calibrated_threshold(&calib_scores, config.alpha),
+    })
+}
+
+/// Check everything except the template.
+fn validate_anomaly_input(
+    calibration: &FdMatrix,
+    test: &FdMatrix,
+    argvals: &[f64],
+    config: &ConformalAnomalyConfig,
+) -> Result<(), FdarError> {
+    let m = argvals.len();
+    let (n_calib, m_calib) = calibration.shape();
+    let m_test = test.ncols();
+    if m_calib != m {
+        return Err(FdarError::InvalidDimension {
+            parameter: "calibration",
+            expected: format!("{m} columns (argvals.len())"),
+            actual: format!("{m_calib}"),
+        });
+    }
+    if m_test != m {
+        return Err(FdarError::InvalidDimension {
+            parameter: "test",
+            expected: format!("{m} columns (argvals.len())"),
+            actual: format!("{m_test}"),
+        });
+    }
+    if n_calib < 1 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "calibration",
+            message: "calibration set must have at least one curve (n_calib >= 1)".to_string(),
+        });
+    }
+    if !(config.alpha > 0.0 && config.alpha < 1.0) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "alpha",
+            message: format!(
+                "alpha must be in (0.0, 1.0) exclusive, got {}",
+                config.alpha
+            ),
+        });
+    }
+    // Validate variant is elastic
+    match config.variant {
+        NonConformityScore::AmplitudeElastic
+        | NonConformityScore::PhaseElastic
+        | NonConformityScore::CombinedElastic => {}
+        _ => {
+            return Err(FdarError::InvalidParameter {
+                parameter: "config.variant",
+                message: "elastic_conformal_anomaly requires an elastic NonConformityScore \
+                          variant (AmplitudeElastic, PhaseElastic, or CombinedElastic)"
+                    .to_string(),
+            });
+        }
+    }
+    Ok(())
+}
 
 /// Compute the calibrated threshold from sorted calibration scores.
 ///

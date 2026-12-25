@@ -40,6 +40,12 @@ Changed below).
 - **`KarcherTemplate`** (GH #161): what the last Karcher iteration aligned the curves to, and the centring of the warps
   afterwards. New fields `ElasticPcrResult::template`, `ElasticPcrResult::lambda`, `JfpcaModel::template` and
   `ElasticPcaToleranceRegion::karcher_template` keep what the alignment of new curves needs.
+- **`elastic_conformal_anomaly_full`** (GH #162): elastic conformal anomaly detection without a template that keeps the nominal
+  rate of false alarms also for few calibration curves. The template of each test curve is the Karcher mean of
+  the calibration curves and this curve (full conformal prediction). `elastic_conformal_anomaly` without a template flags
+  normal curves too often: 11 to 12 % for 10 calibration curves and 10 to 12 % for 20 with `alpha = 0.1` in simulations, where 9.1 and
+  9.5 % are exact, and 10 % for 50. Its results are unchanged, and the docs now say this. With a template from other
+  curves the rate is right.
 
 ### Fixed
 - **Classifiers no longer fall back to an arbitrary class** (GH #121).

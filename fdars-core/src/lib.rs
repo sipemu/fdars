@@ -430,16 +430,17 @@ pub use irreg_fdata::{face_covariance, face_trajectory, mface_covariance, MfaceC
 // Re-export tolerance band types
 pub use tolerance::{
     band_exceedance_regions, conformal_prediction_band, elastic_conformal_anomaly,
-    elastic_nonconformity, elastic_pca_tolerance_region, elastic_pca_tolerance_region_from_karcher,
-    elastic_tolerance_band, elastic_tolerance_band_with_config, equivalence_test,
-    equivalence_test_one_sample, exponential_family_tolerance_band,
-    exponential_family_tolerance_band_with_argvals, fpca_tolerance_band,
-    fpca_tolerance_band_with_argvals, mvnorm_tolerance_factor, phase_tolerance_band,
-    scb_mean_degras, try_conformal_prediction_band, try_equivalence_test,
+    elastic_conformal_anomaly_full, elastic_nonconformity, elastic_pca_tolerance_region,
+    elastic_pca_tolerance_region_from_karcher, elastic_tolerance_band,
+    elastic_tolerance_band_with_config, equivalence_test, equivalence_test_one_sample,
+    exponential_family_tolerance_band, exponential_family_tolerance_band_with_argvals,
+    fpca_tolerance_band, fpca_tolerance_band_with_argvals, mvnorm_tolerance_factor,
+    phase_tolerance_band, scb_mean_degras, try_conformal_prediction_band, try_equivalence_test,
     try_equivalence_test_one_sample, BandType, ConformalAnomalyConfig, ConformalAnomalyResult,
     ElasticPcaToleranceConfig, ElasticPcaToleranceRegion, ElasticToleranceBandResult,
     ElasticToleranceConfig, EquivalenceBootstrap, EquivalenceTestResult, ExponentialFamily,
-    MultiplierDistribution, MvTolMethod, NonConformityScore, PhaseToleranceBand, ToleranceBand,
+    FullConformalAnomalyResult, MultiplierDistribution, MvTolMethod, NonConformityScore,
+    PhaseToleranceBand, ToleranceBand,
 };
 pub use tolerance::{
     BandExceedanceResult, CurveExceedance, ExceedanceConfig, ExceedanceRegion, ExceedanceSide,
