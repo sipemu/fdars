@@ -104,7 +104,7 @@ pub struct JfpcaModel {
     /// Trained ψ Karcher mean on the Hilbert sphere (length m).
     ///
     /// Used to compute shooting vectors for new curves. Captured from
-    /// [`horiz_fpca`] at fit time (discarded by [`joint_fpca`]).
+    /// [`horiz_fpca`](crate::elastic_fpca::horiz_fpca) at fit time (discarded by [`joint_fpca`]).
     pub mean_psi: Vec<f64>,
     /// Vertical (amplitude) eigenvector component (ncomp × (m+1)).
     ///
