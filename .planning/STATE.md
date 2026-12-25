@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-25T05:34:23.259Z"
+last_updated: "2026-12-25T08:59:38.996Z"
 last_activity: 2026-12-25
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 25e065a688895286082b3e79a675d6cff32aa826
+state_head: d69fb9242259cb5bb9c63afb6a2c32bc67699c09
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-25 - Completed quick task 261225-6od: GH #158 and #162: explanation stability for the same components, class labels checked, conformal anomaly without a template at the nominal rate
+Last activity: 2026-12-25 - Completed quick task 261225-9u1: GH #160: results no longer depend on the units through hidden constants
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -270,6 +270,7 @@ Decisions relevant to current work (v0.47.0):
 | 261225-0jk | GH #159: elastic regression, logistic and multinomial predictions align new curves | 2026-12-25 | d8c7808a | [261225-0jk-gh-159-elastic-regression-predictions-al](./quick/261225-0jk-gh-159-elastic-regression-predictions-al/) |
 | 261225-3un | GH #161: elastic PCR predictions and elastic FPCA scores of new curves are those of the fit | 2026-12-25 | 45c2dffb | [261225-3un-gh-161-elastic-pcr-predictions-use-the-s](./quick/261225-3un-gh-161-elastic-pcr-predictions-use-the-s/) |
 | 261225-6od | GH #158 and #162: explanation stability for the same components, class labels checked, conformal anomaly without a template at the nominal rate | 2026-12-25 | 25e065a6 | [261225-6od-gh-158-and-162-explanation-stability-cla](./quick/261225-6od-gh-158-and-162-explanation-stability-cla/) |
+| 261225-9u1 | GH #160: results no longer depend on the units through hidden constants | 2026-12-25 | d69fb924 | [261225-9u1-gh-160-results-no-longer-depend-on-the-u](./quick/261225-9u1-gh-160-results-no-longer-depend-on-the-u/) |
 
 ## Deferred Items
 

@@ -285,18 +285,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     relative to the variance of the scores, and of each covariate with a variance below 1. Class probabilities changed by up to 4e-4 in ordinary units (up to 0.012 with
     8 components for 36 curves), and 0 of 32400 classes for LDA and 2 of 32400 for QDA. For curves or covariates with values around 1e-3 or
     less, the ridge decided the classes.
-    For collinear covariates with large values (around 1e4 and above) it depended on rounding whether there was an error; now there always is one.
+    For collinear covariates with large values (1e6 and above) it depended on rounding whether there was an error; now there always is one.
   - **Changed results: `fregre_l1` and `fregre_huber`.** The iterations stop when the fit no longer changes, not the coefficients in whatever units they have, and
     the smallest residual of `fregre_l1` is relative to the standard deviation of the response. Fitted values changed by up to 2e-4 (L1) and
     7e-6 (Huber), relative to the largest.
   - **Changed results: `smooth_monotone`.** The ridge, the start and the stopping rule are relative to the ranges of the data and the grid. For data
     with a range around 1 or less, the iterations stalled far from the solution in some examples, with `converged = false`; they now converge.
-    Fits that converged change by about 1e-11.
+    Fits that converged change by about 1e-11; those with a penalty that had not after 200 iterations, by up to 1e-4.
   - `boost_fosr` and `gamlss_fosr` returned an error for a predictor with values around 1e-6, whose penalty exceeds the data by far. They now give the
     limit of a large penalty, the least-squares line. Other fits of `boost_fosr` have the same bits.
   - `fem_smooth`, `fem_basis_eval` and `assemble_fem_matrices` rejected meshes smaller than about 1e-6, and B-spline bases were 0 on grids with knots closer than 1e-10.
   - `pace_fpca` and `optimal_design` with a `sigma2` so small that a covariance is singular add a ridge relative to it. They gave an error for large values and
-    other results for small ones. **These fits change** by about 5e-5; all others have the same bits. The candidates of `optimal_design` are matched with a tolerance relative
+    other results for small ones. **These fits change**, by about 5e-5 for `pace_fpca` and up to 0.2 (relative) for the D criterion, a determinant of rounding errors; all others have the same bits. The candidates of `optimal_design` are matched with a tolerance relative
     to a grid shorter than 1.
   - R² was 0 for a response with very small values (a sum of squares below 1e-15): `r_squared`, `metric_r_squared`, `fosr`, `boost_fosr`, `boost_fofr` and the F statistic of `fanova`.
     `functional_explained_variance` was wrong already for values around 1e-6. The limit is now relative; other values have the same bits.
