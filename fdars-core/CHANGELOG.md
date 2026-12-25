@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.51.0] - 2026-12-25
+
+This release fixes wrong results. **Some results change for valid input.** Check these first when you
+upgrade:
+
+- **Period detection** (`autoperiod`, `cfd_autoperiod`, `estimate_period_acf`, `sazed`, `ssa`,
+  `matrix_profile`, `detect_multiple_periods`, `lomb_scargle`): other periods, amplitudes or false alarm
+  probabilities (GH #147, #153, #157).
+- **Elastic regression, logistic and multinomial models, and `conformal_elastic_*`**: predictions and
+  intervals change. Refit logistic and multinomial models that were saved by an older version (GH #159).
+- **`scalar_on_shape`**: all results change (GH #151).
+- **`gamlss_fosr`**: all fits change; choose `mstop` again (GH #160).
+- **Data with very small or large values**: results that depended on the units are corrected
+  (GH #152, #160).
+- **Explanations**: those of models with scalar covariates, of curves other than the training curves, and
+  the stability measures change (GH #124, #155, #156, #158).
+- **Classifiers** give an error instead of an arbitrary class (GH #121).
+
+New: predictions for curves measured at other points than the training curves, with
+`predict_with_argvals`, `project_with_argvals` and `curves_on_fit_grid` (GH #126).
+
 ### Added
 - **`FpcPredictor::requires_scalar_covariates`** (GH #121): whether the model has no prediction without
   its scalar covariates. The default is `false`; it is `true` for a classifier fitted with covariates.
