@@ -429,3 +429,48 @@ fn test_elastic_pcr_with_joint_config() {
     assert!(res.joint_fpca.is_some());
     assert_eq!(res.pca_method, PcaMethod::Joint);
 }
+
+/// GH #161: with `lambda = 1` the warps vary in fewer than 3 directions. The scores of the other
+/// components are rounding errors, which got coefficients of 1e15 and more.
+#[test]
+fn pcr_components_without_variance_do_not_enter_the_regression() {
+    let (n, m) = (30, 41);
+    let even = crate::test_helpers::uniform_grid(m);
+    let uneven: Vec<f64> = even.iter().map(|s| s * s + 0.4 * s).collect();
+    let mut empty = 0;
+    for t in [even, uneven] {
+        // Two peaks with random heights and phase, in both orders of the curves.
+        let sample = |reverse: bool| {
+            let mut data = FdMatrix::zeros(n, m);
+            let mut y = vec![0.0; n];
+            for i in 0..n {
+                let u = if reverse { n - 1 - i } else { i } as f64;
+                let (a, b) = (2.0 + 0.8 * (1.7 * u).sin(), 1.0 + 0.7 * (2.3 * u).cos());
+                let c = (2.9 * u + 0.4).sin();
+                for j in 0..m {
+                    let s = (t[j] / t[m - 1]).powf(1.0 + 0.45 * c);
+                    let peak = |p: f64| (-((s - p) / 0.1).powi(2) / 2.0).exp();
+                    data[(i, j)] = a * peak(0.3) + b * peak(0.7);
+                }
+                y[i] = 2.0 * (a - 2.0) - 1.5 * (b - 1.0) + c;
+            }
+            elastic_pcr(&data, &y, &t, 3, PcaMethod::Horizontal, 1.0, 15, 1e-4).unwrap()
+        };
+        let (fit, reversed) = (sample(false), sample(true));
+        let scores = &fit.horiz_fpca.as_ref().unwrap().scores;
+        for (k, &c) in fit.coefficients.iter().enumerate() {
+            let size = scores.column(k).iter().fold(0.0, |s, v| v.abs().max(s));
+            assert_eq!(c == 0.0, size < 1e-10, "component {k}: {c}, {size}");
+            empty += usize::from(c == 0.0);
+        }
+        // Rounding errors depend on the order of the curves, the fit does not.
+        for (a, b) in fit
+            .fitted_values
+            .iter()
+            .zip(reversed.fitted_values.iter().rev())
+        {
+            assert!((a - b).abs() < 1e-8, "{a} {b}");
+        }
+    }
+    assert!(empty > 0, "all components have variance");
+}
