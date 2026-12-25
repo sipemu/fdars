@@ -10,9 +10,10 @@ use super::lda::{lda_params, lda_predict};
 use super::qda::{build_qda_params, qda_predict};
 use super::{
     append_scalar_covariates, build_feature_matrix, check_class_covariates, compute_accuracy,
-    confusion_matrix, remap_labels, ClassifCvResult, ClassifResult,
+    confusion_matrix, covariate_count, factor_covariance, feature_ridges, remap_labels,
+    ClassifCvResult, ClassifResult,
 };
-use crate::linalg::{cholesky_d, mahalanobis_sq};
+use crate::linalg::mahalanobis_sq;
 
 use super::cv::fclassif_cv;
 
@@ -171,8 +172,14 @@ pub fn fclassif_lda_fit_with_argvals(
     let (scores, mean, rotation, int_weights) = build_feature_matrix(data, argvals, None, ncomp)?;
     let features = append_scalar_covariates(&scores, scalar_covariates);
     let d = features.ncols();
-    let (class_means, cov, priors) = lda_params(&features, &labels, g);
-    let chol = cholesky_d(&cov, d)?;
+    let ridges = feature_ridges(
+        &features,
+        covariate_count(scalar_covariates),
+        &mean,
+        &int_weights,
+    );
+    let (class_means, cov, priors) = lda_params(&features, &labels, g, &ridges);
+    let chol = factor_covariance(&cov, d)?;
 
     let predicted = lda_predict(&features, &class_means, &chol, &priors, g);
     let accuracy = compute_accuracy(&labels, &predicted);
@@ -274,8 +281,14 @@ pub fn fclassif_qda_fit_with_argvals(
     check_class_covariates(scalar_covariates, n)?;
     let (scores, mean, rotation, int_weights) = build_feature_matrix(data, argvals, None, ncomp)?;
     let features = append_scalar_covariates(&scores, scalar_covariates);
+    let ridges = feature_ridges(
+        &features,
+        covariate_count(scalar_covariates),
+        &mean,
+        &int_weights,
+    );
     let (class_means, class_chols, class_log_dets, priors) =
-        build_qda_params(&features, &labels, g)?;
+        build_qda_params(&features, &labels, g, &ridges)?;
 
     let predicted = qda_predict(
         &features,

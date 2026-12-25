@@ -2,12 +2,12 @@
 
 use crate::error::FdarError;
 use crate::grid::unit_grid;
-use crate::linalg::{cholesky_d, log_det_from_cholesky, mahalanobis_sq};
+use crate::linalg::{log_det_from_cholesky, mahalanobis_sq};
 use crate::matrix::FdMatrix;
 
 use super::{
-    build_feature_matrix, class_means_and_priors, compute_accuracy, confusion_matrix, remap_labels,
-    ClassifResult,
+    build_feature_matrix, class_means_and_priors, compute_accuracy, confusion_matrix,
+    covariate_count, factor_covariance, feature_ridges, remap_labels, ClassifResult,
 };
 
 /// Accumulate symmetric covariance from feature rows.
@@ -39,6 +39,7 @@ fn qda_class_covariances(
     labels: &[usize],
     class_means: &[Vec<f64>],
     g: usize,
+    ridges: &[f64],
 ) -> Vec<Vec<f64>> {
     let n = features.nrows();
     let d = features.ncols();
@@ -53,26 +54,28 @@ fn qda_class_covariances(
                 *v /= divisor;
             }
             for j in 0..d {
-                cov[j * d + j] += 1e-6;
+                cov[j * d + j] += ridges[j];
             }
             cov
         })
         .collect()
 }
 
-/// Compute QDA parameters: class means, Cholesky factors, log-dets, priors.
+/// Compute QDA parameters: class means, Cholesky factors, log-dets, priors. The covariances get
+/// `ridges` on their diagonal.
 pub(crate) fn build_qda_params(
     features: &FdMatrix,
     labels: &[usize],
     g: usize,
+    ridges: &[f64],
 ) -> Result<(Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<f64>, Vec<f64>), FdarError> {
     let d = features.ncols();
     let (class_means, _counts, priors) = class_means_and_priors(features, labels, g);
-    let class_covs = qda_class_covariances(features, labels, &class_means, g);
+    let class_covs = qda_class_covariances(features, labels, &class_means, g, ridges);
     let mut class_chols = Vec::with_capacity(g);
     let mut class_log_dets = Vec::with_capacity(g);
     for cov in &class_covs {
-        let chol = cholesky_d(cov, d)?;
+        let chol = factor_covariance(cov, d)?;
         class_log_dets.push(log_det_from_cholesky(&chol, d));
         class_chols.push(chol);
     }
@@ -174,11 +177,17 @@ pub fn fclassif_qda_with_argvals(
         });
     }
 
-    let (features, _mean, _rotation, _weights) =
+    let (features, mean, _rotation, weights) =
         build_feature_matrix(data, argvals, scalar_covariates, ncomp)?;
 
+    let ridges = feature_ridges(
+        &features,
+        covariate_count(scalar_covariates),
+        &mean,
+        &weights,
+    );
     let (class_means, class_chols, class_log_dets, priors) =
-        build_qda_params(&features, &labels, g)?;
+        build_qda_params(&features, &labels, g, &ridges)?;
 
     let predicted = qda_predict(
         &features,

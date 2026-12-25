@@ -16,7 +16,7 @@
 
 use crate::error::FdarError;
 use crate::grid::validate_argvals;
-use crate::linalg::check_finite_input;
+use crate::linalg::{check_finite_input, cholesky_d, rounding_level, varies};
 use crate::matrix::FdMatrix;
 use crate::new_data::check_covariate_rows;
 use crate::regression::fdata_to_pc;
@@ -164,6 +164,62 @@ fn no_neighbours(operation: &'static str, curve: usize) -> FdarError {
         detail: format!(
             "curve {curve} has no other curve at a finite distance, so it has no class"
         ),
+    }
+}
+
+/// Number of scalar covariates.
+fn covariate_count(scalar_covariates: Option<&FdMatrix>) -> usize {
+    scalar_covariates.map_or(0, FdMatrix::ncols)
+}
+
+/// Ridges for the covariance of the features: 1e-6 of the size of the feature, so that the classes do
+/// not depend on the units (GH #160).
+///
+/// The scores have the same units and share the largest variance. The last `n_covariates` features have
+/// units of their own. Their ridge is at most 1e-6, so that collinear covariates with large values are
+/// still an error; for covariates with a variance above 1 it is negligible. `mean` and `weights` are
+/// those of the FPCA: for curves that differ only by rounding errors, the size is that of the mean
+/// curve.
+fn feature_ridges(
+    features: &FdMatrix,
+    n_covariates: usize,
+    mean: &[f64],
+    weights: &[f64],
+) -> Vec<f64> {
+    let n = features.nrows() as f64;
+    let n_scores = features.ncols() - n_covariates;
+    let mean_square = |j: usize| features.column(j).iter().map(|v| v * v).sum::<f64>() / n;
+    let level: f64 = mean.iter().zip(weights).map(|(v, w)| v * v * w).sum();
+    let largest = (0..n_scores).map(mean_square).fold(0.0, f64::max);
+    let scores = if largest > 1e-28 * level {
+        largest
+    } else {
+        level
+    };
+    let mut sizes = vec![scores; n_scores];
+    for j in n_scores..features.ncols() {
+        let column = features.column(j);
+        let center = column.iter().sum::<f64>() / n;
+        let variance = column.iter().map(|v| (v - center).powi(2)).sum::<f64>() / n;
+        let raw = mean_square(j);
+        let size = if varies(variance, raw) { variance } else { raw };
+        sizes.push(size.min(1.0));
+    }
+    let ridge = |size: f64| 1e-6 * if size > 0.0 { size } else { 1.0 };
+    sizes.into_iter().map(ridge).collect()
+}
+
+/// Cholesky factor of a covariance matrix with a ridge from [`feature_ridges`].
+///
+/// A pivot that is only a rounding error is an error, whatever its sign.
+fn factor_covariance(cov: &[f64], d: usize) -> Result<Vec<f64>, FdarError> {
+    let chol = cholesky_d(cov, d)?;
+    match (0..d).find(|&j| chol[j * d + j].powi(2) <= rounding_level(d) * cov[j * d + j]) {
+        None => Ok(chol),
+        Some(j) => Err(FdarError::ComputationFailed {
+            operation: "covariance of the features",
+            detail: format!("singular at feature {j}; check for collinear covariates"),
+        }),
     }
 }
 

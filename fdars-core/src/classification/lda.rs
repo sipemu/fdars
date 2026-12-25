@@ -2,12 +2,12 @@
 
 use crate::error::FdarError;
 use crate::grid::unit_grid;
-use crate::linalg::{cholesky_d, mahalanobis_sq};
+use crate::linalg::mahalanobis_sq;
 use crate::matrix::FdMatrix;
 
 use super::{
-    build_feature_matrix, class_means_and_priors, compute_accuracy, confusion_matrix, remap_labels,
-    ClassifResult,
+    build_feature_matrix, class_means_and_priors, compute_accuracy, confusion_matrix,
+    covariate_count, factor_covariance, feature_ridges, remap_labels, ClassifResult,
 };
 
 /// Compute pooled within-class covariance (symmetric, regularized).
@@ -16,6 +16,7 @@ fn pooled_within_cov(
     labels: &[usize],
     class_means: &[Vec<f64>],
     g: usize,
+    ridges: &[f64],
 ) -> Vec<f64> {
     let n = features.nrows();
     let d = features.ncols();
@@ -38,19 +39,20 @@ fn pooled_within_cov(
         *v /= scale;
     }
     for j in 0..d {
-        cov[j * d + j] += 1e-6;
+        cov[j * d + j] += ridges[j];
     }
     cov
 }
 
-/// Compute per-class means and pooled within-class covariance.
+/// Compute per-class means and pooled within-class covariance with `ridges` on its diagonal.
 pub(crate) fn lda_params(
     features: &FdMatrix,
     labels: &[usize],
     g: usize,
+    ridges: &[f64],
 ) -> (Vec<Vec<f64>>, Vec<f64>, Vec<f64>) {
     let (class_means, _counts, priors) = class_means_and_priors(features, labels, g);
-    let cov = pooled_within_cov(features, labels, &class_means, g);
+    let cov = pooled_within_cov(features, labels, &class_means, g, ridges);
     (class_means, cov, priors)
 }
 
@@ -170,11 +172,17 @@ pub fn fclassif_lda_with_argvals(
         });
     }
 
-    let (features, _mean, _rotation, _weights) =
+    let (features, mean, _rotation, weights) =
         build_feature_matrix(data, argvals, scalar_covariates, ncomp)?;
     let d = features.ncols();
-    let (class_means, cov, priors) = lda_params(&features, &labels, g);
-    let chol = cholesky_d(&cov, d)?;
+    let ridges = feature_ridges(
+        &features,
+        covariate_count(scalar_covariates),
+        &mean,
+        &weights,
+    );
+    let (class_means, cov, priors) = lda_params(&features, &labels, g, &ridges);
+    let chol = factor_covariance(&cov, d)?;
 
     let predicted = lda_predict(&features, &class_means, &chol, &priors, g);
     let accuracy = compute_accuracy(&labels, &predicted);

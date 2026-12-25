@@ -12,8 +12,10 @@ use super::dd::dd_predict;
 use super::kernel::kernel_predict;
 use super::lda::{lda_params, lda_predict};
 use super::qda::{build_qda_params, qda_predict};
-use super::{append_scalar_covariates, check_class_covariates, remap_labels, ClassifCvResult};
-use crate::linalg::cholesky_d;
+use super::{
+    append_scalar_covariates, check_class_covariates, covariate_count, factor_covariance,
+    feature_ridges, remap_labels, ClassifCvResult,
+};
 
 /// K-fold cross-validated error rate for functional classification.
 ///
@@ -280,9 +282,15 @@ fn project_and_classify_lda(
     let test_features = append_scalar_covariates(&test_pc, test_cov);
 
     let train_features = append_scalar_covariates(&fpca.scores, train_cov);
-    let (class_means, cov, priors) = lda_params(&train_features, train_labels, g);
+    let ridges = feature_ridges(
+        &train_features,
+        covariate_count(train_cov),
+        &fpca.mean,
+        &fpca.weights,
+    );
+    let (class_means, cov, priors) = lda_params(&train_features, train_labels, g, &ridges);
     let d = train_features.ncols();
-    let chol = cholesky_d(&cov, d)?;
+    let chol = factor_covariance(&cov, d)?;
     Ok(lda_predict(&test_features, &class_means, &chol, &priors, g))
 }
 
@@ -299,9 +307,14 @@ fn project_and_classify_qda(
     let test_features = append_scalar_covariates(&test_pc, test_cov);
 
     let train_features = append_scalar_covariates(&fpca.scores, train_cov);
-
+    let ridges = feature_ridges(
+        &train_features,
+        covariate_count(train_cov),
+        &fpca.mean,
+        &fpca.weights,
+    );
     let (class_means, class_chols, class_log_dets, priors) =
-        build_qda_params(&train_features, train_labels, g)?;
+        build_qda_params(&train_features, train_labels, g, &ridges)?;
     Ok(qda_predict(
         &test_features,
         &class_means,
