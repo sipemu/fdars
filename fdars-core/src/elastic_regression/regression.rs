@@ -1,6 +1,6 @@
 //! Elastic scalar-on-function regression.
 
-use crate::alignment::{dp_alignment_core, reparameterize_curve_unchecked, sqrt_mean_inverse};
+use crate::alignment::{dp_alignment_core, reparameterize_curve_unchecked};
 use crate::basis::bspline_basis;
 use crate::grid::{fpca_weights, validate_argvals};
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
@@ -51,6 +51,11 @@ pub struct ElasticRegressionResult {
 /// 3. Penalized OLS for β
 /// 4. Find optimal warps via `regression_warp`
 /// 5. Check convergence
+///
+/// Step 4 uses the responses: each curve is warped so that its fitted value is its response, if a warp
+/// can do that. The residuals are therefore close to 0 for most data and say little about the error
+/// for new curves. The warps are not centred: that would change the fitted values unless β moved along,
+/// which costs accuracy on a grid.
 ///
 /// # Arguments
 /// * `data` — Functional data (n × m)
@@ -146,7 +151,6 @@ pub fn elastic_regression(
         alpha = alpha_new;
 
         update_regression_warps(&mut gammas, &q_all, &beta, argvals, alpha, y, lambda * 0.01);
-        center_warps(&mut gammas, argvals);
     }
 
     // Final fitted values
@@ -503,19 +507,6 @@ fn update_regression_warps(
         let new_gam = regression_warp(&qi, beta, argvals, alpha, y[i], lambda);
         for j in 0..m {
             gammas[(i, j)] = new_gam[j];
-        }
-    }
-}
-
-/// Center warping functions using Karcher mean.
-fn center_warps(gammas: &mut FdMatrix, argvals: &[f64]) {
-    let (n, m) = gammas.shape();
-    let gam_mu = sqrt_mean_inverse(gammas, argvals);
-    for i in 0..n {
-        let gam_i: Vec<f64> = (0..m).map(|j| gammas[(i, j)]).collect();
-        let composed = crate::alignment::compose_warps_unchecked(&gam_i, &gam_mu, argvals);
-        for j in 0..m {
-            gammas[(i, j)] = composed[j];
         }
     }
 }

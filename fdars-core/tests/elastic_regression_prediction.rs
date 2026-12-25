@@ -90,34 +90,38 @@ fn multinomial_predictions_for_the_training_curves_are_the_fitted_classes() {
     }
 }
 
-/// `alpha + <(q o gamma_k) sqrt(gamma_k'), beta>` with the warp of the closest training curve `k`,
-/// computed from public functions.
-fn reference_prediction(
+/// `alpha + <(q o gamma_k) sqrt(gamma_k'), beta>` with the warp of training curve `k = warp_of(i)`,
+/// computed from public functions on an even grid of [0, 1].
+fn predictions_with(
     fit: &ElasticRegressionResult,
-    train: &FdMatrix,
-    new: &FdMatrix,
+    data: &FdMatrix,
     t: &[f64],
+    warp_of: impl Fn(usize) -> usize,
 ) -> Vec<f64> {
-    let (q_train, q_new) = (srsf_transform(train, t), srsf_transform(new, t));
-    let (m, weights) = (t.len(), simpsons_weights(t));
-    let distance = |i: usize, k: usize| -> f64 {
-        (0..m)
-            .map(|j| (q_train[(k, j)] - q_new[(i, j)]).powi(2))
-            .sum()
-    };
-    (0..new.nrows())
+    let (m, weights, q) = (t.len(), simpsons_weights(t), srsf_transform(data, t));
+    (0..data.nrows())
         .map(|i| {
-            let nearest = (0..train.nrows())
-                .min_by(|&a, &b| distance(i, a).total_cmp(&distance(i, b)))
-                .unwrap();
-            let warp = fit.gammas.row(nearest);
-            let warped = reparameterize_curve(&q_new.row(i), t, &warp);
+            let warp = fit.gammas.row(warp_of(i));
+            let warped = reparameterize_curve(&q.row(i), t, &warp);
             let slope = gradient_uniform(&warp, 1.0 / (m - 1) as f64);
             let products =
                 (0..m).map(|j| warped[j] * slope[j].max(0.0).sqrt() * fit.beta[j] * weights[j]);
             fit.alpha + products.sum::<f64>()
         })
         .collect()
+}
+
+/// Row of `train` whose SRSF is closest to that of row `i` of `new`.
+fn nearest(train: &FdMatrix, new: &FdMatrix, t: &[f64], i: usize) -> usize {
+    let (q_train, q_new) = (srsf_transform(train, t), srsf_transform(new, t));
+    let distance = |k: usize| -> f64 {
+        (0..t.len())
+            .map(|j| (q_train[(k, j)] - q_new[(i, j)]).powi(2))
+            .sum()
+    };
+    (0..train.nrows())
+        .min_by(|&a, &b| distance(a).total_cmp(&distance(b)))
+        .unwrap()
 }
 
 #[test]
@@ -127,7 +131,8 @@ fn new_curves_get_the_warp_of_the_nearest_training_curve() {
     let (new, y_new) = sample(60, &t, 500);
     let fit = elastic_regression(&data, &y, &t, 8, 1e-2, 8, 1e-4).unwrap();
     let p = fit.try_predict(&new, &t).unwrap();
-    assert!(largest_difference(&p, &reference_prediction(&fit, &data, &new, &t)) < 1e-10);
+    let reference = predictions_with(&fit, &new, &t, |i| nearest(&data, &new, &t, i));
+    assert!(largest_difference(&p, &reference) < 1e-10);
 
     // Better than no alignment, which was the prediction before.
     let (q, w) = (srsf_transform(&new, &t), simpsons_weights(&t));
@@ -149,6 +154,39 @@ fn a_curve_with_nan_has_no_prediction_and_does_not_change_the_others() {
     assert!(p[3].is_nan());
     for i in (0..16).filter(|&i| i != 3) {
         assert!((p[i] - fit.fitted_values[i]).abs() < 1e-10);
+    }
+}
+
+/// The fit warps each curve so that `alpha + <q, beta>` is its response, if a warp can do that. It can
+/// if the warps of the training curves give values on both sides of the response.
+///
+/// Centring the warps afterwards without moving beta changed the inner products again; fdasrvf moves
+/// beta along (training RMSE 0.06 to 0.29 for sd(y) = 1.3 on similar data, against 0.6 here before).
+#[test]
+fn final_warps_belong_to_the_final_beta() {
+    let (n, t) = (24, even_grid(41));
+    for shift in [0, 300] {
+        let (data, y) = sample(n, &t, shift);
+        for max_iter in [2, 10] {
+            let fit = elastic_regression(&data, &y, &t, 8, 1e-2, max_iter, 1e-4).unwrap();
+            // values[k][i]: prediction for curve i with the warp of curve k.
+            let values: Vec<Vec<f64>> = (0..n)
+                .map(|k| predictions_with(&fit, &data, &t, |_| k))
+                .collect();
+            let attainable: Vec<usize> = (0..n)
+                .filter(|&i| {
+                    values.iter().any(|v| v[i] < y[i]) && values.iter().any(|v| v[i] > y[i])
+                })
+                .collect();
+            assert!(attainable.len() >= n / 2, "{}", attainable.len());
+            for i in attainable {
+                let r = fit.residuals[i];
+                assert!(
+                    r.abs() < 0.01,
+                    "shift {shift}, {max_iter} iterations, curve {i}: {r}"
+                );
+            }
+        }
     }
 }
 

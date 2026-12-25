@@ -15,7 +15,9 @@
 //! of a training curve with the help of its response, which a new curve does not have. As in
 //! `elastic.prediction` of fdasrvf, a new curve gets the warp of the training curve with the closest
 //! SRSF (the first one if several are equally close). The predictions for the training curves are
-//! therefore the fitted values, unless identical curves have different responses.
+//! therefore the fitted values, unless identical curves have different responses. The fit comes close
+//! to the responses whatever they are, so its residuals say little about the error for new curves; use
+//! held-out curves or the [`conformal`](crate::conformal) functions for that.
 
 pub mod logistic;
 pub mod pcr;

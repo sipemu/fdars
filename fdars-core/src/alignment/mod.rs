@@ -269,9 +269,7 @@ pub use srsf::{
     try_compose_warps, try_reparameterize_curve, try_srsf_inverse, try_srsf_transform,
     try_warp_inverse_error, warp_inverse_error,
 };
-pub(crate) use srsf::{
-    compose_warps_unchecked, reparameterize_curve_unchecked, srsf_inverse_unchecked,
-};
+pub(crate) use srsf::{reparameterize_curve_unchecked, srsf_inverse_unchecked};
 pub use srsf_smoothing::{srsf_presmooth, srsf_transform_smoothed, SrsfSmoothing};
 pub use transfer::{transfer_alignment, TransferAlignConfig, TransferAlignResult};
 pub use tsrvf::{

@@ -225,9 +225,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     **All predictions of these models change.**
   - `conformal_elastic_regression` and `conformal_elastic_logistic` aligned the calibration and test curves to `beta`, which gives
     the largest possible prediction for every curve. They now use the predictions of the models. The coverage was right
-    and still is (0.90 to 0.91 for a nominal 0.9 in a simulation), but the regression intervals were 3 to 7 times wider.
+    and still is (0.90 to 0.91 for a nominal 0.9 in a simulation), but the regression intervals were 3 to 13 times wider.
   - **A logistic or multinomial fit saved with `serde` by an older version has no predictions until it is fitted
     again:** the `try_*` functions return an error, the others NaN or the label `usize::MAX`.
+  - `elastic_regression` centred the warps after each iteration without moving `beta` along, so the final warps did not belong to
+    `beta`: the error on the training curves was about half of `sd(y)` although the alignment reaches the
+    responses, and the iteration did not converge. **`beta`, warps, fitted values and `r_squared` of
+    `elastic_regression` change.** The residuals are now close to 0 for most data, as in fdasrvf, because the
+    alignment of the training curves uses their responses; judge the model by its error on new curves.
 
 ## [0.50.0] - 2026-12-24
 
