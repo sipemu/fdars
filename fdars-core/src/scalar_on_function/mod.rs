@@ -30,6 +30,7 @@
 //! e.g. [`try_predict_fregre_lm`], return an error.
 
 use crate::error::FdarError;
+use crate::fit_grid::{on_known_grid, sets_on_known_grids, FitGrid};
 use crate::linalg::cholesky_solve as linalg_cholesky_solve;
 use crate::matrix::FdMatrix;
 use crate::regression::{FpcaResult, PlsResult};
@@ -450,6 +451,55 @@ impl FunctionalGlmResult {
     ) -> Result<Vec<f64>, FdarError> {
         predict_functional_glm(self, new_data, new_scalar)
     }
+
+    /// [`predict`](Self::predict) for curves observed at the points `new_argvals`.
+    ///
+    /// On the grid of the fit the predictions are the same, bit for bit. Curves on another grid that covers
+    /// it are interpolated linearly at its points; see [`fit_grid`](crate::fit_grid) for the accuracy.
+    ///
+    /// # Errors
+    ///
+    /// As [`predict`](Self::predict), and as [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid) for the grids; also if
+    /// the fit does not know its grid because an older version saved it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::matrix::FdMatrix;
+    /// use fdars_core::scalar_on_function::*;
+    ///
+    /// // Curves a + b * t on [0, 4] at 5 points.
+    /// let line = |n: usize, first: usize, t: &[f64]| {
+    ///     let mut x = FdMatrix::zeros(n, t.len());
+    ///     for i in 0..n {
+    ///         let u = (i + first) as f64;
+    ///         for (j, t) in t.iter().enumerate() {
+    ///             x[(i, j)] = (1.7 * u).sin() + (2.9 * u).cos() * t;
+    ///         }
+    ///     }
+    ///     x
+    /// };
+    /// let t = [0.0, 1.0, 2.0, 3.0, 4.0];
+    /// let y: Vec<f64> = (0..20).map(|i| f64::from((1.3 * i as f64).sin() > 0.0)).collect();
+    /// let family = GlmFamily::Binomial;
+    /// let fit = functional_glm_with_argvals(&line(20, 0, &t), &y, &t, family, None, 2, 25, 1e-6).unwrap();
+    ///
+    /// // The same new curves at 5 other points get the same predictions.
+    /// let t_new = [0.0, 0.1, 0.7, 2.5, 4.0];
+    /// let a = fit.predict_with_argvals(&line(3, 50, &t_new), &t_new, None).unwrap();
+    /// let b = fit.predict(&line(3, 50, &t), None).unwrap();
+    /// assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-10));
+    /// ```
+    #[must_use = "prediction result should not be discarded"]
+    pub fn predict_with_argvals(
+        &self,
+        new_data: &FdMatrix,
+        new_argvals: &[f64],
+        new_scalar: Option<&FdMatrix>,
+    ) -> Result<Vec<f64>, FdarError> {
+        let x = on_known_grid(new_data, new_argvals, self.fit_argvals())?;
+        predict_functional_glm(self, &x, new_scalar)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -755,6 +805,54 @@ impl FregreLmResult {
     ) -> Result<Vec<f64>, FdarError> {
         try_predict_fregre_lm(self, new_data, new_scalar)
     }
+
+    /// [`try_predict`](Self::try_predict) for curves observed at the points `new_argvals`.
+    ///
+    /// On the grid of the fit the predictions are the same, bit for bit. Curves on another grid that covers
+    /// it are interpolated linearly at its points; see [`fit_grid`](crate::fit_grid) for the accuracy.
+    ///
+    /// # Errors
+    ///
+    /// As [`try_predict`](Self::try_predict), and as [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid) for the grids; also if
+    /// the fit does not know its grid because an older version saved it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::matrix::FdMatrix;
+    /// use fdars_core::scalar_on_function::*;
+    ///
+    /// // Curves a + b * t on [0, 4] at 5 points.
+    /// let line = |n: usize, first: usize, t: &[f64]| {
+    ///     let mut x = FdMatrix::zeros(n, t.len());
+    ///     for i in 0..n {
+    ///         let u = (i + first) as f64;
+    ///         for (j, t) in t.iter().enumerate() {
+    ///             x[(i, j)] = (1.7 * u).sin() + (2.9 * u).cos() * t;
+    ///         }
+    ///     }
+    ///     x
+    /// };
+    /// let t = [0.0, 1.0, 2.0, 3.0, 4.0];
+    /// let y: Vec<f64> = (0..20).map(|i| (1.3 * i as f64).sin()).collect();
+    /// let fit = fregre_lm_with_argvals(&line(20, 0, &t), &y, &t, None, 2).unwrap();
+    ///
+    /// // The same new curves at 5 other points get the same predictions.
+    /// let t_new = [0.0, 0.1, 0.7, 2.5, 4.0];
+    /// let a = fit.predict_with_argvals(&line(3, 50, &t_new), &t_new, None).unwrap();
+    /// let b = fit.try_predict(&line(3, 50, &t), None).unwrap();
+    /// assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-10));
+    /// ```
+    #[must_use = "prediction result should not be discarded"]
+    pub fn predict_with_argvals(
+        &self,
+        new_data: &FdMatrix,
+        new_argvals: &[f64],
+        new_scalar: Option<&FdMatrix>,
+    ) -> Result<Vec<f64>, FdarError> {
+        let x = on_known_grid(new_data, new_argvals, self.fit_argvals())?;
+        try_predict_fregre_lm(self, &x, new_scalar)
+    }
 }
 
 impl FregreRobustResult {
@@ -776,6 +874,54 @@ impl FregreRobustResult {
         new_scalar: Option<&FdMatrix>,
     ) -> Result<Vec<f64>, FdarError> {
         try_predict_fregre_robust(self, new_data, new_scalar)
+    }
+
+    /// [`try_predict`](Self::try_predict) for curves observed at the points `new_argvals`.
+    ///
+    /// On the grid of the fit the predictions are the same, bit for bit. Curves on another grid that covers
+    /// it are interpolated linearly at its points; see [`fit_grid`](crate::fit_grid) for the accuracy.
+    ///
+    /// # Errors
+    ///
+    /// As [`try_predict`](Self::try_predict), and as [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid) for the grids; also if
+    /// the fit does not know its grid because an older version saved it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::matrix::FdMatrix;
+    /// use fdars_core::scalar_on_function::*;
+    ///
+    /// // Curves a + b * t on [0, 4] at 5 points.
+    /// let line = |n: usize, first: usize, t: &[f64]| {
+    ///     let mut x = FdMatrix::zeros(n, t.len());
+    ///     for i in 0..n {
+    ///         let u = (i + first) as f64;
+    ///         for (j, t) in t.iter().enumerate() {
+    ///             x[(i, j)] = (1.7 * u).sin() + (2.9 * u).cos() * t;
+    ///         }
+    ///     }
+    ///     x
+    /// };
+    /// let t = [0.0, 1.0, 2.0, 3.0, 4.0];
+    /// let y: Vec<f64> = (0..20).map(|i| (1.3 * i as f64).sin()).collect();
+    /// let fit = fregre_l1_with_argvals(&line(20, 0, &t), &y, &t, None, 2).unwrap();
+    ///
+    /// // The same new curves at 5 other points get the same predictions.
+    /// let t_new = [0.0, 0.1, 0.7, 2.5, 4.0];
+    /// let a = fit.predict_with_argvals(&line(3, 50, &t_new), &t_new, None).unwrap();
+    /// let b = fit.try_predict(&line(3, 50, &t), None).unwrap();
+    /// assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-10));
+    /// ```
+    #[must_use = "prediction result should not be discarded"]
+    pub fn predict_with_argvals(
+        &self,
+        new_data: &FdMatrix,
+        new_argvals: &[f64],
+        new_scalar: Option<&FdMatrix>,
+    ) -> Result<Vec<f64>, FdarError> {
+        let x = on_known_grid(new_data, new_argvals, self.fit_argvals())?;
+        try_predict_fregre_robust(self, &x, new_scalar)
     }
 }
 
@@ -799,6 +945,104 @@ impl FunctionalLogisticResult {
     ) -> Result<Vec<f64>, FdarError> {
         try_predict_functional_logistic(self, new_data, new_scalar)
     }
+
+    /// [`try_predict`](Self::try_predict) for curves observed at the points `new_argvals`.
+    ///
+    /// On the grid of the fit the predictions are the same, bit for bit. Curves on another grid that covers
+    /// it are interpolated linearly at its points; see [`fit_grid`](crate::fit_grid) for the accuracy.
+    ///
+    /// # Errors
+    ///
+    /// As [`try_predict`](Self::try_predict), and as [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid) for the grids; also if
+    /// the fit does not know its grid because an older version saved it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::matrix::FdMatrix;
+    /// use fdars_core::scalar_on_function::*;
+    ///
+    /// // Curves a + b * t on [0, 4] at 5 points.
+    /// let line = |n: usize, first: usize, t: &[f64]| {
+    ///     let mut x = FdMatrix::zeros(n, t.len());
+    ///     for i in 0..n {
+    ///         let u = (i + first) as f64;
+    ///         for (j, t) in t.iter().enumerate() {
+    ///             x[(i, j)] = (1.7 * u).sin() + (2.9 * u).cos() * t;
+    ///         }
+    ///     }
+    ///     x
+    /// };
+    /// let t = [0.0, 1.0, 2.0, 3.0, 4.0];
+    /// let y: Vec<f64> = (0..20).map(|i| f64::from((1.3 * i as f64).sin() > 0.0)).collect();
+    /// let fit = functional_logistic_with_argvals(&line(20, 0, &t), &y, &t, None, 2, 25, 1e-6).unwrap();
+    ///
+    /// // The same new curves at 5 other points get the same predictions.
+    /// let t_new = [0.0, 0.1, 0.7, 2.5, 4.0];
+    /// let a = fit.predict_with_argvals(&line(3, 50, &t_new), &t_new, None).unwrap();
+    /// let b = fit.try_predict(&line(3, 50, &t), None).unwrap();
+    /// assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-10));
+    /// ```
+    #[must_use = "prediction result should not be discarded"]
+    pub fn predict_with_argvals(
+        &self,
+        new_data: &FdMatrix,
+        new_argvals: &[f64],
+        new_scalar: Option<&FdMatrix>,
+    ) -> Result<Vec<f64>, FdarError> {
+        let x = on_known_grid(new_data, new_argvals, self.fit_argvals())?;
+        try_predict_functional_logistic(self, &x, new_scalar)
+    }
+}
+
+impl PlsRegressionResult {
+    /// [`predict_fregre_pls`] for curves observed at the points `new_argvals`.
+    ///
+    /// On the grid of the fit the predictions are the same, bit for bit. Curves on another grid that covers
+    /// it are interpolated linearly at its points; see [`fit_grid`](crate::fit_grid) for the accuracy.
+    ///
+    /// # Errors
+    ///
+    /// As [`predict_fregre_pls`], and as [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid) for the grids; also if
+    /// the fit does not know its grid because an older version saved it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::matrix::FdMatrix;
+    /// use fdars_core::scalar_on_function::*;
+    ///
+    /// // Curves a + b * t on [0, 4] at 5 points.
+    /// let line = |n: usize, first: usize, t: &[f64]| {
+    ///     let mut x = FdMatrix::zeros(n, t.len());
+    ///     for i in 0..n {
+    ///         let u = (i + first) as f64;
+    ///         for (j, t) in t.iter().enumerate() {
+    ///             x[(i, j)] = (1.7 * u).sin() + (2.9 * u).cos() * t;
+    ///         }
+    ///     }
+    ///     x
+    /// };
+    /// let t = [0.0, 1.0, 2.0, 3.0, 4.0];
+    /// let y: Vec<f64> = (0..20).map(|i| (1.3 * i as f64).sin()).collect();
+    /// let fit = fregre_pls(&line(20, 0, &t), &y, &t, 2, None).unwrap();
+    ///
+    /// // The same new curves at 5 other points get the same predictions.
+    /// let t_new = [0.0, 0.1, 0.7, 2.5, 4.0];
+    /// let a = fit.predict_with_argvals(&line(3, 50, &t_new), &t_new, None).unwrap();
+    /// let b = predict_fregre_pls(&fit, &line(3, 50, &t), None).unwrap();
+    /// assert!(a.iter().zip(&b).all(|(a, b)| (a - b).abs() < 1e-10));
+    /// ```
+    #[must_use = "prediction result should not be discarded"]
+    pub fn predict_with_argvals(
+        &self,
+        new_data: &FdMatrix,
+        new_argvals: &[f64],
+        new_scalar: Option<&FdMatrix>,
+    ) -> Result<Vec<f64>, FdarError> {
+        let x = on_known_grid(new_data, new_argvals, self.fit_argvals())?;
+        predict_fregre_pls(self, &x, new_scalar)
+    }
 }
 
 impl MultiFregreLmResult {
@@ -813,5 +1057,50 @@ impl MultiFregreLmResult {
         new_scalar: Option<&FdMatrix>,
     ) -> Result<Vec<f64>, FdarError> {
         predict_fregre_lm_multi(self, new_predictors, new_scalar)
+    }
+
+    /// [`predict`](Self::predict) for predictors observed at the points `new_argvals`, one grid per predictor.
+    ///
+    /// On the grids of the fit the predictions are the same, bit for bit. Curves on another grid that covers
+    /// that of the fit are interpolated linearly at its points; see [`fit_grid`](crate::fit_grid) for the
+    /// accuracy.
+    ///
+    /// # Errors
+    ///
+    /// As [`predict`](Self::predict), and as [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid) for
+    /// the grids of each predictor.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::matrix::FdMatrix;
+    /// use fdars_core::scalar_on_function::fregre_lm_multi;
+    ///
+    /// // Curves c * t.
+    /// let line = |c: &[f64], t: &[f64]| {
+    ///     let values = t.iter().flat_map(|t| c.iter().map(move |c| c * t)).collect();
+    ///     FdMatrix::from_column_major(values, c.len(), t.len()).unwrap()
+    /// };
+    /// let (t1, t2) = ([0.0, 1.0, 2.0, 3.0], [5.0, 6.0, 7.0]);
+    /// let (c1, c2) = ([1.0, 2.0, 4.0, 3.0, 0.0], [1.0, 0.0, 2.0, 5.0, 1.0]);
+    /// let y = [1.0, 4.0, 6.0, 1.0, -1.0]; // 2 * c1 - c2
+    /// let (x1, x2) = (line(&c1, &t1), line(&c2, &t2));
+    /// let fit = fregre_lm_multi(&[(&x1, &t1[..], 1), (&x2, &t2[..], 1)], &y, None).unwrap();
+    ///
+    /// let (s1, s2) = ([0.0, 0.5, 2.5, 3.0], [4.0, 5.5, 7.0]);
+    /// let (n1, n2) = (line(&[3.0], &s1), line(&[2.0], &s2));
+    /// let p = fit.predict_with_argvals(&[&n1, &n2], &[&s1, &s2], None).unwrap();
+    /// assert!((p[0] - 4.0).abs() < 1e-10);
+    /// ```
+    #[must_use = "prediction result should not be discarded"]
+    pub fn predict_with_argvals(
+        &self,
+        new_predictors: &[&FdMatrix],
+        new_argvals: &[&[f64]],
+        new_scalar: Option<&FdMatrix>,
+    ) -> Result<Vec<f64>, FdarError> {
+        let grids: Vec<_> = self.fpcas.iter().map(FitGrid::fit_argvals).collect();
+        let x = sets_on_known_grids(new_predictors, new_argvals, &grids)?;
+        predict_fregre_lm_multi(self, &x.iter().collect::<Vec<_>>(), new_scalar)
     }
 }

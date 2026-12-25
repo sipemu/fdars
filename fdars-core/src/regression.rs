@@ -28,6 +28,7 @@
 
 use crate::autodiff::Scalar;
 use crate::error::FdarError;
+use crate::fit_grid::{on_known_grid, FitGrid};
 use crate::grid::{fpca_weights, validate_norm_grid};
 #[cfg(all(test, feature = "linalg"))]
 use crate::helpers::simpsons_weights;
@@ -69,6 +70,9 @@ pub struct FpcaResult {
     pub centered: FdMatrix,
     /// Integration weights used for the functional inner product
     pub weights: Vec<f64>,
+    /// Evaluation points of the fit (length m). `None` in a result saved by a version without this field.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub argvals: Option<Vec<f64>>,
 }
 
 impl FpcaResult {
@@ -80,6 +84,9 @@ impl FpcaResult {
     ///
     /// # Arguments
     /// * `data` - Matrix (n_new x m) of new observations
+    ///
+    /// `data` must be on the grid of the fit; only the number of points is checked. For curves on another
+    /// grid use [`project_with_argvals`](Self::project_with_argvals).
     ///
     /// # Errors
     ///
@@ -134,6 +141,47 @@ impl FpcaResult {
             }
         }
         Ok(scores)
+    }
+
+    /// [`project`](Self::project) for curves observed at the points `new_argvals`.
+    ///
+    /// On the grid of the FPCA the scores are those of `project`, bit for bit. Curves on another grid that
+    /// covers it are interpolated linearly at its points; see [`fit_grid`](crate::fit_grid) for the
+    /// accuracy.
+    ///
+    /// # Errors
+    ///
+    /// As [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid), and if the result does not know its
+    /// grid because an older version saved it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::matrix::FdMatrix;
+    /// use fdars_core::regression::fdata_to_pc;
+    ///
+    /// // Curves c * t on [0, 4] at 5 points.
+    /// let t = [0.0, 1.0, 2.0, 3.0, 4.0];
+    /// let line = |c: &[f64], t: &[f64]| {
+    ///     let values = t.iter().flat_map(|t| c.iter().map(move |c| c * t)).collect();
+    ///     FdMatrix::from_column_major(values, c.len(), t.len()).unwrap()
+    /// };
+    /// let fpca = fdata_to_pc(&line(&[-1.0, 0.5, 2.0], &t), 1, &t).unwrap();
+    ///
+    /// // The same new curve at 5 other points gets the same score.
+    /// let t_new = [0.0, 0.1, 0.7, 2.5, 4.0];
+    /// let a = fpca.project_with_argvals(&line(&[3.0], &t_new), &t_new).unwrap();
+    /// let b = fpca.project(&line(&[3.0], &t)).unwrap();
+    /// assert!((a[(0, 0)] - b[(0, 0)]).abs() < 1e-12);
+    /// ```
+    #[must_use = "projection result should not be discarded"]
+    pub fn project_with_argvals(
+        &self,
+        data: &FdMatrix,
+        new_argvals: &[f64],
+    ) -> Result<FdMatrix, FdarError> {
+        let x = on_known_grid(data, new_argvals, self.fit_argvals())?;
+        self.project(&x)
     }
 
     /// Differentiable projection of a single generic curve onto FPC scores.
@@ -601,6 +649,7 @@ pub fn fdata_to_pc(
         mean: means,
         centered,
         weights,
+        argvals: Some(argvals.to_vec()),
     })
 }
 
@@ -632,6 +681,9 @@ pub struct PlsResult {
     pub x_means: Vec<f64>,
     /// Integration weights for the functional inner product
     pub integration_weights: Vec<f64>,
+    /// Evaluation points of the fit (length m). `None` in a result saved by a version without this field.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub argvals: Option<Vec<f64>>,
 }
 
 impl PlsResult {
@@ -643,6 +695,9 @@ impl PlsResult {
     ///
     /// # Arguments
     /// * `data` - Matrix (n_new x m) of new observations
+    ///
+    /// `data` must be on the grid of the fit; only the number of points is checked. For curves on another
+    /// grid use [`project_with_argvals`](Self::project_with_argvals).
     ///
     /// # Errors
     ///
@@ -717,6 +772,47 @@ impl PlsResult {
         }
 
         Ok(scores)
+    }
+
+    /// [`project`](Self::project) for curves observed at the points `new_argvals`.
+    ///
+    /// On the grid of the fit the scores are those of `project`, bit for bit. Curves on another grid that
+    /// covers it are interpolated linearly at its points; see [`fit_grid`](crate::fit_grid) for the
+    /// accuracy.
+    ///
+    /// # Errors
+    ///
+    /// As [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid), and if the result does not know its
+    /// grid because an older version saved it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::matrix::FdMatrix;
+    /// use fdars_core::regression::fdata_to_pls;
+    ///
+    /// // Curves c * t on [0, 4] at 5 points.
+    /// let t = [0.0, 1.0, 2.0, 3.0, 4.0];
+    /// let line = |c: &[f64], t: &[f64]| {
+    ///     let values = t.iter().flat_map(|t| c.iter().map(move |c| c * t)).collect();
+    ///     FdMatrix::from_column_major(values, c.len(), t.len()).unwrap()
+    /// };
+    /// let pls = fdata_to_pls(&line(&[-1.0, 0.5, 2.0], &t), &[0.0, 1.0, 3.0], 1, &t).unwrap();
+    ///
+    /// // The same new curve at 5 other points gets the same score.
+    /// let t_new = [0.0, 0.1, 0.7, 2.5, 4.0];
+    /// let a = pls.project_with_argvals(&line(&[3.0], &t_new), &t_new).unwrap();
+    /// let b = pls.project(&line(&[3.0], &t)).unwrap();
+    /// assert!((a[(0, 0)] - b[(0, 0)]).abs() < 1e-12);
+    /// ```
+    #[must_use = "projection result should not be discarded"]
+    pub fn project_with_argvals(
+        &self,
+        data: &FdMatrix,
+        new_argvals: &[f64],
+    ) -> Result<FdMatrix, FdarError> {
+        let x = on_known_grid(data, new_argvals, self.fit_argvals())?;
+        self.project(&x)
     }
 
     /// Number of components before the data were used up; the columns after them are zero.
@@ -961,6 +1057,7 @@ pub fn fdata_to_pls(
         loadings,
         x_means,
         integration_weights: int_w,
+        argvals: Some(argvals.to_vec()),
     })
 }
 

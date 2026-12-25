@@ -398,6 +398,10 @@ fn frcc_compute_r_squared(tune_y: &FdMatrix, tune_predicted: &FdMatrix) -> f64 {
 /// * `new_predictors` - New scalar predictors (n_new x p)
 /// * `argvals` - Grid points (length m)
 ///
+/// `argvals` must be the grid of the fit. Only its length is checked: another grid with as many points
+/// gives wrong results. Move curves on another grid to that of the fit with
+/// [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
+///
 /// # Errors
 ///
 /// Returns errors from FOSR prediction, FPCA projection, or statistic computation.

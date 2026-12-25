@@ -216,6 +216,9 @@ pub fn gmm_cluster(
 /// * `cov_weight` — Covariate weight (must match training)
 /// * `cov_type` — Covariance type (must match training)
 ///
+/// The basis covers the range of `argvals`. It must be the range of the training grid, which is not
+/// checked: curves on another range give wrong clusters.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::ComputationFailed`] if basis projection fails for the

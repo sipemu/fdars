@@ -400,6 +400,9 @@ pub fn fregre_lm_multi(
 /// * `new_predictors` - Slice of new functional predictor matrices (one per predictor, each n_new x m_k)
 /// * `new_scalar` - Optional new scalar covariates (n_new x p)
 ///
+/// The new curves must be on the grid of the fit; only the number of points is checked. For curves on
+/// another grid use [`predict_with_argvals`](crate::scalar_on_function::MultiFregreLmResult::predict_with_argvals).
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if the number of new predictors

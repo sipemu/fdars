@@ -131,6 +131,8 @@ pub struct ProfileChart {
     pub effective_n_windows: f64,
     /// Configuration used.
     pub config: ProfileMonitorConfig,
+    /// Evaluation points of the response curves (length m).
+    pub argvals: Vec<f64>,
 }
 
 /// Result of Phase II profile monitoring.
@@ -243,6 +245,7 @@ pub fn profile_phase1(
         lag1_autocorrelation,
         effective_n_windows,
         config: config.clone(),
+        argvals: argvals.to_vec(),
     })
 }
 
@@ -380,6 +383,10 @@ fn profile_effective_n(n_windows: usize, lag1: f64) -> f64 {
 /// * `new_predictors` - New scalar predictors (n × p)
 /// * `argvals` - Grid points (length m); not used, the chart holds the grid
 /// * `config` - Profile monitoring configuration
+///
+/// `new_y` must be on the grid of the chart; only the number of points is checked. Move curves on another
+/// grid to it with
+/// [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
 ///
 /// # Errors
 ///

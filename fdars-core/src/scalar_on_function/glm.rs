@@ -625,6 +625,9 @@ pub fn functional_glm_with_argvals(
 ///   equal the training grid length
 /// * `new_scalar` — Optional new scalar covariates (n_new × p)
 ///
+/// The new curves must be on the grid of the fit; only the number of points is checked. For curves on
+/// another grid use [`predict_with_argvals`](crate::scalar_on_function::FunctionalGlmResult::predict_with_argvals).
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `new_data`'s column count differs

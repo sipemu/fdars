@@ -100,7 +100,10 @@ pub(crate) fn validate_weight_grid(argvals: &[f64], m: usize) -> Result<(), Fdar
 }
 
 /// The value checks of [`validate_weight_grid`] for a grid passed under any name.
-fn check_not_decreasing(points: &[f64], parameter: &'static str) -> Result<(), FdarError> {
+pub(crate) fn check_not_decreasing(
+    points: &[f64],
+    parameter: &'static str,
+) -> Result<(), FdarError> {
     crate::linalg::check_finite_input(points, parameter)?;
     let m = points.len();
     let decreasing = points.windows(2).any(|w| w[1] < w[0]);

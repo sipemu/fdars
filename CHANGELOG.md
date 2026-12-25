@@ -46,6 +46,21 @@ Changed below).
   normal curves too often: 11 to 12 % for 10 calibration curves and 10 to 12 % for 20 with `alpha = 0.1` in simulations, where 9.1 and
   9.5 % are exact, and 10 % for 50. Its results are unchanged, and the docs now say this. With a template from other
   curves the rate is right.
+- **Curves on another grid than the fit** (GH #126): new module `fit_grid`. Functions for new curves only compare the
+  number of points, so curves from another grid with as many points gave wrong results without a sign.
+  - `predict_with_argvals` on `FregreLmResult`, `FregreRobustResult`, `FunctionalLogisticResult`, `FunctionalGlmResult`,
+    `PlsRegressionResult`, `MultiFregreLmResult`, `FofResult` and `FofReResult`; `project_with_argvals` on `FpcaResult`,
+    `PlsResult` and `FpcPredictor` (so also for `ClassifFit`); `JfpcaModel::transform_with_argvals`.
+  - For everything else, the trait `FitGrid` (27 types) with `fit_argvals` and `curves_on_fit_grid`, `MfSpmChart::curves_on_fit_grids`,
+    and the function `curves_on_fit_grid` for a grid of your own: move the curves to the grid of the fit, then call the
+    function as usual.
+  - On the grid of the fit the results have the same bits as before. Another grid that covers it is interpolated linearly;
+    one that does not is an error, and so are NaN and grids that do not increase. A fit from a function
+    without `argvals` holds the uniform grid on [0, 1] and accepts only new curves that also range from 0 to 1.
+  - Interpolation averages noise: SPE limits of control charts are then too high (see the module documentation).
+  - New field `argvals` on `FpcaResult`, `PlsResult`, `PeerResult`, `LocalPeerResult`, `FtsmResult`, `ElasticLogisticResult` (all
+    `Option`, `None` in results saved by an older version), `KmeansResult`, `FuzzyCmeansResult`, `ElasticRegressionResult`,
+    `ScalarOnShapeResult` and `ProfileChart`; `MfSpmChart::argvals_list`.
 
 ### Fixed
 - **Classifiers no longer fall back to an arbitrary class** (GH #121).

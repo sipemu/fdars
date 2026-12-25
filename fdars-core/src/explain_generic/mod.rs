@@ -8,6 +8,7 @@
 
 use crate::error::FdarError;
 use crate::explain::{check_binary_labels, project_scores};
+use crate::fit_grid::on_known_grid;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_covariate_rows, check_covariates, check_grid_length};
@@ -192,6 +193,49 @@ pub trait FpcPredictor: Send + Sync {
     fn try_project(&self, data: &FdMatrix) -> Result<FdMatrix, FdarError> {
         check_grid_length(data, self.fpca_mean().len(), "data")?;
         Ok(self.project(data))
+    }
+
+    /// [`try_project`](Self::try_project) for curves observed at the points `new_argvals`.
+    ///
+    /// On the grid of the fit the scores are those of `try_project`, bit for bit. Curves on another grid
+    /// that covers it are interpolated linearly at its points; see [`fit_grid`](crate::fit_grid) for the
+    /// accuracy.
+    ///
+    /// # Errors
+    ///
+    /// As [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid), and if the model does not know its
+    /// grid ([`argvals`](Self::argvals) is `None` or empty).
+    ///
+    /// # Examples
+    ///
+    /// Classes of new curves at other points than the training curves.
+    ///
+    /// ```
+    /// use fdars_core::classification::fclassif_lda_fit_with_argvals;
+    /// use fdars_core::explain_generic::FpcPredictor;
+    /// use fdars_core::matrix::FdMatrix;
+    ///
+    /// // Curves c * t on [0, 4]; class 1 has the larger c.
+    /// let t = [0.0, 1.0, 2.0, 3.0, 4.0];
+    /// let line = |c: &[f64], t: &[f64]| {
+    ///     let values = t.iter().flat_map(|t| c.iter().map(move |c| c * t)).collect();
+    ///     FdMatrix::from_column_major(values, c.len(), t.len()).unwrap()
+    /// };
+    /// let x = line(&[1.0, 1.2, 1.4, 2.0, 2.2, 2.4], &t);
+    /// let fit = fclassif_lda_fit_with_argvals(&x, &[0, 0, 0, 1, 1, 1], &t, None, 1).unwrap();
+    ///
+    /// let t_new = [0.0, 0.1, 0.7, 2.5, 4.0];
+    /// let scores = fit.project_with_argvals(&line(&[1.1, 2.3], &t_new), &t_new).unwrap();
+    /// assert!(fit.predict_from_scores(&scores.row(0), None) < 0.5);
+    /// assert!(fit.predict_from_scores(&scores.row(1), None) > 0.5);
+    /// ```
+    fn project_with_argvals(
+        &self,
+        data: &FdMatrix,
+        new_argvals: &[f64],
+    ) -> Result<FdMatrix, FdarError> {
+        let x = on_known_grid(data, new_argvals, self.argvals())?;
+        self.try_project(&x)
     }
 }
 

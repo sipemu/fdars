@@ -9,6 +9,7 @@
 pub use crate::andrews::{AndrewsLoadings, AndrewsResult};
 pub use crate::covariance::{CovKernel, GaussianProcessResult};
 pub use crate::error::FdarError;
+pub use crate::fit_grid::{curves_on_fit_grid, FitGrid};
 pub use crate::matrix::{FdCurveSet, FdMatrix};
 
 // Regression results

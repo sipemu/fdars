@@ -55,6 +55,7 @@ use crate::alignment::{
 };
 use crate::elastic_fpca::{joint_fpca, joint_training_means, JointFpcaResult};
 use crate::elastic_fpca_project::JointBasis;
+use crate::fit_grid::{on_known_grid, FitGrid};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::warp_grid::WarpGrid;
@@ -279,6 +280,9 @@ impl JfpcaModel {
     /// * `new_curves` — Curves to project (n_new × m). Must have the same number
     ///   of columns as the training grid (`self.argvals.len()`).
     ///
+    /// The curves must be on the grid of the fit; only the number of points is checked. For curves on another
+    /// grid use [`transform_with_argvals`](Self::transform_with_argvals).
+    ///
     /// # Errors
     ///
     /// Returns [`FdarError::InvalidDimension`] when:
@@ -315,6 +319,52 @@ impl JfpcaModel {
             aligned,
             warping,
         })
+    }
+
+    /// [`transform`](Self::transform) for curves observed at the points `new_argvals`.
+    ///
+    /// On the grid of the fit the result is that of `transform`, bit for bit. Curves on another grid that
+    /// covers it are interpolated linearly at its points. The alignment uses the derivative of the
+    /// curves, so this is less accurate than for models without alignment; see
+    /// [`fit_grid`](crate::fit_grid).
+    ///
+    /// # Errors
+    ///
+    /// As [`transform`](Self::transform), and as
+    /// [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid) for the grids.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::{jfpca_fit, FdMatrix};
+    ///
+    /// // Peaks of random height and position on [0, 10].
+    /// let peaks = |n: usize, first: usize, t: &[f64]| {
+    ///     let mut x = FdMatrix::zeros(n, t.len());
+    ///     for i in 0..n {
+    ///         let u = (i + first) as f64;
+    ///         for (j, t) in t.iter().enumerate() {
+    ///             x[(i, j)] = (2.0 + u.cos()) * (-0.2 * (t - 5.0 - u.sin()).powi(2)).exp();
+    ///         }
+    ///     }
+    ///     x
+    /// };
+    /// let t: Vec<f64> = (0..=40).map(|j| 0.25 * j as f64).collect();
+    /// let model = jfpca_fit(&peaks(12, 0, &t), &t, 2, None, 0.0, 5).unwrap();
+    ///
+    /// // New curves at 81 uneven points.
+    /// let t_new: Vec<f64> = (0..=80).map(|j| 10.0 * (j as f64 / 80.0).powf(1.2)).collect();
+    /// let new = model.transform_with_argvals(&peaks(3, 50, &t_new), &t_new).unwrap();
+    /// assert_eq!(new.aligned.shape(), (3, 41));
+    /// ```
+    #[must_use = "expensive computation: transform returns out-of-sample scores; use the result"]
+    pub fn transform_with_argvals(
+        &self,
+        new_curves: &FdMatrix,
+        new_argvals: &[f64],
+    ) -> Result<JfpcaTransform, FdarError> {
+        let x = on_known_grid(new_curves, new_argvals, self.fit_argvals())?;
+        self.transform(&x)
     }
 
     /// Warps and aligned curves of new curves.

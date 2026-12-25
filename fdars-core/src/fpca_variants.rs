@@ -931,6 +931,7 @@ pub fn ssvd(
         mean: means,
         centered,
         weights: w,
+        argvals: Some(argvals.to_vec()),
     })
 }
 

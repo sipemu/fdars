@@ -68,6 +68,8 @@ pub struct ScalarOnShapeResult {
     pub index_method: IndexMethod,
     /// Alignment penalty of the fit, which predictions use as well.
     pub dp_lambda: f64,
+    /// Evaluation points of the fit (length m).
+    pub argvals: Vec<f64>,
 }
 
 // ─── Private helpers ────────────────────────────────────────────────────────
@@ -257,6 +259,7 @@ pub fn scalar_on_shape(
         n_iter_inner,
         index_method: config.index_method.clone(),
         dp_lambda: config.dp_lambda,
+        argvals: argvals.to_vec(),
     })
 }
 
@@ -270,6 +273,10 @@ pub fn scalar_on_shape(
 /// * `fit` - A fitted [`ScalarOnShapeResult`]
 /// * `new_data` - New functional data (n_new x m)
 /// * `argvals` - Evaluation points (length m)
+///
+/// `argvals` must be the grid of the fit. Only its length is checked: another grid with as many points
+/// gives wrong results. Move curves on another grid to that of the fit with
+/// [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
 ///
 /// # Errors
 ///

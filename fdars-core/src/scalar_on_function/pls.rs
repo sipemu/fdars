@@ -173,6 +173,9 @@ pub fn fregre_pls(
 /// * `new_data` - New functional observations (n_new x m)
 /// * `new_scalar` - Optional new scalar covariates (n_new x p)
 ///
+/// The new curves must be on the grid of the fit; only the number of points is checked. For curves on
+/// another grid use [`predict_with_argvals`](crate::scalar_on_function::PlsRegressionResult::predict_with_argvals).
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `new_data` does not have the training grid length,

@@ -596,6 +596,9 @@ pub fn model_selection_ncomp_with_argvals(
 /// * `new_data` - New functional predictor matrix (n_new × m)
 /// * `new_scalar` - Optional new scalar covariates (n_new × p)
 ///
+/// The new curves must be on the grid of the fit; only the number of points is checked. For curves on
+/// another grid use [`predict_with_argvals`](crate::scalar_on_function::FregreLmResult::predict_with_argvals).
+///
 /// # Invalid input
 ///
 /// If `new_data` does not have the training grid length, or `new_scalar` does not have the shape

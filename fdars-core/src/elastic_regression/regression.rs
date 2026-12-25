@@ -41,6 +41,8 @@ pub struct ElasticRegressionResult {
     /// closest to a new one. `None` in a result saved by a version without this field: predictions
     /// then fail (`try_*`) or give NaN, and the model has to be fitted again.
     pub training_srsfs: Option<FdMatrix>,
+    /// Evaluation points of the fit (length m).
+    pub argvals: Vec<f64>,
 }
 
 /// Alternating alignment + penalized regression for scalar-on-function.
@@ -169,6 +171,7 @@ pub fn elastic_regression(
         aligned_srsfs,
         n_iter,
         training_srsfs: Some(q_all),
+        argvals: argvals.to_vec(),
     })
 }
 
@@ -204,6 +207,10 @@ pub fn elastic_regression_with_config(
 /// * `fit` — A fitted [`ElasticRegressionResult`]
 /// * `new_data` — New functional data (n_new × m)
 /// * `argvals` — Evaluation points (length m), same grid used for fitting
+///
+/// `argvals` must be the grid of the fit. Only its length is checked: another grid with as many points
+/// gives wrong results. Move curves on another grid to that of the fit with
+/// [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
 ///
 /// # Invalid input
 ///

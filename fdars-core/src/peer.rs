@@ -196,6 +196,9 @@ pub struct PeerResult {
     pub gcv: Option<f64>,
     /// Which λ-selection path ran.
     pub lambda_method: LambdaMethod,
+    /// Evaluation points of the fit (length m). `None` in a result saved by a version without this field.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub argvals: Option<Vec<f64>>,
 }
 
 /// Result of the [`lpeer`] longitudinal PEER estimator.
@@ -236,6 +239,9 @@ pub struct LocalPeerResult {
     pub gcv: Option<f64>,
     /// Which λ-selection path ran.
     pub lambda_method: LambdaMethod,
+    /// Evaluation points of the fit (length m). `None` in a result saved by a version without this field.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub argvals: Option<Vec<f64>>,
 }
 
 // ---------------------------------------------------------------------------
@@ -331,6 +337,7 @@ pub fn peer(
         penalty_type: config.penalty.clone(),
         gcv: gcv_score,
         lambda_method,
+        argvals: Some(argvals.to_vec()),
     })
 }
 
@@ -482,6 +489,7 @@ pub fn lpeer(
         penalty_type: config.penalty.clone(),
         gcv: gcv_score,
         lambda_method,
+        argvals: Some(argvals.to_vec()),
     })
 }
 
@@ -494,6 +502,10 @@ impl LocalPeerResult {
     ///
     /// **Self-consistency:** re-passing the training data and argvals reproduces
     /// the training [`fitted_values`](Self::fitted_values) to within 1e-9.
+    ///
+    /// `argvals` must be the grid of the fit. Only its length is checked: another grid with as many points
+    /// gives wrong results. Move curves on another grid to that of the fit with
+    /// [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
     ///
     /// # Errors
     ///
@@ -1351,6 +1363,10 @@ impl PeerResult {
     /// **Self-consistency:** re-passing the training data and training `argvals`
     /// reproduces the training [`fitted_values`](Self::fitted_values) to within
     /// floating-point rounding (≤ 1e-9 in absolute error per observation).
+    ///
+    /// `argvals` must be the grid of the fit. Only its length is checked: another grid with as many points
+    /// gives wrong results. Move curves on another grid to that of the fit with
+    /// [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
     ///
     /// # Errors
     ///

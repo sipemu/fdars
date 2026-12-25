@@ -203,6 +203,9 @@ pub struct FtsmResult {
     pub ncomp: usize,
     /// Per-component fitted AR-model diagnostics (length = ncomp).
     pub ar_models: Vec<ArModelResult>,
+    /// Evaluation points of the fit (length m). `None` in a result saved by a version without this field.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub argvals: Option<Vec<f64>>,
 }
 
 /// Result of an FPC-score-AR curve forecast.

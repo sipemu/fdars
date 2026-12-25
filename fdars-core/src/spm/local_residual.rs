@@ -534,6 +534,10 @@ pub fn spm_local_phase1(
 /// * `new_data` - New functional observations (n_new × m)
 /// * `argvals` - Grid points (length m)
 ///
+/// `argvals` must be the grid of the fit. Only its length is checked: another grid with as many points
+/// gives wrong results. Move curves on another grid to that of the fit with
+/// [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
+///
 /// # Errors
 ///
 /// * [`FdarError::InvalidDimension`] if `new_data` or `argvals` do not match

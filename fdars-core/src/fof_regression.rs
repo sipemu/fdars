@@ -16,6 +16,7 @@
 //!   30(2), 539--568.
 
 use crate::error::FdarError;
+use crate::fit_grid::{on_known_grid, FitGrid};
 use crate::linalg::check_finite_input;
 use crate::linalg::{cholesky_factor, cholesky_forward_back, compute_xtx};
 use crate::matrix::FdMatrix;
@@ -386,6 +387,9 @@ pub fn fof_regression(
 /// * `fit` - A fitted [`FofResult`]
 /// * `new_x` - New functional predictor data (n_new x m_x)
 ///
+/// `new_x` must be on the predictor grid of the fit; only the number of points is checked. For curves on
+/// another grid use [`FofResult::predict_with_argvals`].
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if the column count of `new_x`
@@ -454,6 +458,50 @@ pub fn predict_fof(fit: &FofResult, new_x: &FdMatrix) -> Result<FdMatrix, FdarEr
     }
 
     Ok(predicted)
+}
+
+impl FofResult {
+    /// [`predict_fof`] for predictor curves observed at the points `new_argvals`.
+    ///
+    /// On the predictor grid of the fit the predictions are the same, bit for bit. Curves on another grid that
+    /// covers it are interpolated linearly at its points; see [`fit_grid`](crate::fit_grid) for the
+    /// accuracy. The predicted curves are on the response grid of the fit.
+    ///
+    /// # Errors
+    ///
+    /// As [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid), and if the fit does not know its grid
+    /// because an older version saved it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::fof_regression::*;
+    /// use fdars_core::matrix::FdMatrix;
+    ///
+    /// // Predictor curves c * t and response curves c * s^2.
+    /// let curves = |c: &[f64], t: &[f64], power: i32| {
+    ///     let values = t.iter().flat_map(|t| c.iter().map(move |c| c * t.powi(power))).collect();
+    ///     FdMatrix::from_column_major(values, c.len(), t.len()).unwrap()
+    /// };
+    /// let (t, s) = ([0.0, 1.0, 2.0, 3.0, 4.0], [0.0, 0.5, 1.0]);
+    /// let c = [-1.0, 0.5, 2.0, 1.0, 0.0, -2.0];
+    /// let (x, y) = (curves(&c, &t, 1), curves(&c, &s, 2));
+    /// let fit = fof_regression(&x, &y, &t, &s, 1, 1).unwrap();
+    ///
+    /// let t_new = [0.0, 0.1, 0.7, 2.5, 4.0];
+    /// let p = fit.predict_with_argvals(&curves(&[3.0], &t_new, 1), &t_new).unwrap();
+    /// let q = predict_fof(&fit, &curves(&[3.0], &t, 1)).unwrap();
+    /// assert!((p[(0, 2)] - q[(0, 2)]).abs() < 1e-10);
+    /// ```
+    #[must_use = "prediction result should not be discarded"]
+    pub fn predict_with_argvals(
+        &self,
+        new_x: &FdMatrix,
+        new_argvals: &[f64],
+    ) -> Result<FdMatrix, FdarError> {
+        let x = on_known_grid(new_x, new_argvals, self.fit_argvals())?;
+        predict_fof(self, &x)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1097,6 +1145,9 @@ pub fn fof_re_regression(
 /// * `fit` - A fitted [`FofReResult`]
 /// * `new_x` - New functional predictor data (n_new × m_x)
 ///
+/// `new_x` must be on the predictor grid of the fit; only the number of points is checked. For curves on
+/// another grid use [`FofReResult::predict_with_argvals`].
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if the column count of `new_x`
@@ -1169,6 +1220,52 @@ pub fn predict_fof_re(fit: &FofReResult, new_x: &FdMatrix) -> Result<FdMatrix, F
     }
 
     Ok(predicted)
+}
+
+impl FofReResult {
+    /// [`predict_fof_re`] for predictor curves observed at the points `new_argvals`.
+    ///
+    /// On the predictor grid of the fit the predictions are the same, bit for bit. Curves on another grid that
+    /// covers it are interpolated linearly at its points; see [`fit_grid`](crate::fit_grid) for the
+    /// accuracy. The predicted curves are on the response grid of the fit.
+    ///
+    /// # Errors
+    ///
+    /// As [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid), and if the fit does not know its grid
+    /// because an older version saved it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::fof_regression::*;
+    /// use fdars_core::matrix::FdMatrix;
+    ///
+    /// // Predictor curves c * t and response curves c * s^2.
+    /// let curves = |c: &[f64], t: &[f64], power: i32| {
+    ///     let values = t.iter().flat_map(|t| c.iter().map(move |c| c * t.powi(power))).collect();
+    ///     FdMatrix::from_column_major(values, c.len(), t.len()).unwrap()
+    /// };
+    /// let (t, s) = ([0.0, 1.0, 2.0, 3.0, 4.0], [0.0, 0.5, 1.0]);
+    /// let c = [-1.0, 0.5, 2.0, 1.0, 0.0, -2.0];
+    /// let (x, y) = (curves(&c, &t, 1), curves(&c, &s, 2));
+    /// let mut config = FofReConfig::default();
+    /// (config.ncomp_x, config.ncomp_y) = (1, 1);
+    /// let fit = fof_re_regression(&x, &y, &[0, 0, 1, 1, 2, 2], &t, &s, &config).unwrap();
+    ///
+    /// let t_new = [0.0, 0.1, 0.7, 2.5, 4.0];
+    /// let p = fit.predict_with_argvals(&curves(&[3.0], &t_new, 1), &t_new).unwrap();
+    /// let q = predict_fof_re(&fit, &curves(&[3.0], &t, 1)).unwrap();
+    /// assert!((p[(0, 2)] - q[(0, 2)]).abs() < 1e-10);
+    /// ```
+    #[must_use = "prediction result should not be discarded"]
+    pub fn predict_with_argvals(
+        &self,
+        new_x: &FdMatrix,
+        new_argvals: &[f64],
+    ) -> Result<FdMatrix, FdarError> {
+        let x = on_known_grid(new_x, new_argvals, self.fit_argvals())?;
+        predict_fof_re(self, &x)
+    }
 }
 
 #[cfg(test)]

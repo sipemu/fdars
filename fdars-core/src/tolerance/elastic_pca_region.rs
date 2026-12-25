@@ -489,6 +489,9 @@ impl ElasticPcaToleranceRegion {
     /// ([`karcher_template`](Self::karcher_template)), or to [`template`](Self::template), with
     /// [`warp`](Self::warp), then projected with [`project_aligned`](Self::project_aligned).
     ///
+    /// `data` must be on the grid of the fit; only the number of points is checked. Move curves on another
+    /// grid to it with [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
+    ///
     /// # Errors
     /// [`FdarError::InvalidDimension`] if `data.ncols() != m`, [`FdarError::InvalidParameter`] if a
     /// value is NaN or infinite.

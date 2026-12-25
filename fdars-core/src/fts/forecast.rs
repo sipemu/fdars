@@ -308,6 +308,7 @@ pub fn ftsm(data: &FdMatrix, ncomp: usize, argvals: &[f64]) -> Result<FtsmResult
         weights: fpca.weights,
         ncomp: effective_ncomp,
         ar_models,
+        argvals: Some(argvals.to_vec()),
     })
 }
 
@@ -440,6 +441,10 @@ pub fn ftsm_forecast_multistep(
 /// periodic full refit via [`ftsm`] is recommended. This is why the update agrees
 /// with a full refit only up to a documented tolerance, not to machine epsilon.
 ///
+/// `argvals` must be the grid of the fit. Only its length is checked: another grid with as many points
+/// gives wrong results. Move curves on another grid to that of the fit with
+/// [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] when `new_curve` has a column count
@@ -522,6 +527,7 @@ pub fn ftsm_update(
         weights: fit.weights.clone(),
         ncomp,
         ar_models,
+        argvals: fit.argvals.clone(),
     })
 }
 

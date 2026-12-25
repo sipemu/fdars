@@ -95,6 +95,7 @@ pub mod dtw_kmeans;
 pub mod famm;
 pub mod fdata;
 pub mod fem_smoothing;
+pub mod fit_grid;
 pub mod fof_regression;
 pub mod fpca_variants;
 pub mod frechet;
@@ -378,6 +379,9 @@ pub use alignment::{
     try_warp_inverse_error, try_warp_smoothness,
 };
 pub use regions::{difference_regions, DifferenceRegion};
+
+// Re-export the functions for new curves on another grid than the fit
+pub use fit_grid::{curves_on_fit_grid, FitGrid};
 
 // Re-export commonly used items
 pub use helpers::{

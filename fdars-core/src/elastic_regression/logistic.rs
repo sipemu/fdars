@@ -39,6 +39,9 @@ pub struct ElasticLogisticResult {
     /// then fail (`try_*`) or give NaN, and the model has to be fitted again.
     #[cfg_attr(feature = "serde", serde(default))]
     pub training_srsfs: Option<FdMatrix>,
+    /// Evaluation points of the fit (length m). `None` in a result saved by a version without this field.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub argvals: Option<Vec<f64>>,
 }
 
 /// Require the labels -1 and 1. Any other label would count as class -1.
@@ -165,6 +168,7 @@ pub fn elastic_logistic(
         aligned_srsfs,
         n_iter,
         training_srsfs: Some(q_all),
+        argvals: Some(argvals.to_vec()),
     })
 }
 
@@ -200,6 +204,10 @@ pub fn elastic_logistic_with_config(
 /// * `fit` — A fitted [`ElasticLogisticResult`]
 /// * `new_data` — New functional data (n_new × m)
 /// * `argvals` — Evaluation points (length m), same grid used for fitting
+///
+/// `argvals` must be the grid of the fit. Only its length is checked: another grid with as many points
+/// gives wrong results. Move curves on another grid to that of the fit with
+/// [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
 ///
 /// # Invalid input
 ///
@@ -456,6 +464,10 @@ pub fn elastic_multinomial(
 /// * `fit` — A fitted [`ElasticMultinomialResult`]
 /// * `new_data` — New functional data (n\_new × m)
 /// * `argvals` — Evaluation points (length m), same grid used for fitting
+///
+/// `argvals` must be the grid of the fit. Only its length is checked: another grid with as many points
+/// gives wrong results. Move curves on another grid to that of the fit with
+/// [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
 ///
 /// # Invalid input
 ///

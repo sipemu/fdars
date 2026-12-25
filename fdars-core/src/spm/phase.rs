@@ -16,6 +16,7 @@
 //!   *Mathematics*, 8(1), 58.
 
 use crate::error::FdarError;
+use crate::fit_grid::sets_on_known_grids;
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 
@@ -125,6 +126,65 @@ pub struct MfSpmChart {
     pub spe_limit: ControlLimit,
     /// Configuration used to build the chart.
     pub config: SpmConfig,
+    /// Evaluation points of each variable. `None` in a chart saved by a version without this field.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub argvals_list: Option<Vec<Vec<f64>>>,
+}
+
+impl MfSpmChart {
+    /// New curves at the points of the grids of the chart, for [`mf_spm_monitor`]. One matrix and one grid
+    /// per variable.
+    ///
+    /// Curves on the grid of their variable stay unchanged. Curves on another grid that covers it are
+    /// interpolated linearly; see [`fit_grid`](crate::fit_grid) for the accuracy.
+    ///
+    /// # Errors
+    ///
+    /// [`FdarError::InvalidDimension`] if the number of matrices or grids is not the number of variables;
+    /// as [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid) for each variable, and if the chart
+    /// does not know its grids because an older version saved it.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use fdars_core::matrix::FdMatrix;
+    /// use fdars_core::spm::{mf_spm_monitor, mf_spm_phase1, SpmConfig};
+    ///
+    /// // Lines with random intercept and slope.
+    /// let lines = |n: usize, first: usize, t: &[f64]| {
+    ///     let mut x = FdMatrix::zeros(n, t.len());
+    ///     for i in 0..n {
+    ///         let u = (i + first) as f64;
+    ///         for (j, t) in t.iter().enumerate() {
+    ///             x[(i, j)] = (1.7 * u).sin() + (2.9 * u).cos() * t;
+    ///         }
+    ///     }
+    ///     x
+    /// };
+    /// let (t1, t2) = ([0.0, 1.0, 2.0, 3.0, 4.0], [5.0, 6.0, 7.0]);
+    /// let mut config = SpmConfig::default();
+    /// config.ncomp = 2;
+    /// let (x1, x2) = (lines(40, 0, &t1), lines(40, 9, &t2));
+    /// let chart = mf_spm_phase1(&[&x1, &x2], &[&t1, &t2], &config).unwrap();
+    ///
+    /// let s1 = [0.0, 0.1, 0.7, 2.5, 4.0];
+    /// let (n1, n2) = (lines(3, 50, &s1), lines(3, 59, &t2));
+    /// let new = chart.curves_on_fit_grids(&[&n1, &n2], &[&s1, &t2]).unwrap();
+    /// let result = mf_spm_monitor(&chart, &[&new[0], &new[1]], &[&t1, &t2]).unwrap();
+    /// assert_eq!(result.t2.len(), 3);
+    /// ```
+    #[must_use = "the curves on the grids of the chart should not be discarded"]
+    pub fn curves_on_fit_grids(
+        &self,
+        new_variables: &[&FdMatrix],
+        new_argvals_list: &[&[f64]],
+    ) -> Result<Vec<FdMatrix>, FdarError> {
+        let grids: Vec<Option<&[f64]>> = match &self.argvals_list {
+            Some(list) => list.iter().map(|t| Some(&t[..])).collect(),
+            None => vec![None; self.mfpca.means.len()],
+        };
+        sets_on_known_grids(new_variables, new_argvals_list, &grids)
+    }
 }
 
 /// Result of Phase II monitoring.
@@ -340,6 +400,10 @@ pub fn spm_phase1(
 /// * `chart` - Phase I SPM chart
 /// * `new_data` - New functional observations (n_new x m)
 /// * `argvals` - Grid points (length m)
+///
+/// `argvals` must be the grid of the fit. Only its length is checked: another grid with as many points
+/// gives wrong results. Move curves on another grid to that of the fit with
+/// [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
 ///
 /// # Errors
 ///
@@ -724,6 +788,7 @@ pub fn mf_spm_phase1(
         t2_limit,
         spe_limit,
         config: config.clone(),
+        argvals_list: Some(argvals_list.iter().map(|t| t.to_vec()).collect()),
     })
 }
 
@@ -733,6 +798,10 @@ pub fn mf_spm_phase1(
 /// * `chart` - Phase I multivariate SPM chart
 /// * `new_variables` - Per-variable new data (each n_new x m_p)
 /// * `argvals_list` - Per-variable grid points
+///
+/// `argvals_list` must be the grids of the chart. Only their lengths are checked: other grids with as many
+/// points give wrong results. Move curves on other grids to those of the chart with
+/// [`MfSpmChart::curves_on_fit_grids`].
 ///
 /// # Errors
 ///
