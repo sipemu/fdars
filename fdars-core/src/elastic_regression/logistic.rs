@@ -4,10 +4,11 @@ use crate::alignment::{dp_alignment_core, srsf_transform};
 use crate::grid::{fpca_weights, validate_argvals};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
-use crate::new_data::{check_curve_length, check_grid_length, NO_LABEL};
+use crate::new_data::NO_LABEL;
 
 use super::{
-    apply_warps_to_srsfs, beta_converged, init_identity_warps, srsf_fitted_values, ElasticConfig,
+    align_new_curves, apply_warps_to_srsfs, beta_converged, init_identity_warps,
+    srsf_fitted_values, ElasticConfig,
 };
 
 /// Result of elastic logistic regression.
@@ -33,6 +34,11 @@ pub struct ElasticLogisticResult {
     pub aligned_srsfs: FdMatrix,
     /// Number of iterations used.
     pub n_iter: usize,
+    /// SRSFs of the unaligned training curves (n × m). Predictions use them to find the training curve
+    /// closest to a new one. `None` in a result saved by a version without this field: predictions
+    /// then fail (`try_*`) or give NaN, and the model has to be fitted again.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub training_srsfs: Option<FdMatrix>,
 }
 
 /// Require the labels -1 and 1. Any other label would count as class -1.
@@ -158,6 +164,7 @@ pub fn elastic_logistic(
         gammas,
         aligned_srsfs,
         n_iter,
+        training_srsfs: Some(q_all),
     })
 }
 
@@ -184,8 +191,10 @@ pub fn elastic_logistic_with_config(
 
 /// Predict probabilities for new data using a fitted elastic logistic model.
 ///
-/// Transforms new curves to SRSFs and applies the fitted logistic
-/// coefficients to produce P(Y=1).
+/// Transforms new curves to SRSFs, gives each the warp of the training curve with the closest SRSF, as
+/// `elastic.prediction` of fdasrvf does, and applies the fitted logistic coefficients to produce
+/// P(Y=1). The predictions for the training curves are the fitted probabilities, unless identical
+/// curves have different labels.
 ///
 /// # Arguments
 /// * `fit` — A fitted [`ElasticLogisticResult`]
@@ -196,6 +205,7 @@ pub fn elastic_logistic_with_config(
 ///
 /// If `new_data` or `argvals` does not have the training grid length, or `argvals` is not finite and
 /// strictly increasing, every prediction is NaN.
+/// The same holds if `fit` has no [`training_srsfs`](ElasticLogisticResult::training_srsfs).
 /// Use [`try_predict_elastic_logistic`] to get an error instead.
 pub fn predict_elastic_logistic(
     fit: &ElasticLogisticResult,
@@ -215,7 +225,7 @@ pub fn predict_elastic_logistic(
 /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data` or
 /// `argvals` does not have the training grid length, and
 /// [`FdarError::InvalidParameter`](crate::FdarError::InvalidParameter) if `argvals` is not finite and
-/// strictly increasing.
+/// strictly increasing or `fit` has no [`training_srsfs`](ElasticLogisticResult::training_srsfs).
 #[must_use = "prediction result should not be discarded"]
 pub fn try_predict_elastic_logistic(
     fit: &ElasticLogisticResult,
@@ -232,12 +242,9 @@ fn linear_predictor(
     new_data: &FdMatrix,
     argvals: &[f64],
 ) -> Result<Vec<f64>, crate::FdarError> {
-    check_grid_length(new_data, fit.beta.len(), "new_data")?;
-    check_curve_length(argvals.len(), fit.beta.len(), "argvals")?;
-    validate_argvals(argvals, fit.beta.len())?;
+    let q = align_new_curves(fit.training_srsfs.as_ref(), &fit.gammas, new_data, argvals)?;
     let weights = fpca_weights(argvals);
-    let q_new = srsf_transform(new_data, argvals);
-    Ok(srsf_fitted_values(&q_new, &fit.beta, &weights, fit.alpha))
+    Ok(srsf_fitted_values(&q, &fit.beta, &weights, fit.alpha))
 }
 
 impl ElasticLogisticResult {
@@ -254,7 +261,7 @@ impl ElasticLogisticResult {
     /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data`
     /// or `argvals` does not have the training grid length, and
     /// [`FdarError::InvalidParameter`](crate::FdarError::InvalidParameter) if `argvals` is not finite
-    /// and strictly increasing.
+    /// and strictly increasing or there are no [`training_srsfs`](Self::training_srsfs).
     pub fn try_predict(
         &self,
         new_data: &FdMatrix,
@@ -436,7 +443,8 @@ pub fn elastic_multinomial(
 /// Predict class labels for new curves using a fitted elastic multinomial model.
 ///
 /// Returns the class whose model gives the largest log-odds, which is the class with the largest
-/// probability of [`predict_elastic_logistic`]. The log-odds also have an order where the
+/// probability of [`predict_elastic_logistic`]; each class model aligns the curve with its own warp of
+/// the closest training curve. The log-odds also have an order where the
 /// probabilities round to 0 or 1.
 ///
 /// When `new_data` has zero rows (`n_new == 0`), returns an empty `Vec<usize>`
@@ -453,7 +461,8 @@ pub fn elastic_multinomial(
 ///
 /// If `new_data` or `argvals` does not have the training grid length, or `argvals` is not finite and
 /// strictly increasing, every label is `usize::MAX`. A curve with NaN or infinite values also gets the
-/// label `usize::MAX`.
+/// label `usize::MAX`, and all curves do if a class model has no
+/// [`training_srsfs`](ElasticLogisticResult::training_srsfs).
 /// Use [`try_predict_elastic_multinomial`] to get an error instead.
 pub fn predict_elastic_multinomial(
     fit: &ElasticMultinomialResult,
@@ -473,7 +482,8 @@ pub fn predict_elastic_multinomial(
 /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data` or
 /// `argvals` does not have the training grid length, and
 /// [`FdarError::InvalidParameter`](crate::FdarError::InvalidParameter) if `argvals` is not finite and
-/// strictly increasing. A curve with NaN or infinite values gets the label `usize::MAX`.
+/// strictly increasing or a class model has no
+/// [`training_srsfs`](ElasticLogisticResult::training_srsfs). A curve with NaN or infinite values gets the label `usize::MAX`.
 #[must_use = "prediction result should not be discarded"]
 pub fn try_predict_elastic_multinomial(
     fit: &ElasticMultinomialResult,

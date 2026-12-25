@@ -3,12 +3,11 @@
 
 use crate::cv::subset_vec;
 use crate::elastic_regression::{
-    elastic_pcr, elastic_regression, ElasticPcrResult, ElasticRegressionResult, PcaMethod,
+    elastic_pcr, elastic_regression, try_predict_elastic_regression, ElasticPcrResult, PcaMethod,
 };
 use crate::error::FdarError;
 use crate::explain::subsample_rows;
 use crate::grid::{uneven_cell_widths, validate_argvals, weighted_point_sum};
-use crate::iter_maybe_parallel;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::warp_grid::gradient_on_grid;
@@ -34,7 +33,9 @@ pub(super) fn check_elastic_input(
 /// Split-conformal prediction intervals for elastic regression.
 ///
 /// Refits [`elastic_regression`] on the proper-training subset and predicts
-/// on calibration / test data using the estimated beta(t) and warping.
+/// the calibration and test curves with [`try_predict_elastic_regression`]: each gets the warp of the
+/// proper-training curve closest to it. The responses of the calibration curves are not used for the
+/// alignment, so their residuals are comparable to those of new curves.
 ///
 /// # Errors
 ///
@@ -92,7 +93,7 @@ pub fn conformal_elastic_regression(
 
     // Calibration predictions
     let cal_data = subsample_rows(data, &cal_idx);
-    let cal_preds = predict_elastic_reg(&refit, &cal_data, argvals);
+    let cal_preds = try_predict_elastic_regression(&refit, &cal_data, argvals)?;
     let cal_residuals: Vec<f64> = cal_idx
         .iter()
         .enumerate()
@@ -100,7 +101,7 @@ pub fn conformal_elastic_regression(
         .collect();
 
     // Test predictions
-    let test_preds = predict_elastic_reg(&refit, test_data, argvals);
+    let test_preds = try_predict_elastic_regression(&refit, test_data, argvals)?;
 
     Ok(build_regression_result(
         cal_residuals,
@@ -355,38 +356,6 @@ fn project_joint_pca(
         }
     }
     Ok(sc)
-}
-
-/// Predict from elastic regression result on new data.
-///
-/// Aligns new curves to the estimated beta(t) and computes inner products.
-fn predict_elastic_reg(
-    result: &ElasticRegressionResult,
-    new_data: &FdMatrix,
-    argvals: &[f64],
-) -> Vec<f64> {
-    #[cfg(feature = "parallel")]
-    use rayon::iter::ParallelIterator;
-
-    let (n_new, m) = new_data.shape();
-    let weights = crate::grid::fpca_weights(argvals);
-    let q_new = crate::alignment::srsf_transform(new_data, argvals);
-
-    iter_maybe_parallel!(0..n_new)
-        .map(|i| {
-            let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
-            let gam = crate::alignment::dp_alignment_core(&result.beta, &qi, argvals, 0.0);
-            let q_warped = crate::alignment::reparameterize_curve_unchecked(&qi, argvals, &gam);
-            let gam_deriv = gradient_on_grid(&gam, argvals);
-
-            let mut pred = result.alpha;
-            for j in 0..m {
-                let q_aligned = q_warped[j] * gam_deriv[j].max(0.0).sqrt();
-                pred += q_aligned * result.beta[j] * weights[j];
-            }
-            pred
-        })
-        .collect()
 }
 
 /// Project new curves onto elastic PCA eigenfunctions to obtain PC scores.

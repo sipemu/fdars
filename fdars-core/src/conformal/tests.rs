@@ -828,3 +828,44 @@ fn test_generic_classification_binary_still_works() {
         assert!(!set.is_empty());
     }
 }
+
+/// GH #159: calibration curves and new curves are predicted by the public prediction of the refit,
+/// which does not see the responses of the calibration curves.
+#[test]
+fn conformal_elastic_functions_use_the_predictions_of_the_model() {
+    use crate::cv::subset_vec;
+    use crate::elastic_regression::{elastic_logistic, elastic_regression};
+    use crate::explain::subsample_rows;
+
+    let (data, y, test_data, t) = make_elastic_test_data(24, 31, 7);
+    let (proper, cal) = conformal_split(24, 0.3, 42);
+    let (x_fit, x_cal) = (subsample_rows(&data, &proper), subsample_rows(&data, &cal));
+
+    let r = conformal_elastic_regression(&data, &y, &test_data, &t, 8, 1e-2, 0.3, 0.1, 42).unwrap();
+    let y_fit = subset_vec(&y, &proper);
+    let fit = elastic_regression(&x_fit, &y_fit, &t, 8, 1e-2, 20, 1e-4).unwrap();
+    assert_eq!(r.predictions, fit.predict(&test_data, &t));
+    let mut residuals: Vec<f64> = fit
+        .predict(&x_cal, &t)
+        .iter()
+        .zip(&cal)
+        .map(|(p, &i)| (y[i] - p).abs())
+        .collect();
+    residuals.sort_by(f64::total_cmp);
+    assert_eq!(r.calibration_scores, residuals);
+
+    let (data, y, test_data, t) = make_elastic_classif_data(24, 31, 7);
+    let lac = ClassificationScore::Lac;
+    let r = conformal_elastic_logistic(&data, &y, &test_data, &t, 1e-2, lac, 0.3, 0.1, 42).unwrap();
+    let (x_fit, x_cal) = (subsample_rows(&data, &proper), subsample_rows(&data, &cal));
+    let y_fit = subset_vec_i8(&y, &proper);
+    let fit = elastic_logistic(&x_fit, &y_fit, &t, 20, 1e-2, 50, 1e-4).unwrap();
+    let mut scores: Vec<f64> = fit
+        .predict(&x_cal, &t)
+        .iter()
+        .zip(&cal)
+        .map(|(p, &i)| if y[i] == 1 { 1.0 - p } else { 1.0 - (1.0 - p) })
+        .collect();
+    scores.sort_by(f64::total_cmp);
+    assert_eq!(r.calibration_scores, scores);
+}

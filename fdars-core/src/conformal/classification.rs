@@ -5,7 +5,10 @@ use crate::classification::{
     fclassif_lda_fit_with_argvals, fclassif_qda_fit_with_argvals, remap_labels, ClassifFit,
 };
 use crate::cv::subset_vec;
-use crate::elastic_regression::{elastic_logistic, logistic::check_sign_labels};
+use crate::elastic_regression::{
+    elastic_logistic, logistic::check_sign_labels, try_predict_elastic_logistic,
+    ElasticLogisticResult,
+};
 use crate::error::FdarError;
 use crate::explain::{project_scores, subsample_rows};
 use crate::explain_generic::FpcPredictor;
@@ -375,7 +378,9 @@ pub fn conformal_logistic_with_argvals(
 
 /// Split-conformal prediction sets for elastic logistic regression.
 ///
-/// Refits [`elastic_logistic`] on the proper-training subset.
+/// Refits [`elastic_logistic`] on the proper-training subset and predicts the calibration and test curves
+/// with [`try_predict_elastic_logistic`]: each gets the warp of the proper-training curve closest to
+/// it, and the labels of the calibration curves are not used for the alignment.
 ///
 /// # Errors
 ///
@@ -427,12 +432,12 @@ pub fn conformal_elastic_logistic(
 
     // Calibration probabilities
     let cal_data = subsample_rows(data, &cal_idx);
-    let cal_probs = predict_elastic_logistic_probs(&refit, &cal_data, argvals);
+    let cal_probs = predict_elastic_logistic_probs(&refit, &cal_data, argvals)?;
     let cal_true: Vec<usize> = cal_idx.iter().map(|&i| usize::from(y[i] == 1)).collect();
     let cal_scores = compute_cal_scores(&cal_probs, &cal_true, score_type);
 
     // Test probabilities
-    let test_probs = predict_elastic_logistic_probs(&refit, test_data, argvals);
+    let test_probs = predict_elastic_logistic_probs(&refit, test_data, argvals)?;
     let test_pred_classes: Vec<usize> = test_probs.iter().map(|p| argmax(p)).collect();
 
     Ok(build_classification_result(
@@ -498,30 +503,12 @@ fn logistic_probs_from_scores(
         .collect()
 }
 
-/// Helper: predict binary probabilities from elastic logistic result.
+/// Helper: binary class probabilities from an elastic logistic result.
 fn predict_elastic_logistic_probs(
-    result: &crate::elastic_regression::ElasticLogisticResult,
+    result: &ElasticLogisticResult,
     new_data: &FdMatrix,
     argvals: &[f64],
-) -> Vec<Vec<f64>> {
-    let (n_new, m) = new_data.shape();
-    let weights = crate::grid::fpca_weights(argvals);
-    let q_new = crate::alignment::srsf_transform(new_data, argvals);
-
-    (0..n_new)
-        .map(|i| {
-            let qi: Vec<f64> = (0..m).map(|j| q_new[(i, j)]).collect();
-            let gam = crate::alignment::dp_alignment_core(&result.beta, &qi, argvals, 0.0);
-            let q_warped = crate::alignment::reparameterize_curve_unchecked(&qi, argvals, &gam);
-            let gam_deriv = crate::warp_grid::gradient_on_grid(&gam, argvals);
-
-            let mut eta = result.alpha;
-            for j in 0..m {
-                let q_aligned = q_warped[j] * gam_deriv[j].max(0.0).sqrt();
-                eta += q_aligned * result.beta[j] * weights[j];
-            }
-            let p1 = 1.0 / (1.0 + (-eta).exp());
-            vec![1.0 - p1, p1]
-        })
-        .collect()
+) -> Result<Vec<Vec<f64>>, FdarError> {
+    let probabilities = try_predict_elastic_logistic(result, new_data, argvals)?;
+    Ok(probabilities.iter().map(|&p| vec![1.0 - p, p]).collect())
 }

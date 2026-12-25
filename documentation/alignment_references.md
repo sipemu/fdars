@@ -206,7 +206,7 @@ This document maps each public function in the `alignment` and `elastic_*` modul
 | Function | Method | Reference |
 |----------|--------|-----------|
 | `elastic_regression` | Scalar-on-function regression with alignment: y = integral(q beta) dt | Tucker et al. (2014) |
-| `predict_elastic_regression` | Prediction from elastic regression | Tucker et al. (2014) |
+| `predict_elastic_regression` | Prediction with the warp of the training curve with the closest SRSF, as `elastic.prediction` in fdasrvf | Tucker et al. (2014) |
 
 ### Elastic PCR
 

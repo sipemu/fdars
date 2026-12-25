@@ -5,12 +5,12 @@ use crate::basis::bspline_basis;
 use crate::grid::{fpca_weights, validate_argvals};
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
-use crate::new_data::{check_curve_length, check_grid_length};
 use crate::smooth_basis::bspline_penalty_matrix;
 use nalgebra::{DMatrix, DVector};
 
 use super::{
-    apply_warps_to_srsfs, beta_converged, init_identity_warps, srsf_fitted_values, ElasticConfig,
+    align_new_curves, apply_warps_to_srsfs, beta_converged, init_identity_warps,
+    srsf_fitted_values, ElasticConfig,
 };
 
 use crate::alignment::srsf_transform;
@@ -37,6 +37,10 @@ pub struct ElasticRegressionResult {
     pub aligned_srsfs: FdMatrix,
     /// Number of iterations used.
     pub n_iter: usize,
+    /// SRSFs of the unaligned training curves (n × m). Predictions use them to find the training curve
+    /// closest to a new one. `None` in a result saved by a version without this field: predictions
+    /// then fail (`try_*`) or give NaN, and the model has to be fitted again.
+    pub training_srsfs: Option<FdMatrix>,
 }
 
 /// Alternating alignment + penalized regression for scalar-on-function.
@@ -160,6 +164,7 @@ pub fn elastic_regression(
         gammas,
         aligned_srsfs,
         n_iter,
+        training_srsfs: Some(q_all),
     })
 }
 
@@ -186,9 +191,10 @@ pub fn elastic_regression_with_config(
 
 /// Predict new responses using a fitted elastic regression model.
 ///
-/// Transforms new curves to SRSFs, aligns them using the training warps as
-/// a template (identity alignment for new data), then applies the fitted
-/// regression coefficients.
+/// Transforms new curves to SRSFs, gives each the warp of the training curve with the closest SRSF, as
+/// `elastic.prediction` of fdasrvf does, then applies the fitted regression coefficients. The
+/// predictions for the training curves are the fitted values, unless identical curves have different
+/// responses.
 ///
 /// # Arguments
 /// * `fit` — A fitted [`ElasticRegressionResult`]
@@ -199,7 +205,31 @@ pub fn elastic_regression_with_config(
 ///
 /// If `new_data` or `argvals` does not have the training grid length, or `argvals` is not finite and
 /// strictly increasing, every prediction is NaN.
+/// The same holds if `fit` has no [`training_srsfs`](ElasticRegressionResult::training_srsfs).
 /// Use [`try_predict_elastic_regression`] to get an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::elastic_regression::{elastic_regression, predict_elastic_regression};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// // One peak whose height is the response and whose position is random.
+/// let t: Vec<f64> = (0..31).map(|j| j as f64 / 30.0).collect();
+/// let mut x = FdMatrix::zeros(12, 31);
+/// let y: Vec<f64> = (0..12).map(|i| 1.0 + (i % 4) as f64).collect();
+/// for i in 0..12 {
+///     let centre = 0.5 + 0.1 * (2.0 * i as f64).sin();
+///     for j in 0..31 {
+///         x[(i, j)] = y[i] * (-50.0 * (t[j] - centre).powi(2)).exp();
+///     }
+/// }
+/// let fit = elastic_regression(&x, &y, &t, 8, 0.01, 5, 1e-4).unwrap();
+///
+/// // The training curves are their own nearest curves, so they get back their fitted values.
+/// let p = predict_elastic_regression(&fit, &x, &t);
+/// assert!(p.iter().zip(&fit.fitted_values).all(|(a, b)| (a - b).abs() < 1e-10));
+/// ```
 pub fn predict_elastic_regression(
     fit: &ElasticRegressionResult,
     new_data: &FdMatrix,
@@ -218,19 +248,17 @@ pub fn predict_elastic_regression(
 /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data` or
 /// `argvals` does not have the training grid length, and
 /// [`FdarError::InvalidParameter`](crate::FdarError::InvalidParameter) if `argvals` is not finite and
-/// strictly increasing.
+/// strictly increasing or `fit` has no
+/// [`training_srsfs`](ElasticRegressionResult::training_srsfs).
 #[must_use = "prediction result should not be discarded"]
 pub fn try_predict_elastic_regression(
     fit: &ElasticRegressionResult,
     new_data: &FdMatrix,
     argvals: &[f64],
 ) -> Result<Vec<f64>, crate::FdarError> {
-    check_grid_length(new_data, fit.beta.len(), "new_data")?;
-    check_curve_length(argvals.len(), fit.beta.len(), "argvals")?;
-    validate_argvals(argvals, fit.beta.len())?;
+    let q = align_new_curves(fit.training_srsfs.as_ref(), &fit.gammas, new_data, argvals)?;
     let weights = fpca_weights(argvals);
-    let q_new = srsf_transform(new_data, argvals);
-    Ok(srsf_fitted_values(&q_new, &fit.beta, &weights, fit.alpha))
+    Ok(srsf_fitted_values(&q, &fit.beta, &weights, fit.alpha))
 }
 
 impl ElasticRegressionResult {
@@ -247,7 +275,7 @@ impl ElasticRegressionResult {
     /// Returns [`FdarError::InvalidDimension`](crate::FdarError::InvalidDimension) if `new_data`
     /// or `argvals` does not have the training grid length, and
     /// [`FdarError::InvalidParameter`](crate::FdarError::InvalidParameter) if `argvals` is not finite
-    /// and strictly increasing.
+    /// and strictly increasing or there are no [`training_srsfs`](Self::training_srsfs).
     pub fn try_predict(
         &self,
         new_data: &FdMatrix,

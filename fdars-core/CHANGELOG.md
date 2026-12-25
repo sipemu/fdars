@@ -26,6 +26,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `base_values[i]` plus the values of curve `i` is its prediction, also for nonlinear models and models
   with covariates.
 - **`ScalarOnShapeResult::dp_lambda`** (GH #151): the alignment penalty of the fit, which predictions now use.
+- **`ElasticRegressionResult::training_srsfs` and `ElasticLogisticResult::training_srsfs`** (GH #159): the SRSFs of
+  the training curves, which predictions for new curves need. `None` in a logistic or multinomial result that an
+  older version saved with `serde`.
 
 ### Fixed
 - **Classifiers no longer fall back to an arbitrary class** (GH #121).
@@ -215,6 +218,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - **Changed results** for data on usual scales: `functional_logistic` and the binomial GLM for perfectly separated classes,
     which have no finite solution, run on instead of stopping at a limit, and their standard errors are then very large instead of NaN.
     `lpeer` and mixed models with small covariates change by up to about 3e-9 (relative), since the ridge is smaller.
+- **Elastic regression, logistic and multinomial models align new curves** (GH #159).
+  - The predictions of `elastic_regression`, `elastic_logistic` and `elastic_multinomial` used unaligned curves with a
+    `beta` that belongs to aligned ones. A new curve now gets the warp of the training curve with the closest SRSF, as in fdasrvf. The
+    predictions for the training curves are the fitted values, unless identical curves have different responses.
+    **All predictions of these models change.**
+  - `conformal_elastic_regression` and `conformal_elastic_logistic` aligned the calibration and test curves to `beta`, which gives
+    the largest possible prediction for every curve. They now use the predictions of the models. The coverage was right
+    and still is (0.90 to 0.91 for a nominal 0.9 in a simulation), but the regression intervals were 3 to 7 times wider.
+  - **A logistic or multinomial fit saved with `serde` by an older version has no predictions until it is fitted
+    again:** the `try_*` functions return an error, the others NaN or the label `usize::MAX`.
 
 ## [0.50.0] - 2026-12-24
 

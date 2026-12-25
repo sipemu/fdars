@@ -8,6 +8,14 @@
 //! - [`elastic_logistic`] — Binary classification with elastic alignment
 //! - [`elastic_pcr`] — Principal component regression after elastic alignment
 //! - [`scalar_on_shape()`] — Scalar-on-shape regression with optional single-index link
+//!
+//! # Prediction for new curves
+//!
+//! The fits of [`elastic_regression`], [`elastic_logistic`] and [`elastic_multinomial`] choose the warp
+//! of a training curve with the help of its response, which a new curve does not have. As in
+//! `elastic.prediction` of fdasrvf, a new curve gets the warp of the training curve with the closest
+//! SRSF (the first one if several are equally close). The predictions for the training curves are
+//! therefore the fitted values, unless identical curves have different responses.
 
 pub mod logistic;
 pub mod pcr;
@@ -30,8 +38,14 @@ pub use regression::{
 };
 pub use scalar_on_shape::{predict_scalar_on_shape, scalar_on_shape, ScalarOnShapeResult};
 
-use crate::alignment::reparameterize_curve_unchecked;
+use crate::alignment::{reparameterize_curve_unchecked, srsf_transform};
+use crate::error::FdarError;
+use crate::grid::{uneven_cell_widths, validate_argvals, weighted_point_sum};
+use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
+use crate::new_data::{check_curve_length, check_grid_length};
+#[cfg(feature = "parallel")]
+use rayon::iter::ParallelIterator;
 
 // ─── Config Structs ─────────────────────────────────────────────────────────
 
@@ -179,6 +193,64 @@ pub(super) fn apply_warps_to_srsfs(
         }
     }
     q_aligned
+}
+
+/// SRSFs of new curves, aligned with the warp of the training curve whose SRSF is closest.
+///
+/// This is the rule of `elastic.prediction` in fdasrvf 2.6.0. A curve without a finite distance to
+/// any training curve (it has NaN or infinite values) gets NaN.
+pub(super) fn align_new_curves(
+    training_srsfs: Option<&FdMatrix>,
+    gammas: &FdMatrix,
+    new_data: &FdMatrix,
+    argvals: &[f64],
+) -> Result<FdMatrix, FdarError> {
+    let m = gammas.ncols();
+    check_grid_length(new_data, m, "new_data")?;
+    check_curve_length(argvals.len(), m, "argvals")?;
+    validate_argvals(argvals, m)?;
+    let q_train = training_srsfs
+        .filter(|q| q.shape() == gammas.shape())
+        .ok_or_else(|| FdarError::InvalidParameter {
+            parameter: "fit",
+            message: "training_srsfs is missing or does not match gammas, so new curves cannot be \
+                      aligned; refit the model (results saved before this field existed lack it)"
+                .to_string(),
+        })?;
+
+    let q_new = srsf_transform(new_data, argvals);
+    let widths = uneven_cell_widths(argvals);
+    let nearest: Vec<Option<usize>> = iter_maybe_parallel!(0..q_new.nrows())
+        .map(|i| nearest_row(q_train, &q_new.row(i), widths.as_deref()))
+        .collect();
+
+    let mut warps = FdMatrix::zeros(q_new.nrows(), m);
+    for j in 0..m {
+        for (i, k) in nearest.iter().enumerate() {
+            warps[(i, j)] = k.map_or(f64::NAN, |k| gammas[(k, j)]);
+        }
+    }
+    let mut q_aligned = apply_warps_to_srsfs(&q_new, &warps, argvals);
+    for (i, _) in nearest.iter().enumerate().filter(|(_, k)| k.is_none()) {
+        for j in 0..m {
+            q_aligned[(i, j)] = f64::NAN;
+        }
+    }
+    Ok(q_aligned)
+}
+
+/// First row of `rows` with the smallest L2 distance to `q`, or `None` if no distance is finite.
+fn nearest_row(rows: &FdMatrix, q: &[f64], widths: Option<&[f64]>) -> Option<usize> {
+    let mut best = None;
+    let mut smallest = f64::INFINITY;
+    for k in 0..rows.nrows() {
+        let d = weighted_point_sum(q.len(), widths, |j| (rows[(k, j)] - q[j]).powi(2));
+        if d < smallest {
+            smallest = d;
+            best = Some(k);
+        }
+    }
+    best
 }
 
 /// Initialize warping functions to identity (γ_i(t) = t).
