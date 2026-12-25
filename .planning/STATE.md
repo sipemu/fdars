@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-25T08:59:38.996Z"
+last_updated: "2026-12-25T10:28:40.473Z"
 last_activity: 2026-12-25
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: d69fb9242259cb5bb9c63afb6a2c32bc67699c09
+state_head: 141925ec7da592047d03e3debb6b12f56ecbcb28
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-25 - Completed quick task 261225-9u1: GH #160: results no longer depend on the units through hidden constants
+Last activity: 2026-12-25 - Completed quick task 261225-dyv: GH #126: new curves on another grid than the fit
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -271,6 +271,7 @@ Decisions relevant to current work (v0.47.0):
 | 261225-3un | GH #161: elastic PCR predictions and elastic FPCA scores of new curves are those of the fit | 2026-12-25 | 45c2dffb | [261225-3un-gh-161-elastic-pcr-predictions-use-the-s](./quick/261225-3un-gh-161-elastic-pcr-predictions-use-the-s/) |
 | 261225-6od | GH #158 and #162: explanation stability for the same components, class labels checked, conformal anomaly without a template at the nominal rate | 2026-12-25 | 25e065a6 | [261225-6od-gh-158-and-162-explanation-stability-cla](./quick/261225-6od-gh-158-and-162-explanation-stability-cla/) |
 | 261225-9u1 | GH #160: results no longer depend on the units through hidden constants | 2026-12-25 | d69fb924 | [261225-9u1-gh-160-results-no-longer-depend-on-the-u](./quick/261225-9u1-gh-160-results-no-longer-depend-on-the-u/) |
+| 261225-dyv | GH #126: predictions and projections for new curves on another grid than the fit | 2026-12-25 | 141925ec | [261225-dyv-gh-126-new-curves-on-another-grid-than-t](./quick/261225-dyv-gh-126-new-curves-on-another-grid-than-t/) |
 
 ## Deferred Items
 
