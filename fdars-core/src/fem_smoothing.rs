@@ -79,7 +79,8 @@ pub struct FemSmoothResult {
 /// Numerical epsilon for the point-in-triangle test (barycentric tolerance).
 const BARY_EPS: f64 = 1e-10;
 
-/// Epsilon used in `barycentric` to guard against degenerate triangles at eval time.
+/// Epsilon used in `barycentric` to guard against degenerate triangles at eval time, relative to the
+/// squared edges if they are small.
 const BARY_DET_EPS: f64 = 1e-14;
 
 // ──────────────────────────────────────────────────────────────────────────────
@@ -125,7 +126,7 @@ fn mesh_validate(nodes: &[[f64; 2]], triangles: &[[usize; 3]]) -> Result<(), Fda
     // Compute bounding-box area for the degenerate-triangle tolerance.
     let (x_min, x_max, y_min, y_max) = node_bbox(nodes);
     let bbox_area = (x_max - x_min) * (y_max - y_min);
-    let area_tol = 1e-12 * bbox_area.max(1.0);
+    let area_tol = 1e-12 * bbox_area;
 
     for (tri_idx, tri) in triangles.iter().enumerate() {
         // Check vertex indices are in range.
@@ -148,11 +149,11 @@ fn mesh_validate(nodes: &[[f64; 2]], triangles: &[[usize; 3]]) -> Result<(), Fda
         let (x2, y2) = (nodes[v2][0], nodes[v2][1]);
         let signed_area_2 = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
         let area = 0.5 * signed_area_2.abs();
-        if area < area_tol {
+        if area <= area_tol {
             return Err(FdarError::InvalidParameter {
                 parameter: "triangles",
                 message: format!(
-                    "triangle {tri_idx} is degenerate (area ≈ {area:.2e} < tolerance \
+                    "triangle {tri_idx} is degenerate (area ≈ {area:.2e} <= tolerance \
                      {area_tol:.2e}); check for collinear or coincident nodes"
                 ),
             });
@@ -308,7 +309,7 @@ pub fn assemble_fem_matrices(
 /// Compute barycentric coordinates of `(px, py)` with respect to a triangle
 /// `(x0,y0)–(x1,y1)–(x2,y2)`.
 ///
-/// Returns `None` for degenerate triangles (`|det| < BARY_DET_EPS`).
+/// Returns `None` for degenerate triangles (`|det|` below [`BARY_DET_EPS`]).
 ///
 /// # Formula
 ///
@@ -330,7 +331,8 @@ fn barycentric(
     y2: f64,
 ) -> Option<(f64, f64, f64)> {
     let det = (x1 - x0) * (y2 - y0) - (x2 - x0) * (y1 - y0);
-    if det.abs() < BARY_DET_EPS {
+    let edges = (x1 - x0).powi(2) + (y1 - y0).powi(2) + (x2 - x0).powi(2) + (y2 - y0).powi(2);
+    if det.abs() <= BARY_DET_EPS * edges.min(1.0) {
         return None;
     }
     let lam1 = ((px - x0) * (y2 - y0) - (py - y0) * (x2 - x0)) / det;

@@ -58,7 +58,8 @@ pub struct PaceFpcaConfig {
     pub ncomp: usize,
     /// Kernel bandwidth for mean and covariance smoothing (must be strictly positive).
     pub bandwidth: f64,
-    /// Caller-supplied measurement-error variance σ² (must be strictly positive).
+    /// Caller-supplied measurement-error variance σ² (must be strictly positive), in the units of the
+    /// squared observations.
     ///
     /// σ² > 0 is required so that Σ_yi = Φ_i diag(λ) Φ_i^T + σ²I_{n_i} remains
     /// positive-definite regardless of the number of observed points per curve.
@@ -619,7 +620,7 @@ fn pace_fpca_blup_curve(
             operation: "pace_fpca BLUP",
             detail: format!(
                 "Cholesky solve for Sigma_yi of curve {i} failed \
-                 even after adding a 1e-8 ridge; sigma2 may be too small \
+                 even after adding a relative ridge of 1e-8; sigma2 may be too small \
                  or curve has nearly collinear eigenfunction values"
             ),
         }
@@ -684,15 +685,16 @@ fn pace_fpca_build_sigma_yi(
 }
 
 /// Optionally ridge-stabilise Σ_yi: returns the matrix unchanged if Cholesky
-/// already succeeds on `resid`, otherwise returns a copy with 1e-8 added to
-/// the diagonal.
+/// already succeeds on `resid`, otherwise returns a copy with 1e-8 of the largest
+/// diagonal element added to the diagonal.
 fn pace_fpca_resolve_sigma_yi(sigma_yi: Vec<f64>, resid: &[f64], n_i: usize) -> Vec<f64> {
     match cholesky_solve(&sigma_yi, resid, n_i) {
         Ok(_) => sigma_yi,
         Err(_) => {
             let mut r = sigma_yi;
+            let largest = (0..n_i).map(|j| r[j * n_i + j]).fold(0.0, f64::max);
             for row in 0..n_i {
-                r[row * n_i + row] += 1e-8;
+                r[row * n_i + row] += 1e-8 * largest;
             }
             r
         }

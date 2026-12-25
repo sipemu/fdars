@@ -5,7 +5,7 @@
 //! - [`cv_fdata`]: Generic k-fold + repeated CV framework (R's `cv.fdata`)
 
 use crate::error::FdarError;
-use crate::linalg::check_finite_input;
+use crate::linalg::{check_finite_input, r_squared_or_zero};
 use crate::matrix::FdMatrix;
 use crate::utility::{check_length, check_not_zero};
 use rand::prelude::*;
@@ -218,11 +218,8 @@ pub fn metric_r_squared(y_true: &[f64], y_pred: &[f64]) -> f64 {
     let mean = y_true.iter().sum::<f64>() / n as f64;
     let ss_res: f64 = (0..n).map(|i| (y_true[i] - y_pred[i]).powi(2)).sum();
     let ss_tot: f64 = (0..n).map(|i| (y_true[i] - mean).powi(2)).sum();
-    if ss_tot > 1e-15 {
-        1.0 - ss_res / ss_tot
-    } else {
-        0.0
-    }
+    let raw: f64 = y_true.iter().map(|y| y * y).sum();
+    r_squared_or_zero(ss_res, ss_tot, raw)
 }
 
 /// Fallible counterpart of [`metric_r_squared`]: same result on valid input.
@@ -950,11 +947,8 @@ fn compute_metrics(y_true: &[f64], y_pred: &[f64], cv_type: CvType) -> CvMetrics
             }
             let rmse = (ss_res / n as f64).sqrt();
             let mae = mae_sum / n as f64;
-            let r_squared = if ss_tot > 1e-15 {
-                1.0 - ss_res / ss_tot
-            } else {
-                0.0
-            };
+            let raw = y_true.iter().map(|y| y * y).sum();
+            let r_squared = r_squared_or_zero(ss_res, ss_tot, raw);
             CvMetrics::Regression {
                 rmse,
                 mae,

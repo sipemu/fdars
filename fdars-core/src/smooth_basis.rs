@@ -41,7 +41,8 @@ pub struct FdPar {
     pub basis_type: BasisType,
     /// Number of basis functions.
     pub nbasis: usize,
-    /// Smoothing parameter.
+    /// Smoothing parameter. For a B-spline basis it has the units of the domain to the power
+    /// `2 * lfd_order - 1`.
     pub lambda: f64,
     /// Derivative order for the penalty (default: 2).
     pub lfd_order: usize,
@@ -459,7 +460,8 @@ fn no_valid_lambda(criterion: &str) -> FdarError {
 
 /// Perform basis-penalized smoothing with GCV-optimal lambda.
 ///
-/// Searches over a log-lambda grid and selects the lambda minimizing GCV.
+/// Searches over a log-lambda grid and selects the lambda minimizing GCV. The range has to fit the
+/// units of the domain, see [`FdPar::lambda`].
 ///
 /// Returns `None` for invalid input, including data with NaN, and if no lambda gives a finite score.
 /// [`try_smooth_basis_gcv`] returns an error instead.
@@ -788,7 +790,8 @@ pub struct SmoothMonotoneResult {
     pub w_coefficients: Vec<f64>,
     /// Number of Gauss-Newton iterations executed.
     pub iterations: usize,
-    /// Whether the Gauss-Newton update norm fell below `1e-8` before `max_iter`.
+    /// Whether the Gauss-Newton update norm (relative to the ranges of the data and
+    /// the grid) fell below `1e-8` before `max_iter`.
     pub converged: bool,
 }
 
@@ -898,10 +901,21 @@ fn smooth_monotone_add_penalty(
     }
 }
 
+/// Range of the values, for constant values their size, and 1 if all are 0.
+fn response_range(data: &[f64]) -> f64 {
+    let largest = data.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let smallest = data.iter().copied().fold(f64::INFINITY, f64::min);
+    [largest - smallest, largest.abs()]
+        .into_iter()
+        .find(|&v| v > 0.0)
+        .unwrap_or(1.0)
+}
+
 /// One Gauss-Newton iteration for `smooth_monotone`.
 ///
 /// Builds normal equations, adds ridge + penalty, solves via Cholesky, applies
-/// update in-place, returns `(delta_norm, delta)`.
+/// update in-place, returns the norm of the update. `y_unit` and `t_unit` are the ranges of `data` and
+/// of the grid; the ridge and the norm are relative to them (GH #160).
 fn smooth_monotone_gn_step(
     data: &[f64],
     w_int: &[f64],
@@ -915,6 +929,8 @@ fn smooth_monotone_gn_step(
     penalty_col: &[f64],
     actual_k_pm: usize,
     lambda: f64,
+    y_unit: f64,
+    t_unit: f64,
 ) -> Result<f64, crate::FdarError> {
     let mut resid = vec![0.0_f64; m];
     for i in 0..m {
@@ -927,9 +943,10 @@ fn smooth_monotone_gn_step(
             i, w_int, iexp_psi, &resid, *beta1, k, big_p, &mut a_mat, &mut g_vec,
         );
     }
-    // Levenberg ridge on diagonal.
+    // Levenberg ridge on the diagonal, in the units of the squared Jacobian columns.
+    let units = [1.0, t_unit * t_unit, y_unit * y_unit];
     for d in 0..big_p {
-        a_mat[d * big_p + d] += 1e-6 * (1.0 + a_mat[d * big_p + d].abs());
+        a_mat[d * big_p + d] += 1e-6 * (units[d.min(2)] + a_mat[d * big_p + d].abs());
     }
     smooth_monotone_add_penalty(&mut a_mat, penalty_col, k, actual_k_pm, big_p, lambda);
     let delta = crate::linalg::cholesky_solve(&a_mat, &g_vec, big_p)?;
@@ -938,8 +955,10 @@ fn smooth_monotone_gn_step(
     for j in 0..k {
         alpha[j] += delta[2 + j];
     }
-    let delta_norm = delta.iter().map(|d| d * d).sum::<f64>().sqrt();
-    Ok(delta_norm)
+    // β₀ has the units of y, β₁ those of y / t, and α has none.
+    let (d0, d1) = (delta[0] / y_unit, delta[1] * t_unit / y_unit);
+    let alpha_ss = delta[2..].iter().map(|d| d * d).sum::<f64>();
+    Ok((d0 * d0 + d1 * d1 + alpha_ss).sqrt())
 }
 
 /// Monotone smoothing via Ramsay's integral-of-exponential representation.
@@ -1015,11 +1034,13 @@ pub fn smooth_monotone(
     };
 
     // ── Initialisation ────────────────────────────────────────────────────────
-    let t_range = (argvals[m - 1] - argvals[0]).max(1e-12);
+    let t_unit = argvals[m - 1] - argvals[0];
+    let y_unit = response_range(data);
     let beta1_init = {
-        let raw = (data[m - 1] - data[0]) / t_range;
-        if raw.abs() < 1e-12 {
-            1e-6
+        let raw = (data[m - 1] - data[0]) / t_unit;
+        let rate = y_unit / t_unit;
+        if raw.abs() < 1e-12 * rate {
+            1e-6 * rate
         } else {
             raw
         }
@@ -1075,6 +1096,8 @@ pub fn smooth_monotone(
             &penalty_col,
             actual_k_pm,
             lambda,
+            y_unit,
+            t_unit,
         )?;
         iterations = iter + 1;
         if delta_norm < 1e-8 {
@@ -1123,7 +1146,8 @@ pub struct SmoothBasisGcvConfig {
     pub nbasis: usize,
     /// Order of the roughness penalty differential operator (default: 2).
     pub lfd_order: usize,
-    /// Range of log10(lambda) values to search (default: (-10.0, 2.0)).
+    /// Range of log10(lambda) values to search (default: (-10.0, 2.0)). It has to
+    /// fit the units of the domain, see [`FdPar::lambda`].
     pub log_lambda_range: (f64, f64),
     /// Number of grid points in the lambda search (default: 50).
     pub n_grid: usize,

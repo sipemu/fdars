@@ -53,7 +53,7 @@
 use super::nonparametric::{compute_pairwise_distances, gaussian_kernel, select_bandwidth_loo};
 use crate::error::FdarError;
 use crate::grid::{validate_norm_grid, validate_weight_grid};
-use crate::linalg::{check_finite_input, check_finite_regression};
+use crate::linalg::{check_finite_input, check_finite_regression, varies};
 use crate::matrix::FdMatrix;
 use crate::new_data::check_covariate_rows;
 use crate::regression::{fdata_to_pc, FpcaResult};
@@ -1053,10 +1053,14 @@ pub struct VarSelectConfig {
     /// Group penalty type (default: [`VarSelectPenalty::GroupLasso`]).
     pub penalty: VarSelectPenalty,
     /// Penalty weight λ. 0.0 = CV-select over a grid (default: 0.0).
+    ///
+    /// λ has the units of the coefficients of the FPC scores: those of the response, divided by those of
+    /// the curves and the square root of the domain. It must be rescaled with the data for the same fit.
+    /// The CV grid does not follow the units of the curves.
     pub lambda: f64,
     /// Maximum coordinate-descent iterations (default: 100).
     pub max_iter: usize,
-    /// Convergence threshold on max coefficient delta (default: 1e-5).
+    /// Convergence threshold on max coefficient delta (default: 1e-5), in the units of the coefficients.
     pub epsilon: f64,
     /// Grid size for λ selection (default: 20).
     pub lambda_n_grid: usize,
@@ -2074,12 +2078,6 @@ fn extract_perm_stat(fit: &FamResult, stat: PermTestStatistic) -> f64 {
             .map(|cf| cf.iter().map(|&v| v * v).sum::<f64>().sqrt())
             .sum::<f64>(),
     }
-}
-
-/// Whether values with this sum of squares around the mean differ by more than rounding errors, given
-/// their raw sum of squares.
-fn varies(centered: f64, raw: f64) -> bool {
-    centered > 1e-24 * raw
 }
 
 /// History-index scalar-on-function estimator.

@@ -146,6 +146,10 @@ fn validate_basis_cv_inputs(
 /// K-fold CV for selecting the regularization parameter lambda
 /// in basis-regression (R's `fregre.basis.cv`).
 ///
+/// λ has units: those of the squared curves and a power of the domain. The default grid, 20 values from
+/// 1e-4 to 1e4, does not follow them, so pass a `lambda_range` for curves whose values are
+/// far from 1.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if there are fewer curves than folds or `y` or `argvals`

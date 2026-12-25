@@ -208,7 +208,8 @@ pub fn design_criterion(
 #[derive(Debug, Clone, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OptDesConfig {
-    /// Candidate design points. Every value must appear (within `1e-9`) in
+    /// Candidate design points. Every value must appear (within `1e-9`, or 1e-9
+    /// times the length of a grid shorter than 1) in
     /// `model.argvals`; each is mapped to its grid index before selection.
     /// Duplicate or near-duplicate values (two entries within `1e-9` of the same
     /// `model.argvals` point) collapse onto a single distinct candidate, and
@@ -252,7 +253,8 @@ pub struct OptDesResult {
 
 /// Map each `candidate_grid` value to its `model.argvals` grid index.
 ///
-/// Uses an FP-tolerant position search (`|t - cand| < 1e-9`) so grid values
+/// Uses an FP-tolerant position search (`|t - cand| < 1e-9`, or 1e-9
+/// times the length of a grid shorter than 1) so grid values
 /// computed as `i as f64 / (m-1) as f64` match a caller-supplied equivalent that
 /// may differ by a few ULPs. Preserves `candidate_grid` order.
 ///
@@ -264,16 +266,23 @@ fn map_candidates_to_indices(
     candidate_grid: &[f64],
     argvals: &[f64],
 ) -> Result<Vec<usize>, FdarError> {
+    // Relative for small grids, and above the rounding errors of large ones (GH #160).
+    let range = argvals
+        .last()
+        .zip(argvals.first())
+        .map_or(1.0, |(b, a)| b - a);
+    let largest = argvals.iter().fold(0.0_f64, |m, t| m.max(t.abs()));
+    let tolerance = (1e-9 * range.min(1.0)).max(4.0 * f64::EPSILON * largest);
     candidate_grid
         .iter()
         .map(|&cand| {
             argvals
                 .iter()
-                .position(|&t| (t - cand).abs() < 1e-9)
+                .position(|&t| (t - cand).abs() < tolerance)
                 .ok_or_else(|| FdarError::InvalidParameter {
                     parameter: "config.candidate_grid",
                     message: format!(
-                        "candidate {cand:.6} not found in model.argvals within tolerance 1e-9"
+                        "candidate {cand} not found in model.argvals within tolerance {tolerance:e}"
                     ),
                 })
         })
@@ -473,7 +482,8 @@ fn build_sigma_design(model: &PaceFpcaResult, selected: &[usize]) -> Vec<f64> {
     sigma_d
 }
 
-/// Cholesky-factor `Σ_d` with a single `1e-8` diagonal ridge-retry on failure.
+/// Cholesky-factor `Σ_d` with a single diagonal ridge-retry on failure, by 1e-8 of the largest
+/// diagonal element.
 ///
 /// Mirrors the ridge-retry in `pace_fpca.rs:480–490`. Never panics; returns the
 /// lower-triangular factor `L` on success.
@@ -481,12 +491,14 @@ fn factor_sigma_design_with_retry(mut sigma_d: Vec<f64>, p: usize) -> Result<Vec
     match cholesky_factor(&sigma_d, p) {
         Ok(l) => Ok(l),
         Err(_) => {
+            let largest = (0..p).map(|i| sigma_d[i * p + i]).fold(0.0, f64::max);
             for i in 0..p {
-                sigma_d[i * p + i] += 1e-8;
+                sigma_d[i * p + i] += 1e-8 * largest;
             }
             cholesky_factor(&sigma_d, p).map_err(|_| FdarError::ComputationFailed {
                 operation: "optimal_design Sigma_d Cholesky",
-                detail: "Cholesky failed after 1e-8 ridge; sigma2 may be too small".into(),
+                detail: "Cholesky failed after a relative ridge of 1e-8; sigma2 may be too small"
+                    .into(),
             })
         }
     }
@@ -497,19 +509,19 @@ fn factor_sigma_design_with_retry(mut sigma_d: Vec<f64>, p: usize) -> Result<Vec
 ///
 /// The Schur-complement `Cov = Λ − A_mat` is positive-definite in exact arithmetic,
 /// but FP cancellation (especially after a ridge-adjusted `Σ_d`) can make it fail the
-/// Cholesky diagonal test. On failure we add a tiny `1e-8`-scaled diagonal ridge and
-/// retry once, keeping D-opt as robust as A-opt. Never panics.
-fn factor_posterior_cov_with_retry(mut cov: Vec<f64>, ncomp: usize) -> Result<Vec<f64>, FdarError> {
+/// Cholesky diagonal test. On failure we add a diagonal ridge of 1e-8 times `prior`, the largest
+/// prior variance, and retry once, keeping D-opt as robust as A-opt. Never panics.
+fn factor_posterior_cov_with_retry(
+    mut cov: Vec<f64>,
+    ncomp: usize,
+    prior: f64,
+) -> Result<Vec<f64>, FdarError> {
     match cholesky_factor(&cov, ncomp) {
         Ok(l) => Ok(l),
         Err(_) => {
-            // Ridge scaled to the covariance magnitude, matching the `1e-8` convention
-            // used for the Σ_d retry (there the scale is implicitly ~O(1)).
-            let scale: f64 = (0..ncomp)
-                .map(|k| cov[k * ncomp + k].abs())
-                .fold(0.0_f64, f64::max)
-                .max(1.0);
-            let ridge = 1e-8 * scale;
+            // Relative to the prior variance: the covariance is a difference from the prior, so its
+            // rounding errors have that size.
+            let ridge = 1e-8 * prior;
             for i in 0..ncomp {
                 cov[i * ncomp + i] += ridge;
             }
@@ -625,11 +637,13 @@ fn posterior_covariance(
     cov
 }
 
-/// Evaluate A- or D-optimality on a precomputed posterior covariance matrix.
+/// Evaluate A- or D-optimality on a precomputed posterior covariance matrix. `prior` is the largest
+/// variance of the scores before any observation.
 fn eval_optimality_criterion(
     cov: Vec<f64>,
     ncomp: usize,
     kind: OptimalityKind,
+    prior: f64,
 ) -> Result<f64, FdarError> {
     match kind {
         OptimalityKind::A => {
@@ -637,7 +651,7 @@ fn eval_optimality_criterion(
             Ok(tr)
         }
         OptimalityKind::D => {
-            let l_cov = factor_posterior_cov_with_retry(cov, ncomp)?;
+            let l_cov = factor_posterior_cov_with_retry(cov, ncomp, prior)?;
             Ok(log_det_from_cholesky(&l_cov, ncomp))
         }
     }
@@ -678,7 +692,9 @@ fn score_criterion(
     let phi_d = build_phi_d(model, selected); // p × ncomp, row-major
 
     let cov = posterior_covariance(model, &l, &phi_d, p, ncomp);
-    eval_optimality_criterion(cov, ncomp, kind)
+    let variances = model.eigenvalues.iter().take(ncomp);
+    let prior = variances.copied().fold(0.0, f64::max);
+    eval_optimality_criterion(cov, ncomp, kind, prior)
 }
 
 #[cfg(test)]

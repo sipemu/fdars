@@ -14,6 +14,7 @@
 
 use crate::grid::fpca_weights;
 use crate::helpers::NUMERICAL_EPS;
+use crate::linalg::varies;
 use crate::matrix::FdMatrix;
 use crate::FdarError;
 
@@ -238,12 +239,12 @@ pub fn functional_explained_variance(
             true_sum += y_true[(i, j)] * weights[j];
         }
         // Weighted means (integral / domain length)
-        let mean_res = if domain_len > NUMERICAL_EPS {
+        let mean_res = if domain_len > 0.0 {
             res_sum / domain_len
         } else {
             0.0
         };
-        let mean_true = if domain_len > NUMERICAL_EPS {
+        let mean_true = if domain_len > 0.0 {
             true_sum / domain_len
         } else {
             0.0
@@ -251,18 +252,20 @@ pub fn functional_explained_variance(
         // Compute SS_res and SS_tot via Simpson weights
         let mut ss_res = 0.0_f64;
         let mut ss_tot = 0.0_f64;
+        let mut raw = 0.0_f64;
         for j in 0..m {
             let res_centered = (y_true[(i, j)] - y_pred[(i, j)]) - mean_res;
             let true_centered = y_true[(i, j)] - mean_true;
             ss_res += res_centered.powi(2) * weights[j];
             ss_tot += true_centered.powi(2) * weights[j];
+            raw += y_true[(i, j)].powi(2) * weights[j];
         }
-        // Guard near-zero SS_tot (constant true curve).
+        // Guard a true curve that is constant up to rounding.
         // CR-02: the old inner check `ss_res < NUMERICAL_EPS` was an absolute threshold
         // comparison that returned 1.0 even when ss_res > ss_tot (both below NUMERICAL_EPS).
         // Replace with a relative test: "perfect fit" only when the residual variance is
         // no larger than ss_tot up to a small relative tolerance.
-        let ev_i = if ss_tot < NUMERICAL_EPS {
+        let ev_i = if !varies(ss_tot, raw) {
             if ss_res <= ss_tot * (1.0 + 1e-6) {
                 1.0
             } else {

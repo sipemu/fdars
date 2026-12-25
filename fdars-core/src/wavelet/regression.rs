@@ -748,6 +748,10 @@ pub struct WnetConfig {
     /// `0.0` is pure L2 (ridge). Default `0.5`.
     pub alpha: f64,
     /// Explicit λ grid to search. `None` (default) auto-builds a geometric grid.
+    ///
+    /// The L1 part of the penalty has the units of the curves times those of the response, the L2 part
+    /// those of the squared curves. With `alpha` strictly between 0 and 1 the fit therefore depends on the
+    /// units, whatever the grid; standardise the curves and the response if that matters.
     pub lambda_grid: Option<Vec<f64>>,
     /// Number of λ values in the auto geometric grid (used when `lambda_grid` is
     /// `None`). Default `50`.
@@ -759,6 +763,7 @@ pub struct WnetConfig {
     /// Maximum coordinate-descent sweeps. Default `1000`.
     pub max_iter: usize,
     /// Coordinate-descent convergence tolerance (max |Δβ| per sweep). Default `1e-6`.
+    /// It has the units of the coefficients, those of the response divided by those of the curves.
     pub tol: f64,
 }
 

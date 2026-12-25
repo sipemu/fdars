@@ -613,11 +613,8 @@ pub fn r_squared(y_true: &[f64], residuals: &[f64]) -> f64 {
     let mean = y_true.iter().sum::<f64>() / n as f64;
     let ss_tot: f64 = y_true.iter().map(|&y| (y - mean).powi(2)).sum();
     let ss_res: f64 = residuals.iter().map(|r| r * r).sum();
-    if ss_tot > 1e-15 {
-        1.0 - ss_res / ss_tot
-    } else {
-        0.0
-    }
+    let raw: f64 = y_true.iter().map(|y| y * y).sum();
+    crate::linalg::r_squared_or_zero(ss_res, ss_tot, raw)
 }
 
 /// Fallible counterpart of [`r_squared`]: same result on valid input.

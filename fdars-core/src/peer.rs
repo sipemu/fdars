@@ -103,6 +103,14 @@ impl Default for PeerPenalty {
 ///
 /// The default is [`LambdaChoice::Gcv`] which automatically selects λ by
 /// minimising the GCV score over a fixed internal log-spaced grid.
+///
+/// # Units
+///
+/// For [`peer`], λ has the units of the squared curves times the squared domain: for curves in units that
+/// make the values `c` times as large, λ must be `c²` times as large for the same fit. For
+/// [`lpeer`], λ also has the units of 1 / `y²`. The GCV grid does not depend on the units, so for
+/// curves with very small or large values (the integrals of the squared curves far from 1), rescale the
+/// curves or supply λ.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]

@@ -4,7 +4,7 @@ use super::{
 };
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
-use crate::linalg::check_finite_regression;
+use crate::linalg::{check_finite_regression, varies};
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_covariates, check_grid_length};
 use crate::regression::fdata_to_pc;
@@ -13,7 +13,7 @@ use crate::regression::fdata_to_pc;
 const MAX_ITER: usize = 100;
 /// Convergence tolerance on relative coefficient change.
 const CONV_TOL: f64 = 1e-6;
-/// Epsilon floor to avoid division by zero in L1 weights.
+/// Smallest absolute residual in the L1 weights, relative to the standard deviation of the response.
 const L1_EPS: f64 = 1e-6;
 
 // ---------------------------------------------------------------------------
@@ -66,16 +66,29 @@ fn ols_init(x: &FdMatrix, y: &[f64]) -> Result<Vec<f64>, FdarError> {
     wls_solve(x, y, &w)
 }
 
-/// Relative change in coefficient vector: ||β_new - β_old|| / (||β_old|| + ε).
-fn relative_change(beta_new: &[f64], beta_old: &[f64]) -> f64 {
-    let diff_norm: f64 = beta_new
+/// Relative change in the coefficients: ||β_new - β_old|| / (||β_old|| + ε), each coefficient times the
+/// size of its column, so that all of them are in the units of the response.
+///
+/// `y_size` is the size of the response.
+fn relative_change(beta_new: &[f64], beta_old: &[f64], sizes: &[f64], y_size: f64) -> f64 {
+    let norm = |terms: &mut dyn Iterator<Item = f64>| terms.map(|v| v * v).sum::<f64>().sqrt();
+    let mut changes = beta_new
         .iter()
         .zip(beta_old)
-        .map(|(&a, &b)| (a - b).powi(2))
-        .sum::<f64>()
-        .sqrt();
-    let old_norm: f64 = beta_old.iter().map(|&b| b * b).sum::<f64>().sqrt();
-    diff_norm / (old_norm + 1e-12)
+        .zip(sizes)
+        .map(|((a, b), size)| (a - b) * size);
+    let mut old = beta_old.iter().zip(sizes).map(|(b, size)| b * size);
+    norm(&mut changes) / (norm(&mut old) + 1e-12 * y_size)
+}
+
+/// Root mean square, or 1 if all values are 0.
+fn size(values: &[f64]) -> f64 {
+    let mean_square = values.iter().map(|v| v * v).sum::<f64>() / values.len() as f64;
+    if mean_square > 0.0 {
+        mean_square.sqrt()
+    } else {
+        1.0
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -181,8 +194,9 @@ pub fn fregre_l1_with_argvals(
 /// * `y` - Scalar response vector (length n)
 /// * `scalar_covariates` - Optional scalar covariates matrix (n × p)
 /// * `ncomp` - Number of FPC components (if 0, selected by GCV)
-/// * `k` - Huber tuning constant (default 1.345 for 95% asymptotic efficiency
-///   relative to OLS under Gaussian errors)
+/// * `k` - Residual, in the units of `y`, beyond which an observation is downweighted. It is not
+///   multiplied by a scale estimate: for 95% efficiency under Gaussian errors use 1.345 times the
+///   standard deviation of the errors
 ///
 /// # Errors
 ///
@@ -333,8 +347,16 @@ fn fregre_robust_irls(
 
     // Step 4: IRLS loop
     let y_mean = y.iter().sum::<f64>() / n as f64;
-    let y_variance = y.iter().map(|v| (v - y_mean).powi(2)).sum::<f64>() / n as f64;
-    let l1_floor = L1_EPS * crate::linalg::small_unit(y_variance).sqrt();
+    let y_size = size(y);
+    let y_centered: Vec<f64> = y.iter().map(|v| v - y_mean).collect();
+    let y_ss: f64 = y_centered.iter().map(|v| v * v).sum();
+    let l1_floor = L1_EPS
+        * if varies(y_ss, n as f64 * y_size * y_size) {
+            size(&y_centered)
+        } else {
+            y_size
+        };
+    let sizes: Vec<f64> = (0..p_total).map(|j| size(design.column(j))).collect();
     let mut iterations = 0;
     let mut converged = false;
     let mut weights = vec![1.0; n];
@@ -351,7 +373,7 @@ fn fregre_robust_irls(
         let new_coeffs = wls_solve(&design, y, &weights)?;
 
         // Check convergence
-        let rel_change = relative_change(&new_coeffs, &coeffs);
+        let rel_change = relative_change(&new_coeffs, &coeffs, &sizes, y_size);
         coeffs = new_coeffs;
         iterations = iter + 1;
 

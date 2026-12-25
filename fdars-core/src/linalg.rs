@@ -199,6 +199,21 @@ pub(crate) fn rounding_level(dim: usize) -> f64 {
     16.0 * f64::EPSILON * dim.max(16) as f64
 }
 
+/// Whether values with this sum of squares around the mean differ by more than rounding errors, given
+/// their raw sum of squares.
+pub(crate) fn varies(centered: f64, raw: f64) -> bool {
+    centered > 1e-24 * raw
+}
+
+/// `1 - ss_res / ss_tot`, or 0 if the values, with raw sum of squares `raw`, are constant up to rounding.
+pub(crate) fn r_squared_or_zero(ss_res: f64, ss_tot: f64, raw: f64) -> f64 {
+    if varies(ss_tot, raw) {
+        1.0 - ss_res / ss_tot
+    } else {
+        0.0
+    }
+}
+
 /// Factor for a ridge meant for columns with a mean square around 1: the mean square itself if it is
 /// so small (below 0.01) that the ridge would dominate, otherwise 1.
 ///

@@ -150,11 +150,8 @@ pub(crate) fn pointwise_r_squared(data: &FdMatrix, fitted: &FdMatrix) -> Vec<f64
             let ss_res: f64 = (0..n)
                 .map(|i| (data[(i, t)] - fitted[(i, t)]).powi(2))
                 .sum();
-            if ss_tot > 1e-15 {
-                1.0 - ss_res / ss_tot
-            } else {
-                0.0
-            }
+            let raw: f64 = (0..n).map(|i| data[(i, t)].powi(2)).sum();
+            crate::linalg::r_squared_or_zero(ss_res, ss_tot, raw)
         })
         .collect()
 }
@@ -295,6 +292,7 @@ fn check_no_constant_predictor(predictors: &FdMatrix) -> Result<(), FdarError> {
 /// * `data` - Functional response matrix (n × m)
 /// * `predictors` - Scalar predictor matrix (n × p), **without** an intercept column
 /// * `lambda` - Roughness penalty along t (0 for pointwise OLS, negative for GCV selection)
+///   It has the units of the squared predictors
 ///
 /// # Returns
 /// [`FosrResult`] with intercept μ(t), coefficient functions, fitted values, and diagnostics
@@ -1214,7 +1212,8 @@ fn pointwise_f_statistic(
                 .sum();
             let ms_between = ss_between / (k as f64 - 1.0).max(1.0);
             let ms_within = ss_within / (n as f64 - k as f64).max(1.0);
-            if ms_within > 1e-15 {
+            let raw: f64 = (0..n).map(|i| data[(i, t)].powi(2)).sum();
+            if crate::linalg::varies(ss_within, raw) {
                 ms_between / ms_within
             } else {
                 0.0

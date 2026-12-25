@@ -90,17 +90,19 @@ pub(super) fn bspline_recurrence_step<T: Scalar>(
     t_val: T,
     k: usize,
 ) -> Vec<T> {
+    // Repeated knots, whatever the units of the grid.
+    let limit = 1e-10 * (knots[knots.len() - 1] - knots[0]).min(1.0);
     (0..(knots.len() - k))
         .map(|j| {
             let d1 = knots[j + k - 1] - knots[j]; // f64 — stays f64
             let d2 = knots[j + k] - knots[j + 1]; // f64 — stays f64
-            let left = if d1.abs() > 1e-10 {
+            let left = if d1.abs() > limit {
                 // division THEN multiply — preserves operation order for bit-identical f64 parity
                 (t_val - T::from_f64(knots[j])) / T::from_f64(d1) * b[j]
             } else {
                 T::zero()
             };
-            let right = if d2.abs() > 1e-10 {
+            let right = if d2.abs() > limit {
                 (T::from_f64(knots[j + k]) - t_val) / T::from_f64(d2) * b[j + 1]
             } else {
                 T::zero()
