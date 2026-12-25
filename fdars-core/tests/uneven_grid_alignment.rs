@@ -470,23 +470,27 @@ fn elastic_regression_and_pcr_agree_with_a_fine_even_grid() {
         check("pcr", kind, &err, 0.11, f64::INFINITY);
         // Over [10, 14] this method depends strongly on the grid even if it is evenly spaced, so
         // the grids are rescaled to [0, 1].
+        let fit = |t: &[f64]| {
+            cached("regression", t, || {
+                let unit = to_unit(t, t);
+                let fit = elastic_regression(&warped_curves(t), &y, &unit, 4, 0.1, 5, 1e-6);
+                let fit = fit.unwrap();
+                (fit.beta, fit.fitted_values)
+            })
+        };
+        // The fitted values are the responses on every grid (GH #159), so they say nothing about the
+        // grid, but beta does. Taking the grids for even ones gives errors of beta of 0.16 (square)
+        // and 0.23 (gap), and a ratio of 0.63 (shifted). For jitter it makes no difference.
         let err = errors_at(&[31, 121], kind, |t, fine| {
-            let run = |t: &[f64]| {
-                cached("regression", t, || {
-                    let unit = to_unit(t, t);
-                    elastic_regression(&warped_curves(t), &y, &unit, 4, 0.1, 5, 1e-6)
-                        .unwrap()
-                        .fitted_values
-                })
-            };
-            let sum: f64 = run(t)
-                .iter()
-                .zip(run(fine))
-                .map(|(a, b)| (a - b).powi(2))
-                .sum();
-            (sum / N as f64).sqrt()
+            let ((beta, _), (beta_ref, _)) = (fit(t), fit(fine));
+            let norm = l2_error(fine, &beta_ref, fine, &vec![0.0; fine.len()]);
+            l2_error(t, &beta, fine, &beta_ref) / norm
         });
-        check("elastic regression", kind, &err, 0.25, 0.5);
+        check("elastic regression", kind, &err, 0.14, 0.5);
+        let err = errors_at(&[31, 121], kind, |t, fine| {
+            max_diff(&fit(t).1, &fit(fine).1)
+        });
+        check("regression, fitted", kind, &err, 1e-3, f64::INFINITY);
     }
 }
 

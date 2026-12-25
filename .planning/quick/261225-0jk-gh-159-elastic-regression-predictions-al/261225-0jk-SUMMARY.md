@@ -63,3 +63,7 @@ check and the new tests with `serde`, Rust 1.81 check, pmat (no finding in `fdar
 `uneven_grid_alignment::elastic_regression_and_pcr_agree_with_a_fine_even_grid`. It requires that the difference of the fitted
 values to a fine grid halves from 31 to 121 points. After the centring fix it is 1.5e-4 and 1.4e-4 (limit for the first: 0.25), because the
 fitted values are the responses on both grids. The test is not changed; the ratio has no meaning at this level.
+
+**Resolved in review:** the centring fix stays. The test now compares `beta` with the fine grid (relative L2 error below 0.14 and halved
+from 31 to 121 points; measured 0.03 to 0.12, and 0.13 to 0.23 on three grids if they are taken for even ones) and the fitted values within
+1e-3. All 12 tests of the file pass with default features and `linalg`. Elastic PCR is tracked in #161.
