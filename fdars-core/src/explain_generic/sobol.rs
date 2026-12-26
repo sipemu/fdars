@@ -2,6 +2,7 @@ use crate::error::FdarError;
 use crate::explain::{
     compute_mean_scalar, compute_sobol_component, generate_sobol_matrices, SobolIndicesResult,
 };
+use crate::linalg::{is_constant, sum_of_squares};
 use crate::matrix::FdMatrix;
 use rand::prelude::*;
 
@@ -79,7 +80,7 @@ pub fn generic_sobol_indices(
     // Monte Carlo estimate, population variance
     let var_fa = f_a.iter().map(|&v| (v - mean_fa).powi(2)).sum::<f64>() / n_samples as f64;
 
-    if var_fa < 1e-15 {
+    if is_constant(var_fa * n_samples as f64, sum_of_squares(&f_a)) {
         return Err(FdarError::ComputationFailed {
             operation: "generic_sobol_indices",
             detail: "variance of model output is near zero; the model may be constant — check that FPC scores vary across observations".into(),

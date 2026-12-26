@@ -1,6 +1,6 @@
 //! ALE (Accumulated Local Effects) and LIME helpers.
 
-use crate::linalg::small_unit;
+use crate::linalg::{is_constant, small_unit};
 use crate::matrix::FdMatrix;
 use crate::scalar_on_function::{cholesky_factor, cholesky_forward_back};
 use rand::prelude::*;
@@ -267,7 +267,12 @@ fn weighted_r_squared(
         ss_res += weights[i] * (predictions[i] - yhat).powi(2);
     }
 
-    if ss_tot > 0.0 {
+    let raw: f64 = weights
+        .iter()
+        .zip(predictions)
+        .map(|(&w, &y)| w * y * y)
+        .sum();
+    if ss_tot > 0.0 && !is_constant(ss_tot, raw) {
         (1.0 - ss_res / ss_tot).clamp(0.0, 1.0)
     } else {
         0.0

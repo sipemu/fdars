@@ -9,7 +9,7 @@ use crate::depth::{functional_boxplot, total_variation_depth_1d, DepthMethod};
 use crate::error::FdarError;
 use crate::helpers::{quantile_sorted, sort_nan_safe};
 use crate::iter_maybe_parallel;
-use crate::linalg::check_finite_input;
+use crate::linalg::{check_finite_input, is_constant, small_unit, sum_of_squares};
 use crate::matrix::FdMatrix;
 use crate::streaming_depth::{SortedReferenceState, StreamingDepth, StreamingFraimanMuniz};
 use rand::prelude::*;
@@ -50,14 +50,16 @@ fn compute_trimmed_stats(data: &FdMatrix, depths: &[f64], n_keep: usize) -> (Vec
                 var_j += diff * diff;
             }
             var_j /= n_keep as f64;
-            var_j = var_j.max(1e-10);
 
             (mean_j, var_j)
         })
         .collect();
 
     let trimmed_mean: Vec<f64> = results.iter().map(|&(m, _)| m).collect();
-    let trimmed_var: Vec<f64> = results.iter().map(|&(_, v)| v).collect();
+    // The lower limit acts at points where the curves are equal. It is relative to small curves.
+    let mean_var = results.iter().map(|&(_, v)| v).sum::<f64>() / m as f64;
+    let floor = 1e-10 * small_unit(mean_var);
+    let trimmed_var: Vec<f64> = results.iter().map(|&(_, v)| v.max(floor)).collect();
 
     (trimmed_mean, trimmed_var)
 }
@@ -823,6 +825,7 @@ fn muod_indices(data: &FdMatrix) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
     let mu_mean = mu.iter().sum::<f64>() / m as f64;
     let mu_var = mu.iter().map(|&v| (v - mu_mean).powi(2)).sum::<f64>() / (m as f64 - 1.0);
     let mu_std = mu_var.sqrt();
+    let mu_varies = !is_constant(mu_var * (m as f64 - 1.0), sum_of_squares(&mu));
 
     let triples: Vec<(f64, f64, f64)> = iter_maybe_parallel!(0..n)
         .map(|i| {
@@ -844,12 +847,15 @@ fn muod_indices(data: &FdMatrix) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
             xi_var /= m as f64 - 1.0;
             let xi_std = xi_var.sqrt();
 
-            let slope = if mu_var < 1e-15 { 1.0 } else { cov / mu_var };
+            let xi_raw = (0..m).map(|j| data[(i, j)].powi(2)).sum::<f64>();
+            let xi_varies = !is_constant(xi_var * (m as f64 - 1.0), xi_raw);
+
+            let slope = if mu_varies { cov / mu_var } else { 1.0 };
             let intercept = xi_mean - slope * mu_mean;
-            let corr = if xi_std < 1e-15 || mu_std < 1e-15 {
-                1.0
-            } else {
+            let corr = if xi_varies && mu_varies {
                 cov / (xi_std * mu_std)
+            } else {
+                1.0
             };
 
             ((corr - 1.0).abs(), intercept.abs(), (slope - 1.0).abs())
@@ -876,7 +882,7 @@ fn muod_indices(data: &FdMatrix) -> (Vec<f64>, Vec<f64>, Vec<f64>) {
 /// **Divergence:** this is the Fast-MUOD variant (regression against the pointwise mean), not
 /// `fdaoutlier`'s pairwise C++ block; results match on the standard synthetic benchmarks. Only the
 /// `boxplot` cutoff is implemented (the `tangent` cutoff is deferred to the backlog). Degenerate
-/// variances (`< 1e-15`) fall back to a neutral index so a constant curve yields no NaN.
+/// variances (constant up to rounding) fall back to a neutral index so a constant curve yields no NaN.
 ///
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if the sample has fewer than 3 curves or fewer than 2 columns.

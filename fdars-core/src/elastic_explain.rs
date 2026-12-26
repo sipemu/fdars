@@ -295,11 +295,7 @@ fn compute_r2(y: &[f64], fitted: &[f64]) -> f64 {
         .zip(fitted)
         .map(|(&yi, &fi)| (yi - fi).powi(2))
         .sum();
-    if ss_tot > 0.0 {
-        1.0 - ss_res / ss_tot
-    } else {
-        0.0
-    }
+    crate::linalg::r_squared_unless_constant(ss_res, ss_tot, crate::linalg::sum_of_squares(y))
 }
 
 /// Permutation importance: shuffle one component's scores, recompute fitted, return avg R².

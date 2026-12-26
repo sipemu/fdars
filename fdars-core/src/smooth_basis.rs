@@ -880,9 +880,11 @@ fn smooth_monotone_accum_obs(
     }
 }
 
-/// Add the roughness penalty λ·R into the α–α sub-block of `a_mat`.
+/// Add the roughness penalty λ·R into the α–α sub-block of `a_mat`, and its gradient −λ·R·α to `g_vec`.
 fn smooth_monotone_add_penalty(
     a_mat: &mut [f64],
+    g_vec: &mut [f64],
+    alpha: &[f64],
     penalty_col: &[f64],
     k: usize,
     actual_k_pm: usize,
@@ -897,6 +899,7 @@ fn smooth_monotone_add_penalty(
                 0.0
             };
             a_mat[(2 + a) * big_p + (2 + b)] += lambda * r_ab;
+            g_vec[2 + a] -= lambda * r_ab * alpha[b];
         }
     }
 }
@@ -948,7 +951,16 @@ fn smooth_monotone_gn_step(
     for d in 0..big_p {
         a_mat[d * big_p + d] += 1e-6 * (units[d.min(2)] + a_mat[d * big_p + d].abs());
     }
-    smooth_monotone_add_penalty(&mut a_mat, penalty_col, k, actual_k_pm, big_p, lambda);
+    smooth_monotone_add_penalty(
+        &mut a_mat,
+        &mut g_vec,
+        alpha,
+        penalty_col,
+        k,
+        actual_k_pm,
+        big_p,
+        lambda,
+    );
     let delta = crate::linalg::cholesky_solve(&a_mat, &g_vec, big_p)?;
     *beta0 += delta[0];
     *beta1 += delta[1];
@@ -964,8 +976,8 @@ fn smooth_monotone_gn_step(
 /// Monotone smoothing via Ramsay's integral-of-exponential representation.
 ///
 /// Fits `f(t) = β₀ + β₁ ∫₀ᵗ exp(w(u)) du` where `w(u) = Σⱼ αⱼ Ψⱼ(u)` is a
-/// B-spline expansion, and `(β₀, β₁, α)` are estimated by penalised Gauss-Newton
-/// nonlinear least squares.
+/// B-spline expansion, and `(β₀, β₁, α)` minimise the penalised sum of squares
+/// `Σᵢ (yᵢ − f(tᵢ))² + λ ∫ w''(u)² du`, found by Gauss-Newton iterations.
 ///
 /// **Monotonicity is structural**: `f'(t) = β₁·exp(w(t)) > 0` (or `< 0` if
 /// `β₁ < 0`) for any parameter values, including underconverged iterates.
@@ -977,7 +989,8 @@ fn smooth_monotone_gn_step(
 /// * `argvals` — Evaluation / domain points (length m, strictly increasing recommended)
 /// * `nbasis` — Target number of B-spline basis functions for `w(u)` (≥ 2)
 /// * `order` — B-spline order (e.g. 4 for cubic; ≥ 1)
-/// * `lambda` — Roughness penalty weight on `w(u)` (≥ 0; 0 = no penalty)
+/// * `lambda` — Roughness penalty weight on `w(u)` (≥ 0; 0 = no penalty). It has the units of the squared
+///   data times the cubed domain. A large λ gives a linear `w`, that is `f(t) = a + b·exp(ct)`.
 /// * `max_iter` — Maximum Gauss-Newton iterations (≥ 1; typically 50 suffices)
 ///
 /// # Errors
@@ -988,8 +1001,8 @@ fn smooth_monotone_gn_step(
 ///   after Levenberg ridge augmentation (rank-deficient system)
 ///
 /// # Divergence from R
-/// Dense Gauss-Newton; no sparse solver.  Practical for m ≤ 500.  The
-/// `λ_mono` parameter penalises roughness of `w(u)` via `bspline_penalty_matrix`,
+/// Dense Gauss-Newton; no sparse solver.  Practical for m ≤ 500.  `fda::smooth.monotone` divides the sum
+/// of squares by m, so its λ is `lambda / m`.  The `λ_mono` parameter penalises roughness of `w(u)` via `bspline_penalty_matrix`,
 /// reusing the existing fdars infrastructure.  Direction flip (decreasing data)
 /// is handled by allowing `β₁ < 0` rather than by negating the data.
 ///

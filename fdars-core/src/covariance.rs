@@ -7,7 +7,7 @@
 //! a Gaussian process with a given kernel and optional mean function.
 
 use crate::error::FdarError;
-use crate::linalg::cholesky_d;
+use crate::linalg::{cholesky_d, small_unit};
 use crate::matrix::FdMatrix;
 use rand::prelude::*;
 use rand_distr::StandardNormal;
@@ -576,14 +576,8 @@ pub fn generate_gaussian_process(
         }
     }
 
-    // Add jitter for numerical stability
-    let jitter = 1e-10;
-    for i in 0..m {
-        cov_row[i * m + i] += jitter;
-    }
-
     // Cholesky decomposition: cov = L * L^T
-    let l = cholesky_d(&cov_row, m).map_err(|_| FdarError::ComputationFailed {
+    let l = cholesky_with_jitter(&cov_row, m).map_err(|_| FdarError::ComputationFailed {
         operation: "Cholesky decomposition",
         detail: "covariance matrix is not positive definite — try adding jitter or checking kernel parameters".to_string(),
     })?;
@@ -620,6 +614,27 @@ pub fn generate_gaussian_process(
         argvals: argvals.to_vec(),
         kernel: kernel.clone(),
         mean_function: mean,
+    })
+}
+
+/// Cholesky factor of a covariance matrix with 1e-10 added to the diagonal: absolute for a variance
+/// around 1, relative to the mean variance if this is below 0.01, or if the matrix is not positive
+/// definite otherwise because the variance is large.
+fn cholesky_with_jitter(cov: &[f64], m: usize) -> Result<Vec<f64>, FdarError> {
+    let mean_variance = (0..m).map(|i| cov[i * m + i]).sum::<f64>() / m as f64;
+    let factor = |jitter: f64| {
+        let mut a = cov.to_vec();
+        for i in 0..m {
+            a[i * m + i] += jitter;
+        }
+        cholesky_d(&a, m)
+    };
+    factor(1e-10 * small_unit(mean_variance)).or_else(|error| {
+        if mean_variance > 1.0 {
+            factor(1e-10 * mean_variance)
+        } else {
+            Err(error)
+        }
     })
 }
 

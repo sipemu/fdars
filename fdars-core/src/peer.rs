@@ -59,7 +59,10 @@ use crate::function_on_scalar::penalty_matrix;
 use crate::grid::fpca_weights;
 #[cfg(test)]
 use crate::helpers::simpsons_weights;
-use crate::linalg::{add_common_ridge, cholesky_factor, cholesky_forward_back, cholesky_solve};
+use crate::linalg::{
+    cholesky_factor, cholesky_forward_back, cholesky_solve, rounding_level,
+    symmetric_eigen_checked, varies,
+};
 use crate::matrix::FdMatrix;
 use nalgebra::DMatrix;
 
@@ -107,25 +110,27 @@ impl Default for PeerPenalty {
 /// # Units
 ///
 /// For [`peer`], λ has the units of the squared curves times the squared domain: for curves in units that
-/// make the values `c` times as large, λ must be `c²` times as large for the same fit. For
-/// [`lpeer`], λ also has the units of 1 / `y²`. The GCV grid does not depend on the units, so for
-/// curves with very small or large values (the integrals of the squared curves far from 1), rescale the
-/// curves or supply λ.
+/// make the values `c` times as large, λ must be `c²` times as large for the same fit. For [`lpeer`],
+/// λ also has the units of 1 / `y²`, because its sum of squares is divided by the variances.
+///
+/// The GCV grid does not depend on the units, so for curves with very small or large values (the
+/// integrals of the squared curves far from 1), rescale the curves or supply λ.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub enum LambdaChoice {
-    /// Use this value verbatim; no grid search or EM is performed.
+    /// Use this value verbatim; no search is performed.
     Fixed(f64),
     /// Select λ by minimising the GCV score on a fixed 40-point log-spaced
     /// internal grid over [1e-6, 1e4].  Fully deterministic; ties resolve to
     /// the smaller grid index.
     #[default]
     Gcv,
-    /// Estimate λ via a self-contained REML EM using the eigendecomposition of
-    /// the penalty matrix Q (null space → fixed effect; range space → random
-    /// effect b ∼ N(0, σ²_u I)).  Returns λ = σ²_e / σ²_u.  Fully
-    /// deterministic; fixed initialisation and 100-iteration cap.
+    /// Estimate λ = σ²_e / σ²_u by restricted maximum likelihood (REML) in the mixed model from the
+    /// eigendecomposition of the penalty matrix Q (null space → fixed effect; range
+    /// space → random effect b ∼ N(0, σ²_u I)). Fully deterministic, and the fit does not depend on
+    /// the units of the response, the curves or the domain. Without signal λ is at most 1e6 and
+    /// without noise at least 1e-10 times the largest eigenvalue of the design of the random effect.
     Reml,
 }
 
@@ -138,7 +143,7 @@ pub enum LambdaMethod {
     Fixed,
     /// λ was selected by GCV grid search.
     Gcv,
-    /// λ was estimated by the self-contained REML EM.
+    /// λ was estimated by REML.
     Reml,
 }
 
@@ -155,7 +160,7 @@ pub struct PeerConfig {
     ///
     /// - [`LambdaChoice::Fixed(v)`](LambdaChoice::Fixed) — use `v` verbatim.
     /// - [`LambdaChoice::Gcv`] — automatic GCV grid search (default).
-    /// - [`LambdaChoice::Reml`] — automatic REML EM estimation.
+    /// - [`LambdaChoice::Reml`] — automatic REML estimation.
     pub lambda: LambdaChoice,
 }
 
@@ -230,11 +235,13 @@ pub struct LocalPeerResult {
     pub sigma2_resid: f64,
     /// Number of unique subjects derived from `subject_map`.
     pub n_subjects: usize,
-    /// Smoothing parameter λ that was used (from `PeerConfig`).
+    /// Smoothing parameter λ that was used, from `PeerConfig` or selected. [`LambdaChoice::Fixed`] with
+    /// this value gives the same fit.
     pub lambda: f64,
     /// Penalty family that was used.
     pub penalty_type: PeerPenalty,
-    /// GCV score at the selected λ. `Some(score)` when [`LambdaMethod::Gcv`]
+    /// GCV score at the selected λ, for the response and curves with most of the subject means removed
+    /// (`σ_e Σ^(-1/2)` times them). `Some(score)` when [`LambdaMethod::Gcv`]
     /// ran; `None` for [`LambdaMethod::Fixed`] or [`LambdaMethod::Reml`].
     pub gcv: Option<f64>,
     /// Which λ-selection path ran.
@@ -299,7 +306,7 @@ pub fn peer(
             (lam, Some(g), LambdaMethod::Gcv)
         }
         LambdaChoice::Reml => {
-            let lam = select_lambda_reml_peer(&wc, &yc, &q, m, n)?;
+            let lam = select_lambda_reml_peer(&wc, &yc, &q, m)?;
             (lam, None, LambdaMethod::Reml)
         }
     };
@@ -347,9 +354,9 @@ pub fn peer(
 /// Extends [`peer`] to grouped/repeated-measures data by reducing the
 /// functional predictor to FPC scores (via `fdata_to_pc`) and calling
 /// `famm::fit_scalar_mixed_model` for subject-level random intercepts.
-/// The PEER penalty (via `config`) regularises β(t) through the same λ
-/// dispatch as `peer()`; the mixed model then replaces the OLS second pass
-/// with a GLS+REML-EM pass over the FPC scores.
+/// The mixed model gives the variances σ²_u between subjects and σ²_e of the residuals, and with them
+/// the covariance Σ of the response. β(t), in the space of the FPCs, then minimises
+/// `(y − Wβ)'Σ⁻¹(y − Wβ) + λβ'Qβ` for centred y and W. GCV and REML select λ for this criterion.
 ///
 /// **ncomp cap:** `min(n − 1, m, 10)` — documented; prevents over-parameterisation
 /// at small n.
@@ -415,28 +422,14 @@ pub fn lpeer(
     // 1. Integration weights + weighted design + centering (identical to peer())
     let (wc, yc, w_bar, y_bar) = peer_build_centered_design(data, y, argvals, n, m);
 
-    // 2. λ selection (identical dispatch to peer())
     let q = build_q(m, &config.penalty)?;
-    let (wtw, wty) = peer_compute_wtw_wty(&wc, &yc, n, m);
 
-    let (lambda, gcv_score, lambda_method) = match &config.lambda {
-        LambdaChoice::Fixed(lam) => (*lam, None, LambdaMethod::Fixed),
-        LambdaChoice::Gcv => {
-            let (lam, g) = select_lambda_gcv_peer(&wc, &yc, &wtw, &wty, &q, m, n);
-            (lam, Some(g), LambdaMethod::Gcv)
-        }
-        LambdaChoice::Reml => {
-            let lam = select_lambda_reml_peer(&wc, &yc, &q, m, n)?;
-            (lam, None, LambdaMethod::Reml)
-        }
-    };
-
-    // 3. FPC score reduction — cap at min(n-1, m, 10); raw scores, no h.sqrt() rescaling
+    // 2. FPC score reduction — cap at min(n-1, m, 10); raw scores, no h.sqrt() rescaling
     let ncomp = (n - 1).min(m).min(10);
     let fpca = crate::regression::fdata_to_pc(data, ncomp, argvals)?;
     let scores = &fpca.scores; // n×ncomp FdMatrix (raw FPC scores)
 
-    // 4. Mixed-model fit over FPC scores (pass yc, not y — intercept = y_bar).
+    // 3. Mixed-model fit over FPC scores (pass yc, not y — intercept = y_bar).
     let result =
         crate::famm::fit_scalar_mixed_model(&yc, &sm_dense, n_subjects, Some(scores), ncomp);
 
@@ -446,6 +439,12 @@ pub fn lpeer(
             detail: "non-finite gamma from mixed model".into(),
         });
     }
+
+    // 4. λ selection
+    let (lambda, gcv_score, lambda_method) = match &config.lambda {
+        LambdaChoice::Fixed(lam) => (*lam, None, LambdaMethod::Fixed),
+        choice => lpeer_select_lambda(&wc, &yc, &q, &sm_dense, n_subjects, &result, choice)?,
+    };
 
     // 5. Penalized-GLS re-solve in FPC-score space (applies λQ penalty).
     let gamma = lpeer_penalized_gls(
@@ -543,6 +542,53 @@ fn lpeer_validate_subject_map(
         });
     }
     Ok((sm_dense, n_subjects))
+}
+
+/// λ for the criterion of [`lpeer`], `(y − Wβ)'Σ⁻¹(y − Wβ) + λβ'Qβ`, by GCV or REML.
+///
+/// With `A = σ_e Σ^(-1/2)` this is `(‖Ay − AWβ‖² + λσ²_e β'Qβ) / σ²_e`, so the selectors of
+/// [`peer`] run on `Ay` and `AW`, and what they return is divided by σ²_e (GH #163).
+fn lpeer_select_lambda(
+    wc: &FdMatrix,
+    yc: &[f64],
+    q: &[f64],
+    sm_dense: &[usize],
+    n_subjects: usize,
+    mixed: &crate::famm::ScalarMixedResult,
+    choice: &LambdaChoice,
+) -> Result<(f64, Option<f64>, LambdaMethod), FdarError> {
+    let (n, m) = wc.shape();
+    let (su, se) = (mixed.sigma2_u, mixed.sigma2_eps);
+    let mut counts = vec![0.0_f64; n_subjects];
+    for &g in sm_dense {
+        counts[g] += 1.0;
+    }
+    // Share of the subject mean that A removes.
+    let shrink: Vec<f64> = counts
+        .iter()
+        .map(|&c| 1.0 - (se / (se + c * su)).sqrt())
+        .collect();
+    let whiten = |v: &mut [f64]| {
+        let mut mean = vec![0.0_f64; n_subjects];
+        for (x, &g) in v.iter().zip(sm_dense) {
+            mean[g] += x / counts[g];
+        }
+        for (x, &g) in v.iter_mut().zip(sm_dense) {
+            *x -= shrink[g] * mean[g];
+        }
+    };
+    let (mut aw, mut ay) = (wc.clone(), yc.to_vec());
+    whiten(&mut ay);
+    for j in 0..m {
+        whiten(aw.column_mut(j));
+    }
+    if *choice == LambdaChoice::Reml {
+        let lambda = select_lambda_reml_peer(&aw, &ay, q, m)?;
+        return Ok((lambda / se, None, LambdaMethod::Reml));
+    }
+    let (wtw, wty) = peer_compute_wtw_wty(&aw, &ay, n, m);
+    let (lambda, gcv) = select_lambda_gcv_peer(&aw, &ay, &wtw, &wty, q, m, n);
+    Ok((lambda / se, Some(gcv), LambdaMethod::Gcv))
 }
 
 /// Apply random-intercept Σ⁻¹ to a length-n vector.
@@ -911,388 +957,185 @@ fn select_lambda_gcv_peer(
     (best_lam, best_gcv)
 }
 
-/// Select λ via a self-contained REML EM using the eigendecomposition of Q.
+/// Select λ by restricted maximum likelihood (REML), using the eigendecomposition of Q.
 ///
 /// The PEER-as-mixed-model equivalence partitions the m-dimensional coefficient
 /// space into:
 /// - Null space of Q (s dimensions) → fixed (unpenalised) effect α.
 /// - Range space of Q (r dimensions) → random effect b ∼ N(0, σ²_u I_r).
 ///
-/// An EM loop estimates σ²_u and σ²_e; the returned λ = σ²_e / σ²_u.
+/// The intercept is a fixed effect too. The returned λ = σ²_e / σ²_u is the global minimum of the REML
+/// criterion ([`RemlCriterion`]) between 1e-10 and 1e6 times the largest eigenvalue of the projected
+/// `Z'Z`; the bounds keep λ finite if there is no signal or no noise. Everything is relative to the
+/// data, so λ has the units of the squared curves times the squared domain (GH #163).
 ///
-/// Edge cases:
-/// - Ridge (Q = I_m, s = 0): GLS α-update is skipped; r_alpha = y_c.
-/// - Zero-Q Decree (r = 0): returns the documented fallback λ = 1e-4.
-/// - σ²_u → 0: clamped to 1e-12 (keeps λ finite).
-///
-/// Deterministic: fixed initialisation + 100-iteration cap, no RNG.
+/// If Q or the projected curves are 0, there is no random effect to estimate: λ = 1e-4.
 fn select_lambda_reml_peer(
     wc: &FdMatrix,
     yc: &[f64],
     q: &[f64],
     m: usize,
-    n: usize,
 ) -> Result<f64, FdarError> {
-    // STEP 1–3: eigendecompose Q, partition null/range spaces, project designs.
-    let (z_null, z_range, ztz_range, s, r) = reml_setup_eigenbasis(wc, q, m, n)?;
-
-    // STEP 2 edge: zero-Q Decree (range space empty)
-    if r == 0 {
-        return Ok(1e-4); // documented fallback: no random effect to estimate
-    }
-
-    // STEP 4: deterministic variance init + OLS alpha init
-    let y_mean = yc.iter().sum::<f64>() / n as f64;
-    let y_var = yc.iter().map(|&v| (v - y_mean).powi(2)).sum::<f64>() / (n - 1).max(1) as f64;
-    let mut sigma2_e = y_var.max(1e-12);
-    let mut sigma2_u = (sigma2_e * 0.1).max(1e-12);
-    let mut alpha = reml_init_alpha(yc, &z_null, n, s);
-
-    // STEP 5: EM loop, fixed cap 100 iterations
-    for _iter in 0..100 {
-        let su_old = sigma2_u;
-        let se_old = sigma2_e;
-
-        // r_alpha = yc - Z_null * alpha  (residual after fixed effects)
-        let r_alpha = reml_compute_r_alpha(yc, &z_null, &alpha, n, s);
-
-        // E-step: build M, Cholesky; on failure restore last-good values and stop.
-        let (sigma_b, trace_sigma_b, b_hat) =
-            match reml_estep(&r_alpha, &z_range, &ztz_range, sigma2_e, sigma2_u, n, r) {
-                Some(v) => v,
-                None => {
-                    sigma2_u = su_old;
-                    sigma2_e = se_old;
-                    break;
-                }
-            };
-
-        // M-step: new variance component estimates
-        let (sigma2_u_new, sigma2_e_new) = reml_mstep(
-            &r_alpha,
-            &b_hat,
-            &sigma_b,
-            &z_range,
-            &ztz_range,
-            trace_sigma_b,
-            n,
-            r,
-        );
-
-        // Clamp both components to a positive floor before GLS uses them as divisors (WR-02).
-        let sigma2_u_c = sigma2_u_new.max(1e-12);
-        let sigma2_e_c = sigma2_e_new.max(1e-12);
-
-        // GLS null-space alpha update (only when s > 0) via Woodbury identity.
-        if s > 0 {
-            alpha = reml_gls_null_update(
-                yc, &z_null, &z_range, &ztz_range, sigma2_e_c, sigma2_u_c, n, r, s, &alpha,
-            );
-        }
-
-        // Commit the clamped variance components for this iteration.
-        sigma2_u = sigma2_u_c;
-        sigma2_e = sigma2_e_c;
-
-        // Measure convergence on PRE-clamp updates (WR-01).
-        let delta = (sigma2_u_new - su_old).abs() + (sigma2_e_new - se_old).abs();
-        if delta < 1e-8 * (su_old + se_old) {
-            break;
-        }
-    }
-
-    // STEP 6: return λ = σ²_e / σ²_u
-    Ok((sigma2_e / sigma2_u).max(1e-15))
+    let (z_null, z_range) = reml_eigenbasis_designs(wc, q, m)?;
+    let criterion = RemlCriterion::new(yc, &z_null, z_range)?;
+    Ok(criterion.map_or(1e-4, |c| c.best_lambda()))
 }
 
 /// Eigendecompose Q and project the centered design Wc into the Q eigenbasis.
 ///
-/// Returns `(z_null, z_range, ztz_range, s, r)` where:
-/// - `z_null`   (n×s) — projections onto null-space eigenvectors
-/// - `z_range`  (n×r) — projections onto range-space eigenvectors
-/// - `ztz_range` (r×r, row-major, symmetric)
-/// - `s`, `r`   — null/range dimensions
-fn reml_setup_eigenbasis(
+/// Returns the columns `Wc v` for the eigenvectors of the null space (n×s) and of the range (n×r).
+fn reml_eigenbasis_designs(
     wc: &FdMatrix,
     q: &[f64],
     m: usize,
-    n: usize,
-) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, usize, usize), FdarError> {
+) -> Result<(DMatrix<f64>, DMatrix<f64>), FdarError> {
     let q_mat = DMatrix::from_row_slice(m, m, q);
-    let eigen = crate::linalg::symmetric_eigen_checked(q_mat, "peer penalty eigendecomposition")?;
-
-    let mut idx_sorted: Vec<usize> = (0..m).collect();
-    idx_sorted.sort_by(|&a, &b| {
-        eigen.eigenvalues[a]
-            .partial_cmp(&eigen.eigenvalues[b])
-            .unwrap_or(std::cmp::Ordering::Equal)
-    });
-
-    let max_ev = idx_sorted
-        .iter()
-        .map(|&i| eigen.eigenvalues[i].abs())
-        .fold(0.0_f64, f64::max);
-    let tol = 1e-8 * max_ev.max(1.0);
-
-    let null_idx: Vec<usize> = idx_sorted
-        .iter()
-        .copied()
-        .filter(|&i| eigen.eigenvalues[i].abs() < tol)
-        .collect();
-    let range_idx: Vec<usize> = idx_sorted
-        .iter()
-        .copied()
-        .filter(|&i| eigen.eigenvalues[i].abs() >= tol)
-        .collect();
-    let s = null_idx.len();
-    let r = range_idx.len();
-
-    // Project Wc into null and range eigenbasis.
-    let mut z_null = vec![0.0_f64; n * s];
-    let mut z_range = vec![0.0_f64; n * r];
-    for i in 0..n {
-        for (col, &ev_idx) in null_idx.iter().enumerate() {
-            let mut val = 0.0;
-            for j in 0..m {
-                val += wc[(i, j)] * eigen.eigenvectors[(j, ev_idx)];
-            }
-            z_null[i * s + col] = val;
-        }
-        for (col, &ev_idx) in range_idx.iter().enumerate() {
-            let mut val = 0.0;
-            for j in 0..m {
-                val += wc[(i, j)] * eigen.eigenvectors[(j, ev_idx)];
-            }
-            z_range[i * r + col] = val;
-        }
-    }
-
-    // ZtZ_range (r×r) — built once, reused every EM iteration.
-    let mut ztz_range = vec![0.0_f64; r * r];
-    for a in 0..r {
-        for b in a..r {
-            let sv: f64 = (0..n)
-                .map(|i| z_range[i * r + a] * z_range[i * r + b])
-                .sum();
-            ztz_range[a * r + b] = sv;
-            ztz_range[b * r + a] = sv;
-        }
-    }
-
-    Ok((z_null, z_range, ztz_range, s, r))
+    let eigen = symmetric_eigen_checked(q_mat, "peer penalty eigendecomposition")?;
+    let limit = 1e-8 * eigen.eigenvalues.amax();
+    let (null, range): (Vec<usize>, Vec<usize>) =
+        (0..m).partition(|&i| eigen.eigenvalues[i].abs() <= limit);
+    let z = wc.to_dmatrix() * &eigen.eigenvectors;
+    Ok((z.select_columns(&null), z.select_columns(&range)))
 }
 
-/// OLS initialisation of the null-space fixed effect α.
+/// Minus twice the restricted log-likelihood of `y = α₀ + Z₀α + Zb + e`, with b ∼ N(0, σ²_u I) and
+/// e ∼ N(0, σ²_e I), as a function of λ = σ²_e / σ²_u (up to a constant, σ²_e profiled out):
 ///
-/// Solves `(Z_null'Z_null + 1e-10·I_s) α = Z_null' yc`.
-/// Returns zero vector when `s == 0` or Cholesky fails.
-fn reml_init_alpha(yc: &[f64], z_null: &[f64], n: usize, s: usize) -> Vec<f64> {
-    if s == 0 {
-        return vec![0.0_f64; 0];
-    }
-    let mut ztz_null = vec![0.0_f64; s * s];
-    for a in 0..s {
-        for b in a..s {
-            let sv: f64 = (0..n).map(|i| z_null[i * s + a] * z_null[i * s + b]).sum();
-            ztz_null[a * s + b] = sv;
-            ztz_null[b * s + a] = sv;
+/// `ν ln(RSS₀ + Σ u_i² λ/(λ + d_i)) + Σ ln(1 + d_i/λ)`
+///
+/// Here y and Z are projected onto the complement of the intercept and Z₀, which has dimension ν;
+/// `d_i` are the positive eigenvalues of `Z'Z`, `u_i` the coordinates of y along the left singular
+/// vectors of Z, and RSS₀ the rest of y'y.
+struct RemlCriterion {
+    d: Vec<f64>,
+    u_squared: Vec<f64>,
+    rss_rest: f64,
+    nu: f64,
+}
+
+impl RemlCriterion {
+    /// `yc`, `z_null` and `z` have to be centred. `None` if `z` is 0 after the projection.
+    fn new(
+        yc: &[f64],
+        z_null: &DMatrix<f64>,
+        mut z: DMatrix<f64>,
+    ) -> Result<Option<Self>, FdarError> {
+        let n = yc.len();
+        let raw = z.norm_squared();
+        let mut y = DMatrix::from_column_slice(n, 1, yc);
+        let basis = orthonormal_columns(z_null);
+        for b in &basis {
+            remove_direction(b, &mut z);
+            remove_direction(b, &mut y);
         }
-    }
-    add_common_ridge(&mut ztz_null, s, n, 1e-10);
-    let zty_null: Vec<f64> = (0..s)
-        .map(|col| (0..n).map(|i| z_null[i * s + col] * yc[i]).sum())
-        .collect();
-    cholesky_solve(&ztz_null, &zty_null, s).unwrap_or_else(|_| vec![0.0_f64; s])
-}
-
-/// Compute the fixed-effect residual `r_alpha = yc - Z_null * alpha`.
-///
-/// When `s == 0`, returns `yc.to_vec()` (no fixed effect to subtract).
-fn reml_compute_r_alpha(yc: &[f64], z_null: &[f64], alpha: &[f64], n: usize, s: usize) -> Vec<f64> {
-    if s == 0 {
-        return yc.to_vec();
-    }
-    (0..n)
-        .map(|i| {
-            let za: f64 = (0..s).map(|col| z_null[i * s + col] * alpha[col]).sum();
-            yc[i] - za
-        })
-        .collect()
-}
-
-/// REML E-step: compute posterior covariance Sigma_b = M^{-1} and b_hat.
-///
-/// Builds `M = ZtZ_range/σ²_e + I_r/σ²_u`, Choleskies it, then computes
-/// `Sigma_b`, `trace(Sigma_b)`, and `b_hat = Sigma_b * Z_range' r_alpha / σ²_e`.
-///
-/// Returns `None` on Cholesky failure (EM should stop and use last-good values).
-fn reml_estep(
-    r_alpha: &[f64],
-    z_range: &[f64],
-    ztz_range: &[f64],
-    sigma2_e: f64,
-    sigma2_u: f64,
-    n: usize,
-    r: usize,
-) -> Option<(Vec<f64>, f64, Vec<f64>)> {
-    // M = ZtZ_range/σ²_e + I_r/σ²_u  (r×r)
-    let mut big_m = vec![0.0_f64; r * r];
-    for idx in 0..r * r {
-        big_m[idx] = ztz_range[idx] / sigma2_e;
-    }
-    for diag in 0..r {
-        big_m[diag * r + diag] += 1.0 / sigma2_u;
-    }
-    // Cholesky of M. On failure, return None — EM caller restores last-good values (WR-03).
-    let l_m = cholesky_factor(&big_m, r).ok()?;
-
-    // Sigma_b = M^{-1}: solve column by column.
-    let mut sigma_b = vec![0.0_f64; r * r];
-    let mut trace_sigma_b = 0.0_f64;
-    for col in 0..r {
-        let mut e_col = vec![0.0_f64; r];
-        e_col[col] = 1.0;
-        let sol = cholesky_forward_back(&l_m, &e_col, r);
-        for row in 0..r {
-            sigma_b[row * r + col] = sol[row];
+        if !varies(z.norm_squared(), raw) || n <= basis.len() + 1 {
+            return Ok(None);
         }
-        trace_sigma_b += sol[col];
-    }
+        let nu = n - 1 - basis.len();
+        let zty = z.transpose() * &y;
+        let eigen = symmetric_eigen_checked(z.transpose() * &z, "peer REML eigendecomposition")?;
+        let limit = rounding_level(z.ncols()) * eigen.eigenvalues.max();
+        let mut order: Vec<usize> = (0..z.ncols())
+            .filter(|&i| eigen.eigenvalues[i] > limit)
+            .collect();
+        order.sort_by(|&a, &b| eigen.eigenvalues[b].total_cmp(&eigen.eigenvalues[a]));
+        order.truncate(nu);
 
-    // Z_range' r_alpha  (length r)
-    let ztr: Vec<f64> = (0..r)
-        .map(|col| (0..n).map(|i| z_range[i * r + col] * r_alpha[i]).sum())
-        .collect();
-
-    // b_hat = Sigma_b * ztr / σ²_e  (length r)
-    let b_hat: Vec<f64> = (0..r)
-        .map(|row| {
-            (0..r)
-                .map(|col| sigma_b[row * r + col] * ztr[col])
-                .sum::<f64>()
-                / sigma2_e
-        })
-        .collect();
-
-    Some((sigma_b, trace_sigma_b, b_hat))
-}
-
-/// REML M-step: compute updated variance component estimates.
-///
-/// Returns `(sigma2_u_new, sigma2_e_new)` (pre-clamp).
-fn reml_mstep(
-    r_alpha: &[f64],
-    b_hat: &[f64],
-    sigma_b: &[f64],
-    z_range: &[f64],
-    ztz_range: &[f64],
-    trace_sigma_b: f64,
-    n: usize,
-    r: usize,
-) -> (f64, f64) {
-    // sigma2_u_new = (b_hat'b_hat + tr(Sigma_b)) / r
-    let b_sq: f64 = b_hat.iter().map(|&v| v * v).sum();
-    let sigma2_u_new = (b_sq + trace_sigma_b) / r as f64;
-
-    // resid = r_alpha - Z_range * b_hat  (length n)
-    let resid: Vec<f64> = (0..n)
-        .map(|i| {
-            let zb: f64 = (0..r).map(|col| z_range[i * r + col] * b_hat[col]).sum();
-            r_alpha[i] - zb
-        })
-        .collect();
-
-    // tr(Z_range Sigma_b Z_range') = tr(Sigma_b ZtZ_range)
-    let tr_zsz: f64 = (0..r)
-        .map(|a| {
-            (0..r)
-                .map(|j| sigma_b[a * r + j] * ztz_range[j * r + a])
-                .sum::<f64>()
-        })
-        .sum();
-
-    let resid_sq: f64 = resid.iter().map(|&v| v * v).sum();
-    let sigma2_e_new = (resid_sq + tr_zsz) / n as f64;
-
-    (sigma2_u_new, sigma2_e_new)
-}
-
-/// GLS null-space alpha update via Woodbury identity.
-///
-/// Updates α using `Σ⁻¹ = (1/σ²_e)(I_n − Z_range K^{-1} Z_range')` where
-/// `K = ZtZ_range + (σ²_e/σ²_u)·I_r`.  Returns the updated alpha; unchanged
-/// on Cholesky failure of K.
-#[allow(clippy::too_many_arguments)]
-fn reml_gls_null_update(
-    yc: &[f64],
-    z_null: &[f64],
-    z_range: &[f64],
-    ztz_range: &[f64],
-    sigma2_e_c: f64,
-    sigma2_u_c: f64,
-    n: usize,
-    r: usize,
-    s: usize,
-    alpha: &[f64],
-) -> Vec<f64> {
-    let ratio = sigma2_e_c / sigma2_u_c;
-    let mut k_mat = ztz_range.to_vec();
-    for diag in 0..r {
-        k_mat[diag * r + diag] += ratio;
-    }
-    let l_k = match cholesky_factor(&k_mat, r) {
-        Ok(l) => l,
-        Err(_) => return alpha.to_vec(), // Cholesky failed: keep current alpha
-    };
-
-    let mut gls_lhs = vec![0.0_f64; s * s];
-    let mut gls_rhs = vec![0.0_f64; s];
-
-    // Sigma^{-1} y_c via Woodbury
-    let zr_yc: Vec<f64> = (0..r)
-        .map(|col| (0..n).map(|i| z_range[i * r + col] * yc[i]).sum())
-        .collect();
-    let kinv_zr_yc = cholesky_forward_back(&l_k, &zr_yc, r);
-    let sinv_yc: Vec<f64> = (0..n)
-        .map(|i| {
-            let zk: f64 = (0..r)
-                .map(|col| z_range[i * r + col] * kinv_zr_yc[col])
-                .sum();
-            (yc[i] - zk) / sigma2_e_c
-        })
-        .collect();
-
-    for col_null in 0..s {
-        // Sigma^{-1} z_null_col via Woodbury
-        let zr_zn: Vec<f64> = (0..r)
-            .map(|col| {
-                (0..n)
-                    .map(|i| z_range[i * r + col] * z_null[i * s + col_null])
-                    .sum()
+        let d: Vec<f64> = order.iter().map(|&i| eigen.eigenvalues[i]).collect();
+        let u_squared: Vec<f64> = order
+            .iter()
+            .map(|&i| {
+                eigen.eigenvectors.column(i).dot(&zty.column(0)).powi(2) / eigen.eigenvalues[i]
             })
             .collect();
-        let kinv_zr_zn = cholesky_forward_back(&l_k, &zr_zn, r);
-        let sinv_zn: Vec<f64> = (0..n)
-            .map(|i| {
-                let zk: f64 = (0..r)
-                    .map(|col| z_range[i * r + col] * kinv_zr_zn[col])
-                    .sum();
-                (z_null[i * s + col_null] - zk) / sigma2_e_c
-            })
-            .collect();
-
-        for row_null in 0..s {
-            let v: f64 = (0..n).map(|i| z_null[i * s + row_null] * sinv_zn[i]).sum();
-            gls_lhs[row_null * s + col_null] = v;
-        }
-        let rhs_val: f64 = (0..n).map(|i| z_null[i * s + col_null] * sinv_yc[i]).sum();
-        gls_rhs[col_null] = rhs_val;
+        let rss_rest = if d.len() == nu {
+            0.0
+        } else {
+            (y.norm_squared() - u_squared.iter().sum::<f64>()).max(0.0)
+        };
+        Ok(Some(Self {
+            d,
+            u_squared,
+            rss_rest,
+            nu: nu as f64,
+        }))
     }
 
-    // Add ridge for numerical stability
-    add_common_ridge(&mut gls_lhs, s, n, 1e-10);
+    fn rss(&self, lambda: f64) -> f64 {
+        let shrunk = self.d.iter().zip(&self.u_squared);
+        self.rss_rest
+            + shrunk
+                .map(|(d, u2)| u2 * (lambda / (lambda + d)))
+                .sum::<f64>()
+    }
 
-    cholesky_solve(&gls_lhs, &gls_rhs, s).unwrap_or_else(|_| alpha.to_vec())
+    fn value(&self, lambda: f64) -> f64 {
+        let log_det: f64 = self.d.iter().map(|d| (d / lambda).ln_1p()).sum();
+        self.nu * self.rss(lambda).ln() + log_det
+    }
+
+    /// Derivative of [`value`](Self::value) with respect to ln λ.
+    fn slope(&self, lambda: f64) -> f64 {
+        let (mut rss_slope, mut log_det_slope) = (0.0, 0.0);
+        for (d, u2) in self.d.iter().zip(&self.u_squared) {
+            let share = d / (lambda + d);
+            rss_slope += u2 * share * (lambda / (lambda + d));
+            log_det_slope -= share;
+        }
+        self.nu * rss_slope / self.rss(lambda) + log_det_slope
+    }
+
+    /// Best point of a grid with 10 points per decade, refined by bisection of the slope.
+    fn best_lambda(&self) -> f64 {
+        const STEPS: i32 = 160;
+        let grid = |k: i32| self.d[0] * 10f64.powf(-10.0 + 0.1 * f64::from(k));
+        if self.rss(grid(STEPS)) <= 0.0 {
+            // y is 0 up to the fixed effects: no signal.
+            return grid(STEPS);
+        }
+        let best = (0..=STEPS)
+            .map(|k| (k, self.value(grid(k))))
+            .fold((0, f64::INFINITY), |a, b| if b.1 < a.1 { b } else { a })
+            .0;
+        if best == 0 || best == STEPS {
+            return grid(best);
+        }
+        let (mut low, mut high) = (grid(best - 1), grid(best + 1));
+        for _ in 0..60 {
+            let middle = (low * high).sqrt();
+            if self.slope(middle) < 0.0 {
+                low = middle;
+            } else {
+                high = middle;
+            }
+        }
+        (low * high).sqrt()
+    }
+}
+
+/// Orthonormal basis of the column space (modified Gram-Schmidt, twice for accuracy).
+fn orthonormal_columns(a: &DMatrix<f64>) -> Vec<DMatrix<f64>> {
+    let mut basis: Vec<DMatrix<f64>> = Vec::new();
+    for column in a.column_iter() {
+        let mut v = DMatrix::from_column_slice(a.nrows(), 1, column.as_slice());
+        let size = v.norm();
+        for _ in 0..2 {
+            for b in &basis {
+                remove_direction(b, &mut v);
+            }
+        }
+        let rest = v.norm();
+        if rest > 1e-10 * size {
+            basis.push(v / rest);
+        }
+    }
+    basis
+}
+
+/// `a -= b b'a` for a unit column `b`.
+fn remove_direction(b: &DMatrix<f64>, a: &mut DMatrix<f64>) {
+    let share = b.transpose() * &*a;
+    *a -= b * share;
 }
 
 // ---------------------------------------------------------------------------

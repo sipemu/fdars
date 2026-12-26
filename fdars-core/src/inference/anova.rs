@@ -17,6 +17,7 @@ use super::TestResult;
 use crate::error::FdarError;
 use crate::function_on_scalar::compute_group_means;
 use crate::grid::fpca_weights;
+use crate::linalg::{is_constant, sum_of_squares};
 use crate::matrix::FdMatrix;
 
 /// Between-group weighted sum of squares: V = ∫ Σ_g n_g (x̄_g(t) − x̄(t))² dt.
@@ -183,10 +184,14 @@ pub fn oneway_anova_vstat(
     let a: f64 = (0..m).map(|t| weights[t] * cov_diag[t]).sum();
     let b: f64 = (0..m).map(|t| (weights[t] * cov_diag[t]).powi(2)).sum();
 
-    let p_value = if a <= 1e-30 || b <= 1e-30 {
+    // Mean square of the curves, integrated: variation below its rounding errors is none.
+    let raw: f64 = (0..m)
+        .map(|t| weights[t] * sum_of_squares(data.column(t)) / n as f64)
+        .sum();
+    let p_value = if is_constant(a, raw) || b <= 0.0 {
         // No within-group variation to calibrate against: any positive V is
         // decisive, V == 0 means identical group means.
-        if v_stat > 1e-30 {
+        if v_stat > 0.0 && !is_constant(v_stat, raw) {
             0.0
         } else {
             1.0

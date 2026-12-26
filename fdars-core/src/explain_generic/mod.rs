@@ -474,7 +474,7 @@ pub(super) fn compute_baseline_metric(
             // R²
             let y_mean: f64 = y.iter().sum::<f64>() / n as f64;
             let ss_tot: f64 = y.iter().map(|&yi| (yi - y_mean).powi(2)).sum();
-            if ss_tot == 0.0 {
+            if crate::linalg::is_constant(ss_tot, crate::linalg::sum_of_squares(y)) {
                 return 0.0;
             }
             let ss_res: f64 = (0..n)
@@ -525,7 +525,7 @@ pub(super) fn compute_metric_from_score_matrix(
         TaskType::Regression => {
             let y_mean: f64 = y.iter().sum::<f64>() / n as f64;
             let ss_tot: f64 = y.iter().map(|&yi| (yi - y_mean).powi(2)).sum();
-            if ss_tot == 0.0 {
+            if crate::linalg::is_constant(ss_tot, crate::linalg::sum_of_squares(y)) {
                 return 0.0;
             }
             let ss_res: f64 = (0..n)

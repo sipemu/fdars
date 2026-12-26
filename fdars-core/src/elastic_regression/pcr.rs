@@ -447,11 +447,8 @@ fn ols_on_scores(
         .map(|(&yi, &yh)| (yi - yh).powi(2))
         .sum();
     let ss_tot: f64 = y.iter().map(|&yi| (yi - y_mean).powi(2)).sum();
-    let r_squared = if ss_tot > 0.0 {
-        1.0 - sse / ss_tot
-    } else {
-        0.0
-    };
+    let r_squared =
+        crate::linalg::r_squared_unless_constant(sse, ss_tot, crate::linalg::sum_of_squares(y));
 
     Some((coefs, alpha, fitted_values, sse, r_squared))
 }

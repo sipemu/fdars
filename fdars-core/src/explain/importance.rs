@@ -155,7 +155,7 @@ pub fn fpc_permutation_importance_with_covariates(
     // Baseline and permuted R^2 come from the same prediction function.
     let y_mean: f64 = y.iter().sum::<f64>() / n as f64;
     let ss_tot: f64 = y.iter().map(|&yi| (yi - y_mean).powi(2)).sum();
-    if ss_tot == 0.0 {
+    if crate::linalg::is_constant(ss_tot, crate::linalg::sum_of_squares(y)) {
         return Err(FdarError::ComputationFailed {
             operation: "fpc_permutation_importance",
             detail: "total sum of squares is zero; all response values may be identical — check your data".into(),
@@ -638,7 +638,7 @@ pub fn conditional_permutation_importance(
 
     let y_mean: f64 = y.iter().sum::<f64>() / n as f64;
     let ss_tot: f64 = y.iter().map(|&yi| (yi - y_mean).powi(2)).sum();
-    if ss_tot == 0.0 {
+    if crate::linalg::is_constant(ss_tot, crate::linalg::sum_of_squares(y)) {
         return Err(FdarError::ComputationFailed {
             operation: "conditional_permutation_importance",
             detail: "total sum of squares is zero; all response values may be identical — check your data".into(),

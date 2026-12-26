@@ -365,6 +365,33 @@ New: predictions for curves measured at other points than the training curves, w
   frequencies above the pseudo-Nyquist frequency: the count of independent frequencies stopped at the number of values, so that
   noise fell below 5 % in 18 % of the series for a factor of 5 and in 58 % for 20 (100 random times). Now it is 5 % or less.
   Results up to a factor of 1 and for evenly spaced times stay the same, bit for bit.
+- **Selected penalties, stopping rules and limits no longer depend on the units; `smooth_monotone` uses its penalty** (GH #163).
+  Rescaled data (1e-9 to 1e9) now give rescaled results. Except for the changes named here, results at ordinary scales have the same bits.
+  - **Results change: `lpeer` with `LambdaChoice::Gcv` or `LambdaChoice::Reml`, for all data.** The penalty was selected for the plain sum of squares of `peer`, but the
+    fit divides the sum of squares by the variances. So the penalty was too weak or too strong by the residual variance, and beta(t)
+    depended on the units of the response. It is now selected for the criterion of the fit, without the differences between subjects. In simulations (90 curves,
+    15 subjects) the integrated squared error of beta(t) with GCV fell from 0.19 to 0.40 to 0.11 with the difference penalty, and from 0.22 to 0.54
+    to 0.18 with the ridge penalty. With REML it is 0.19 instead of 0.22 to 0.89 for the ridge penalty; for the difference penalty it is 0.20
+    instead of 0.10 to 0.24, so some fits get worse there. `lambda` in the result is the value used; it gives the same fit with
+    `LambdaChoice::Fixed`. Fits with a fixed penalty are unchanged.
+  - **Results change: `peer` with `LambdaChoice::Reml`, for all data.** The iterations stopped after 100 steps, before the maximum, and small or large curves
+    or grids gave another fit or an error. The REML criterion is now maximised directly; the penalty agrees with mgcv. In one example it was 2 % off
+    with the ridge penalty and 63 % too large with the difference penalty.
+  - **Results change: `smooth_monotone` with `lambda > 0`.** The penalty only slowed the iterations and was not part of what they solved, so fits
+    that converged were unpenalised, and others depended on `max_iter`. The fit now minimises the penalised sum of squares, as
+    `smooth.monotone` in the R package fda does (there `lambda` is divided by the number of points). Existing fits get smoother, and a `lambda` chosen by eye should be chosen
+    again. `lambda = 0` is unchanged.
+  - **Results change: `spm_monitor_partial` with `DomainCompletion::ConditionalExpectation`** (the default). The noise variance was the median SPE divided by the number of
+    points; the SPE is an integral, so it is now divided by the length of the domain. Completed curves, scores and T² depended on the units
+    of the grid. On `[0, 1]` the noise was underestimated by about the number of points. This matters for noisy curves.
+  - R² of a constant response, whose mean is not always exact, could be any number (-1.28, 0.98, -8e32) and is now 0: `fregre_lm` and other scalar-on-function models,
+    `elastic_regression`, `scalar_on_shape`, and each point of `fof_regression`. `sobol_indices` and `loo_cv_press` return
+    the error for a constant response in these cases, and permutation importance has a baseline of 0. `flm_gof_test` no longer tests residuals that are rounding errors.
+  - **Results change for curves with small values** (a variance below 0.01; the largest value at which each was off in tests): `funfem_cluster` and soft-DTW barycenters
+    (1e-3), `outliers_threshold_lrt` (1e-6), `kcfc_cluster`, `muod`, `two_sample_mean_test` and `oneway_anova_vstat` (1e-9). `generic_sobol_indices` returned an error for
+    predictions around 1e-9. `funfem_cluster` was also off for grids shorter than about 1e-6.
+  - `generate_gaussian_process` adds a jitter relative to small variances. With an absolute jitter of 1e-10, **samples with a variance of 1e-6 or less** were
+    off by up to 50 %, with 1e-12 they were mostly jitter. For large variances the Gaussian kernel gave an error; it now gets a larger jitter then.
 
 ## [0.50.0] - 2026-12-24
 

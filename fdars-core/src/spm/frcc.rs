@@ -365,7 +365,7 @@ fn frcc_validate_split(n_cal: usize, n_tune: usize, p: usize) -> Result<(), Fdar
 /// Compute pointwise R² between observed and predicted tuning-set curves.
 ///
 /// R² is computed pointwise across all grid points, implicitly assuming a
-/// uniform grid. Returns 0.0 when the total sum of squares is zero.
+/// uniform grid. Returns 0.0 when the curves are equal up to rounding.
 fn frcc_compute_r_squared(tune_y: &FdMatrix, tune_predicted: &FdMatrix) -> f64 {
     let (n_t, m_t) = tune_y.shape();
     let mut ss_res = 0.0;
@@ -378,11 +378,8 @@ fn frcc_compute_r_squared(tune_y: &FdMatrix, tune_predicted: &FdMatrix) -> f64 {
             ss_tot += (tune_y[(i, j)] - col_mean).powi(2);
         }
     }
-    if ss_tot > 0.0 {
-        1.0 - ss_res / ss_tot
-    } else {
-        0.0
-    }
+    let raw = crate::linalg::sum_of_squares(tune_y.as_slice());
+    crate::linalg::r_squared_unless_constant(ss_res, ss_tot, raw)
 }
 
 /// Monitor new data against a Functional Regression Control Chart.

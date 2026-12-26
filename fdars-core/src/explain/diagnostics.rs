@@ -768,7 +768,7 @@ pub fn loo_cv_press(
 
     let y_mean: f64 = y.iter().sum::<f64>() / n as f64;
     let tss: f64 = y.iter().map(|&yi| (yi - y_mean).powi(2)).sum();
-    if tss == 0.0 {
+    if crate::linalg::is_constant(tss, crate::linalg::sum_of_squares(y)) {
         return Err(FdarError::ComputationFailed {
             operation: "loo_cv_press",
             detail: "total sum of squares is zero; all response values may be identical — check your data".into(),

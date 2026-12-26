@@ -11,6 +11,7 @@
 use super::dist::f_sf;
 use super::TestResult;
 use crate::error::FdarError;
+use crate::linalg::{is_constant, sum_of_squares};
 use crate::scalar_on_function::FregreLmResult;
 
 /// Overall-significance F-test for a fitted functional linear model.
@@ -161,7 +162,8 @@ pub fn flm_gof_test(fit: &FregreLmResult) -> Result<TestResult, FdarError> {
     // polynomial design is well-conditioned regardless of the response scale.
     let mean_yhat = yhat.iter().sum::<f64>() / n as f64;
     let var_yhat = yhat.iter().map(|&v| (v - mean_yhat).powi(2)).sum::<f64>() / n as f64;
-    if var_yhat <= 1e-30 {
+    let raw_yhat = sum_of_squares(yhat);
+    if is_constant(var_yhat * n as f64, raw_yhat) {
         return Err(FdarError::InvalidParameter {
             parameter: "fit.fitted_values",
             message: "fitted values are (numerically) constant; GoF design is rank-deficient"
@@ -207,8 +209,9 @@ pub fn flm_gof_test(fit: &FregreLmResult) -> Result<TestResult, FdarError> {
     let df_num = Q as f64; // restrictions
     let df_den = (n - ncoef) as f64; // n - (Q + 1)
 
-    // Guard against an essentially-zero residual model (perfect auxiliary fit).
-    if rss_full <= 1e-30 || rss_restricted <= 1e-30 {
+    // Guard against residuals that are rounding errors of the fit, or a perfect auxiliary fit.
+    let raw = raw_yhat + sum_of_squares(e);
+    if is_constant(rss_full, raw) || is_constant(rss_restricted, raw) {
         // No residual variation to explain → no evidence of lack of fit.
         return Ok(TestResult {
             statistic: 0.0,

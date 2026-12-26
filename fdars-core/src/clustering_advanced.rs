@@ -21,6 +21,7 @@ use crate::alignment::{AffineRegistrationConfig, AffineWarps, LinearWarpClass};
 use crate::distance::try_l2_distance_matrix;
 use crate::error::FdarError;
 use crate::grid::fpca_weights;
+use crate::linalg::small_unit;
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 use rand::prelude::*;
@@ -561,7 +562,7 @@ fn kcfc_kmeans_pp_init(
     while center_indices.len() < k {
         // Sample proportional to D^2
         let total: f64 = min_dist_sq.iter().sum();
-        let chosen = if total < 1e-15 {
+        let chosen = if total <= 0.0 {
             rng.gen_range(0..n)
         } else {
             let r = rng.gen::<f64>() * total;
@@ -828,7 +829,8 @@ pub fn funfem_cluster(
     // Step 1: Global FPC scores via fdata_to_pc (clamps ncomp to min(n,m))
     let fpca = fdata_to_pc(data, config.ncomp, argvals)?;
     // scores: n x ncomp_eff (row-major semantics via FdMatrix indexing)
-    let scores = &fpca.scores; // FdMatrix n x ncomp_eff
+    let (scores, unit) = scores_in_unit(fpca.scores); // FdMatrix n x ncomp_eff
+    let scores = &scores;
     let ncomp_eff = scores.ncols();
 
     // Effective discriminative dimension
@@ -974,10 +976,28 @@ pub fn funfem_cluster(
         cluster,
         membership,
         disc_subspace,
-        log_likelihood: prev_ll,
+        // The density of the scores in their own units.
+        log_likelihood: if unit < 1.0 {
+            prev_ll - (n * p_disc_eff) as f64 * unit.ln()
+        } else {
+            prev_ll
+        },
         iterations,
         converged,
     })
+}
+
+/// The scores divided by the size of the first component if this is below 0.1, and the divisor (otherwise
+/// 1), so that the lower limits of the variances (1e-8) do not matter for small curves.
+fn scores_in_unit(mut scores: FdMatrix) -> (FdMatrix, f64) {
+    let mean_square = scores.column(0).iter().map(|s| s * s).sum::<f64>() / scores.nrows() as f64;
+    let unit = small_unit(mean_square).sqrt();
+    if unit < 1.0 {
+        for s in scores.as_mut_slice() {
+            *s /= unit;
+        }
+    }
+    (scores, unit)
 }
 
 /// Update mixture weights `pi` from soft responsibilities and derive hard cluster labels.
@@ -1080,7 +1100,7 @@ fn funfem_kmeans_pp_init(
         .collect();
     while center_indices.len() < k {
         let total: f64 = min_dist_sq.iter().sum();
-        let chosen = if total < 1e-15 {
+        let chosen = if total <= 0.0 {
             rng.gen_range(0..n)
         } else {
             let r = rng.gen::<f64>() * total;

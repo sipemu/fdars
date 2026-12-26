@@ -531,11 +531,8 @@ fn compute_regression_residuals(
         .collect();
     let sse: f64 = residuals.iter().map(|&r| r * r).sum();
     let ss_tot: f64 = y.iter().map(|&yi| (yi - y_mean).powi(2)).sum();
-    let r_squared = if ss_tot > 0.0 {
-        1.0 - sse / ss_tot
-    } else {
-        0.0
-    };
+    let r_squared =
+        crate::linalg::r_squared_unless_constant(sse, ss_tot, crate::linalg::sum_of_squares(y));
     (residuals, sse, r_squared)
 }
 

@@ -9,6 +9,7 @@
 use super::dist::chi_square_sf;
 use super::TestResult;
 use crate::error::FdarError;
+use crate::linalg::small_unit;
 use crate::matrix::FdMatrix;
 use crate::regression::fdata_to_pc;
 use crate::spm::stats::hotelling_t2;
@@ -133,10 +134,12 @@ pub fn two_sample_mean_test(
     let diff_row = FdMatrix::from_column_major(diff, 1, eff_ncomp)?;
 
     // Eigenvalues from pooled singular values (mfpca convention sv^2/(n-1)).
+    let largest = fpca.singular_values.iter().copied().fold(0.0, f64::max);
+    let floor = 1e-15 * small_unit(largest * largest / (n_pooled as f64 - 1.0));
     let eigenvalues: Vec<f64> = fpca
         .singular_values
         .iter()
-        .map(|&sv| (sv * sv / (n_pooled as f64 - 1.0)).max(1e-15))
+        .map(|&sv| (sv * sv / (n_pooled as f64 - 1.0)).max(floor))
         .collect();
 
     let t2 = hotelling_t2(&diff_row, &eigenvalues)?[0];

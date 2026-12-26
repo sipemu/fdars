@@ -98,7 +98,7 @@ pub fn sobol_indices(
 
     let y_mean: f64 = y.iter().sum::<f64>() / n as f64;
     let var_y: f64 = y.iter().map(|&yi| (yi - y_mean).powi(2)).sum::<f64>() / (n - 1) as f64;
-    if var_y == 0.0 {
+    if crate::linalg::is_constant(var_y * (n - 1) as f64, crate::linalg::sum_of_squares(y)) {
         return Err(FdarError::ComputationFailed {
             operation: "sobol_indices",
             detail: "variance of y is zero; all response values may be identical — check your data"

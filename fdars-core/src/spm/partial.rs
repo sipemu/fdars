@@ -45,6 +45,7 @@
 
 use crate::error::FdarError;
 use crate::grid::fpca_weights;
+use crate::linalg::small_unit;
 use crate::matrix::FdMatrix;
 
 use super::phase::SpmChart;
@@ -302,12 +303,12 @@ pub fn spm_monitor_partial_batch(
 /// - Lambda = diag(eigenvalues) (ncomp x ncomp): prior score covariance
 /// - Phi_obs = rotation[0..n_observed, :] (n_observed x ncomp): eigenfunctions at observed points
 /// - y_obs = partial_values[0..n_observed] - mean[0..n_observed]: centered observations
-/// - sigma^2: measurement noise, estimated from the median Phase I SPE divided by m
+/// - sigma^2: measurement noise, estimated from the median Phase I SPE divided by the length of the domain
 ///   (robust to outliers; Yao et al. recommend median-based estimation)
 fn conditional_expectation(
     chart: &SpmChart,
     partial_values: &[f64],
-    _argvals: &[f64],
+    argvals: &[f64],
     n_observed: usize,
     ncomp: usize,
     reg_eps: f64,
@@ -320,7 +321,7 @@ fn conditional_expectation(
         .map(|j| partial_values[j] - chart.fpca.mean[j])
         .collect();
 
-    let sigma2 = cond_exp_sigma2(chart, m);
+    let sigma2 = cond_exp_sigma2(chart, argvals);
 
     // Compute Phi_obs^T y_obs (ncomp vector)
     let phi_t_y: Vec<f64> = (0..ncomp)
@@ -349,8 +350,10 @@ fn conditional_expectation(
 }
 
 /// Estimate sigma^2 from median Phase I SPE (robust to outliers, Yao et al. 2005).
-/// Returns per-point variance estimate, floored at 1e-10.
-fn cond_exp_sigma2(chart: &SpmChart, m: usize) -> f64 {
+/// Returns the variance per point, at least 1e-10, or for small curves 1e-10 times the largest eigenvalue.
+fn cond_exp_sigma2(chart: &SpmChart, argvals: &[f64]) -> f64 {
+    let largest = chart.eigenvalues.iter().copied().fold(0.0, f64::max);
+    let unit = small_unit(largest);
     if !chart.spe_phase1.is_empty() {
         let mut sorted_spe = chart.spe_phase1.clone();
         sorted_spe.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -360,10 +363,11 @@ fn cond_exp_sigma2(chart: &SpmChart, m: usize) -> f64 {
         } else {
             sorted_spe[mid]
         };
-        // Normalize by grid size to get per-point variance
-        (median_spe / m as f64).max(1e-10)
+        // The SPE is an integral over the domain: its mean over the domain is the variance per point.
+        let domain: f64 = fpca_weights(argvals).iter().sum();
+        (median_spe / domain).max(1e-10 * unit)
     } else {
-        1e-6
+        1e-6 * unit
     }
 }
 

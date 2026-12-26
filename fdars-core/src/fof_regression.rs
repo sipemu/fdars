@@ -238,15 +238,12 @@ fn fof_pointwise_r2(
         let y_mean_j = fpca_y.mean[j];
         let mut ss_tot = 0.0;
         let mut ss_res = 0.0;
+        let raw = crate::linalg::sum_of_squares(y_data.column(j));
         for i in 0..n {
             ss_tot += (y_data[(i, j)] - y_mean_j).powi(2);
             ss_res += residuals[(i, j)].powi(2);
         }
-        r_squared_t[j] = if ss_tot > 0.0 {
-            1.0 - ss_res / ss_tot
-        } else {
-            0.0
-        };
+        r_squared_t[j] = crate::linalg::r_squared_unless_constant(ss_res, ss_tot, raw);
     }
     let r_squared = r_squared_t.iter().sum::<f64>() / m_y as f64;
     (r_squared_t, r_squared)

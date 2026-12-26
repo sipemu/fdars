@@ -7,7 +7,7 @@ use crate::autodiff::Scalar;
 use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
-use crate::linalg::check_finite_input;
+use crate::linalg::{check_finite_input, small_unit};
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_finite_curve, nan_scalar};
 use crate::utility::{check_curves, check_positive};
@@ -68,7 +68,8 @@ pub struct SoftDtwBarycenterConfig {
     pub max_iter: usize,
     /// Convergence tolerance (default: `1e-6`).
     ///
-    /// Stops when gradient ∞-norm < `tol` OR relative cost change < `tol`.
+    /// Stops when gradient ∞-norm < `tol` OR relative cost change < `tol`. For curves whose values have a
+    /// variance below 0.01, both refer to the curves divided by their standard deviation.
     pub tol: f64,
     /// Number of restarts (default: `10`).
     ///
@@ -924,6 +925,36 @@ fn lbfgs_update_history(
     }
 }
 
+/// [`lbfgs_refine`] in units that suit its absolute limits.
+///
+/// Curves whose values have a variance below 0.01 are divided by their standard deviation (and gamma by the
+/// variance) before, so that the stopping rules and the limits of the optimizer, which are absolute, do not
+/// depend on the units of small curves (GH #163).
+fn lbfgs_refine_from_init(
+    rows: &[Vec<f64>],
+    init: Vec<f64>,
+    gamma: f64,
+    max_iter: usize,
+    tol: f64,
+) -> SoftDtwBarycenterResult {
+    let count = (rows.len() * init.len()) as f64;
+    let mean = rows.iter().flatten().sum::<f64>() / count;
+    let squares = rows.iter().flatten().map(|v| (v - mean).powi(2));
+    let variance = small_unit(squares.sum::<f64>() / count);
+    let scaled_gamma = gamma / variance;
+    if variance >= 1.0 || !scaled_gamma.is_finite() {
+        return lbfgs_refine(rows, init, gamma, max_iter, tol);
+    }
+    let unit = variance.sqrt();
+    let divided = |x: &[f64]| x.iter().map(|v| v / unit).collect::<Vec<f64>>();
+    let rows: Vec<Vec<f64>> = rows.iter().map(|r| divided(r)).collect();
+    let mut result = lbfgs_refine(&rows, divided(&init), scaled_gamma, max_iter, tol);
+    for v in &mut result.barycenter {
+        *v *= unit;
+    }
+    result
+}
+
 /// Run one L-BFGS descent from a given initial barycenter.
 ///
 /// Private helper shared by `soft_dtw_barycenter` (single-init path) and
@@ -934,7 +965,7 @@ fn lbfgs_update_history(
 /// - curvature guard `sᵀy > 1e-20` before history push
 /// - non-descent direction fallback `d = -g` + history clear
 /// - Armijo safeguarded minimum step (`beta^max_bt`)
-fn lbfgs_refine_from_init(
+fn lbfgs_refine(
     rows: &[Vec<f64>],
     init: Vec<f64>,
     gamma: f64,
