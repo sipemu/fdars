@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-25T20:09:50.013Z"
-last_activity: 2026-12-25
+last_updated: "2026-12-26T23:00:14.045Z"
+last_activity: 2026-12-27
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 240a88e48317721ad3b50a3f4956959dbe252987
+state_head: 5ab23f4db98e12b1a0db9ed93e18223f0686c281
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-25 - Completed quick task 261225-g3x: GH #157: period detectors return the true period
+Last activity: 2026-12-27 - Completed quick task 261225-ucu: GH #163: selected penalties and limits no longer depend on the units
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -273,6 +273,7 @@ Decisions relevant to current work (v0.47.0):
 | 261225-9u1 | GH #160: results no longer depend on the units through hidden constants | 2026-12-25 | d69fb924 | [261225-9u1-gh-160-results-no-longer-depend-on-the-u](./quick/261225-9u1-gh-160-results-no-longer-depend-on-the-u/) |
 | 261225-dyv | GH #126: predictions and projections for new curves on another grid than the fit | 2026-12-25 | 141925ec | [261225-dyv-gh-126-new-curves-on-another-grid-than-t](./quick/261225-dyv-gh-126-new-curves-on-another-grid-than-t/) |
 | 261225-g3x | GH #157: period detectors return the true period | 2026-12-25 | 240a88e4 | [261225-g3x-gh-157-period-detectors-return-the-true-](./quick/261225-g3x-gh-157-period-detectors-return-the-true-/) |
+| 261225-ucu | GH #163: selected penalties and limits no longer depend on the units; smooth_monotone uses its penalty | 2026-12-27 | 5ab23f4d | [261225-ucu-gh-163-penalties-and-limits-no-longer-de](./quick/261225-ucu-gh-163-penalties-and-limits-no-longer-de/) |
 
 ## Deferred Items
 
