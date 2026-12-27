@@ -130,15 +130,7 @@ fn srsf_transform_nd_unchecked(data: &FdCurveSet, argvals: &[f64]) -> FdCurveSet
     let derivs: Vec<FdMatrix> = data
         .dims
         .iter()
-        .map(|dim_mat| {
-            match crate::fdata::deriv(
-                dim_mat,
-                crate::fdata::DerivDomain::OneD { argvals, nderiv: 1 },
-            ) {
-                crate::fdata::DerivResult::OneD(m) => m,
-                _ => unreachable!("1D domain yields a 1D result"),
-            }
-        })
+        .map(|dim_mat| crate::fdata::slopes_between_neighbours(dim_mat, argvals))
         .collect();
 
     let mut result_dims: Vec<FdMatrix> = (0..d).map(|_| FdMatrix::zeros(n, m)).collect();

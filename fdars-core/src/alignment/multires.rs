@@ -31,7 +31,8 @@ pub struct MultiresConfig {
     /// Number of gradient refinement steps on the fine grid.
     /// Default 10.
     pub n_refine_steps: usize,
-    /// Gradient descent step size for refinement.
+    /// Gradient descent step size for refinement, for a domain of length 1. On other domains it is
+    /// scaled, so the same curves in another unit of time get the same warp.
     /// Default 0.01.
     pub step_size: f64,
     /// Roughness penalty for elastic alignment (0.0 = no penalty).
@@ -191,6 +192,7 @@ struct RefineCtx<'a> {
     lambda: f64,
     h: f64,
     step_size: f64,
+    domain: f64,
 }
 
 impl RefineCtx<'_> {
@@ -226,14 +228,19 @@ fn refine_gamma(
     gamma: &mut [f64],
 ) {
     let m = argvals.len();
+    // The objective does not depend on the unit of time, so its gradient is in units of 1/time and a
+    // step in time is the gradient times a number in units of time². Without these factors
+    // the refinement would do nothing on a long domain and overshoot on a short one.
+    let domain = argvals[m - 1] - argvals[0];
     let ctx = RefineCtx {
         f2,
         argvals,
         q1,
         weights: fpca_weights(argvals),
         lambda: config.lambda,
-        h: 1.0 / (m as f64 * 10.0),
-        step_size: config.step_size,
+        h: domain / (m as f64 * 10.0),
+        step_size: config.step_size * domain * domain,
+        domain,
     };
     let mut obj = ctx.objective(gamma);
 
@@ -292,12 +299,12 @@ fn refine_gamma_step(
     if !grad.is_finite() || grad == 0.0 {
         return None;
     }
-    let lo = gamma[j - 1] + 1e-12;
-    let hi = gamma[j + 1] - 1e-12;
+    let lo = gamma[j - 1] + 1e-12 * ctx.domain;
+    let hi = gamma[j + 1] - 1e-12 * ctx.domain;
     let mut step = ctx.step_size;
     for _ in 0..=MAX_BACKTRACK {
         let cand = (orig - step * grad).clamp(lo, hi);
-        if (cand - orig).abs() <= 1e-15 {
+        if (cand - orig).abs() <= 1e-15 * ctx.domain {
             return None;
         }
         if let Some(obj) = objective_at(ctx, gamma, j, cand) {

@@ -29,6 +29,16 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Elastic methods on short and long domains, and derivatives on uneven grids** (GH #143). Elastic results on domains of length 1, such as [0, 1], and derivatives on even grids are unchanged.
+  - **Results change: `fdata::deriv` and `try_deriv` on uneven grids**, in 1D and 2D, and with them `fpca_der` and `detect_peaks`. The wider of two neighbouring steps had more weight, so the error
+    only halved with twice as many points. Inside the domain it now falls to a quarter: with steps in the ratio 7 to 3 and 321 points the largest error of a slope is 0.003 instead of 0.17. The first and the last
+    point still have a one-sided difference, as on even grids. On an uneven grid a NaN now also affects the derivative at the point itself.
+  - `srsf_transform` and the elastic methods keep the old difference on uneven grids, because the elastic mean is rebuilt from it. The more accurate one gave worse means on grids with a gap.
+  - **Results change: `elastic_align_pair_multires` if the domain does not have length 1.** The steps of the refinement did not follow the domain. On domains of length 100 or 0.001 the refinement did next to nothing,
+    and at length 4 it did about half as much as on [0, 1]. The same curves now get the same warp in every unit of time.
+  - **Results change: `elastic_regression` and `scalar_on_shape` on short domains.** A fixed limit removed directions that belong to the fit. For `elastic_regression` with `lambda = 0` the coefficients were off by about their
+    own size on domains of length 1e-4 or less. `scalar_on_shape` was already wrong at length 0.01. For lengths of 0.5 or more its results change by less than 1e-6.
+  - `elastic_regression` on [10, 14] is no longer unstable since the change for GH #159. There is now a test for it. The effect of its `lambda` still depends on the unit of time, which is now documented.
 - **`smooth_monotone` with a large penalty, and NaN values that caused a panic or a wrong number** (GH #169).
   - **Results change: `smooth_monotone` with a large `lambda`.** It failed as singular (from about 1e6 with 12 basis functions, at 1e9 with 6), or drifted away from the minimum in thousands of iterations. It now reaches the
     limit `a + b exp(ct)` for every large `lambda`. Fits that converged before keep their bits. The exception is data without a trend, where some fits were

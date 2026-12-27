@@ -2,7 +2,7 @@
 
 use super::checks::check_curve_set;
 use crate::error::FdarError;
-use crate::fdata::{deriv, DerivDomain, DerivResult};
+use crate::fdata::slopes_between_neighbours;
 use crate::grid::validate_argvals;
 use crate::helpers::{cumulative_integral_stable, linear_interp};
 use crate::linalg::check_finite_input;
@@ -22,6 +22,10 @@ use crate::utility::{check_finite_value, check_length, check_not_zero};
 ///
 /// # Returns
 /// FdMatrix of SRSFs with the same shape as input.
+///
+/// f' is the slope between the two neighbours of a point, also on an uneven grid. There it is less
+/// accurate at the single point than [`deriv`](crate::fdata::deriv), but [`srsf_inverse`] gives the
+/// curve back more accurately.
 ///
 /// An `argvals` that has not one finite, strictly increasing value per column makes every value
 /// NaN, a NaN in a curve the points that use it. [`try_srsf_transform`] returns an error instead.
@@ -82,9 +86,7 @@ pub fn try_srsf_transform(data: &FdMatrix, argvals: &[f64]) -> Result<FdMatrix, 
 
 fn srsf_transform_unchecked(data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
     let (n, m) = data.shape();
-    let DerivResult::OneD(deriv_mat) = deriv(data, DerivDomain::OneD { argvals, nderiv: 1 }) else {
-        unreachable!("1D domain yields a 1D result");
-    };
+    let deriv_mat = slopes_between_neighbours(data, argvals);
 
     let mut result = FdMatrix::zeros(n, m);
     for i in 0..n {

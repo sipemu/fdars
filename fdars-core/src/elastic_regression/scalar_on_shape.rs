@@ -137,6 +137,8 @@ pub fn scalar_on_shape(
 
     // Compute mean level f0_i for each curve (amplitude component).
     let f0 = mean_levels(data, &weights);
+    let domain = argvals[m - 1] - argvals[0];
+    let fit_level = |response: &[f64]| fit_level_polynomial(&f0, response, config.g_degree, domain);
 
     // Build Fourier basis and penalty.
     let period = argvals[m - 1] - argvals[0];
@@ -200,7 +202,7 @@ pub fn scalar_on_shape(
                 h_coefs = vec![1.0];
                 // g: regress (y - shape_scores) on f0 powers (no intercept).
                 let g_response: Vec<f64> = subtract_fitted(y, shape_scores);
-                g_coefs = fit_polynomial_no_intercept(&f0, &g_response, config.g_degree)?;
+                g_coefs = fit_level(&g_response)?;
             }
             IndexMethod::Polynomial(deg) => {
                 // h: regress (y - g(f0)) on polynomial of shape_scores.
@@ -211,7 +213,7 @@ pub fn scalar_on_shape(
                 // g: regress (y - h(shape_scores)) on f0 powers (no intercept).
                 let h_vals = eval_polynomial_with_intercept(shape_scores, &h_coefs);
                 let g_response: Vec<f64> = subtract_fitted(y, &h_vals);
-                g_coefs = fit_polynomial_no_intercept(&f0, &g_response, config.g_degree)?;
+                g_coefs = fit_level(&g_response)?;
             }
             IndexMethod::NadarayaWatson(bw) => {
                 // h: nonparametric estimate via Nadaraya-Watson.
@@ -223,7 +225,7 @@ pub fn scalar_on_shape(
 
                 // g: regress (y - h_vals) on f0 powers (no intercept).
                 let g_response: Vec<f64> = subtract_fitted(y, &h_coefs);
-                g_coefs = fit_polynomial_no_intercept(&f0, &g_response, config.g_degree)?;
+                g_coefs = fit_level(&g_response)?;
             }
         }
 
@@ -461,14 +463,20 @@ fn inner_loop(
         let phi = build_phi_matrix(&q_aligned, b_mat, weights, n, m, nbasis);
 
         // 4. Solve penalized OLS: (Phi'Phi + lambda*R)c = Phi' adjusted_y.
-        let coefs = super::regression::solve_penalized_ols(&phi, r_mat, adjusted_y, config.lambda)
-            .ok_or_else(|| FdarError::ComputationFailed {
-                operation: "scalar_on_shape inner loop",
-                detail: format!(
-                    "penalized OLS failed at inner iteration {}; try increasing lambda",
-                    inner + 1
-                ),
-            })?;
+        let coefs = super::regression::solve_penalized_ols(
+            &phi,
+            r_mat,
+            adjusted_y,
+            config.lambda,
+            argvals[m - 1] - argvals[0],
+        )
+        .ok_or_else(|| FdarError::ComputationFailed {
+            operation: "scalar_on_shape inner loop",
+            detail: format!(
+                "penalized OLS failed at inner iteration {}; try increasing lambda",
+                inner + 1
+            ),
+        })?;
 
         // 5. Reconstruct beta(t) = sum_k c_k B_k(t).
         let mut beta_new = vec![0.0; m];
@@ -584,6 +592,26 @@ fn fit_polynomial_no_intercept(x: &[f64], y: &[f64], degree: usize) -> Result<Ve
     let system = vtv + ridge;
 
     solve_ridge_system(system, &vty)
+}
+
+/// [`fit_polynomial_no_intercept`] for the levels `f0`, which are integrals over the domain.
+///
+/// The fit uses the mean values `f0 / domain`, because its ridge is negligible only for numbers of
+/// ordinary size. The coefficients belong to `f0`.
+fn fit_level_polynomial(
+    f0: &[f64],
+    y: &[f64],
+    degree: usize,
+    domain: f64,
+) -> Result<Vec<f64>, FdarError> {
+    let means: Vec<f64> = f0.iter().map(|v| v / domain).collect();
+    let mut coefs = fit_polynomial_no_intercept(&means, y, degree)?;
+    let mut unit = 1.0;
+    for c in &mut coefs {
+        unit *= domain;
+        *c /= unit;
+    }
+    Ok(coefs)
 }
 
 /// Evaluate polynomial without intercept: g(x) = a1*x + a2*x^2 + ... .

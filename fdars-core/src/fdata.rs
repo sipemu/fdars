@@ -3,7 +3,8 @@
 use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::grid::{
-    fpca_weights, fpca_weights_2d, validate_argvals, validate_norm_grid, validate_weight_grid,
+    fpca_weights, fpca_weights_2d, is_even_grid, validate_argvals, validate_norm_grid,
+    validate_weight_grid,
 };
 #[cfg(test)]
 use crate::helpers::simpsons_weights;
@@ -16,23 +17,58 @@ use crate::utility::{check_curves, check_not_negative, check_not_zero};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
-/// Compute finite difference for a 1D function at a given index.
+/// Three-point derivative at a point with neighbours at the distances `h_l` and `h_r`: the mean of the
+/// two neighbouring slopes, each weighted by the width of the opposite interval. It is exact for
+/// parabolas. `(next - prev) / (h_l + h_r)` weights each slope by its own width and is exact only for
+/// lines if the widths differ.
 ///
-/// Uses forward difference at left boundary, backward difference at right boundary,
-/// and central difference for interior points.
-fn finite_diff_1d(
-    values: impl Fn(usize) -> f64,
-    idx: usize,
-    n_points: usize,
-    step_sizes: &[f64],
-) -> f64 {
-    if idx == 0 {
-        (values(1) - values(0)) / step_sizes[0]
-    } else if idx == n_points - 1 {
-        (values(n_points - 1) - values(n_points - 2)) / step_sizes[n_points - 1]
+/// If a point is repeated or the grid turns around, that simple quotient is all there is.
+#[inline]
+fn three_point_slope(prev: f64, value: f64, next: f64, h_l: f64, h_r: f64) -> f64 {
+    if h_l * h_r > 0.0 {
+        let left = (value - prev) / h_l;
+        let right = (next - value) / h_r;
+        left + (right - left) * (h_l / (h_l + h_r))
     } else {
-        (values(idx + 1) - values(idx - 1)) / step_sizes[idx]
+        (next - prev) / (h_l + h_r)
     }
+}
+
+/// Steps of one axis for finite differences.
+struct DiffAxis {
+    /// Distance of the points used at each index: one step at the ends, two inside.
+    steps: Vec<f64>,
+    /// Single steps of a grid that is not even; `None` on an even one.
+    uneven: Option<Vec<f64>>,
+}
+
+impl DiffAxis {
+    fn new(argvals: &[f64]) -> Self {
+        Self {
+            steps: compute_step_sizes(argvals),
+            uneven: uneven_steps(argvals),
+        }
+    }
+
+    /// Derivative at index `idx`: one-sided at the ends, central inside.
+    fn diff(&self, values: impl Fn(usize) -> f64, idx: usize) -> f64 {
+        let last = self.steps.len() - 1;
+        if idx == 0 {
+            (values(1) - values(0)) / self.steps[0]
+        } else if idx == last {
+            (values(last) - values(last - 1)) / self.steps[last]
+        } else if let Some(h) = &self.uneven {
+            let (prev, next) = (values(idx - 1), values(idx + 1));
+            three_point_slope(prev, values(idx), next, h[idx - 1], h[idx])
+        } else {
+            (values(idx + 1) - values(idx - 1)) / self.steps[idx]
+        }
+    }
+}
+
+/// Steps between neighbouring points, or `None` if they are equal up to rounding.
+fn uneven_steps(argvals: &[f64]) -> Option<Vec<f64>> {
+    (!is_even_grid(argvals)).then(|| argvals.windows(2).map(|w| w[1] - w[0]).collect())
 }
 
 /// Compute 2D partial derivatives at a single grid point.
@@ -44,17 +80,21 @@ fn compute_2d_derivatives(
     ti: usize,
     m1: usize,
     m2: usize,
-    hs: &[f64],
-    ht: &[f64],
+    axis_s: &DiffAxis,
+    axis_t: &DiffAxis,
 ) -> (f64, f64, f64) {
     // ∂f/∂s
-    let ds = finite_diff_1d(|s| get_val(s, ti), si, m1, hs);
+    let ds = axis_s.diff(|s| get_val(s, ti), si);
 
     // ∂f/∂t
-    let dt = finite_diff_1d(|t| get_val(si, t), ti, m2, ht);
+    let dt = axis_t.diff(|t| get_val(si, t), ti);
 
     // ∂²f/∂s∂t (mixed partial)
-    let denom = hs[si] * ht[ti];
+    if axis_s.uneven.is_some() || axis_t.uneven.is_some() {
+        let dsdt = axis_t.diff(|t| axis_s.diff(|s| get_val(s, t), si), ti);
+        return (ds, dt, dsdt);
+    }
+    let denom = axis_s.steps[si] * axis_t.steps[ti];
 
     // Get the appropriate indices for s and t differences
     let (s_lo, s_hi) = if si == 0 {
@@ -976,6 +1016,7 @@ pub fn try_norm_lp(
 }
 
 /// Compute one derivative step: forward/central/backward differences written column-wise.
+/// `uneven` has the single steps of a grid that is not even.
 fn deriv_1d_step(
     current: &FdMatrix,
     n: usize,
@@ -983,6 +1024,7 @@ fn deriv_1d_step(
     h0: f64,
     hn: f64,
     h_central: &[f64],
+    uneven: Option<&[f64]>,
 ) -> FdMatrix {
     let mut next = FdMatrix::zeros(n, m);
     // Column 0: forward difference
@@ -997,6 +1039,13 @@ fn deriv_1d_step(
         let src_prev = current.column(j - 1);
         let src_next = current.column(j + 1);
         let dst = next.column_mut(j);
+        if let Some(h) = uneven {
+            let src = current.column(j);
+            for i in 0..n {
+                dst[i] = three_point_slope(src_prev[i], src[i], src_next[i], h[j - 1], h[j]);
+            }
+            continue;
+        }
         let h = h_central[j - 1];
         for i in 0..n {
             dst[i] = (src_next[i] - src_prev[i]) / h;
@@ -1060,9 +1109,16 @@ pub enum DerivResult {
 /// `TwoD` routes to 2D partial differentiation. Numeric output is identical to the former
 /// suffixed 1D/2D differentiation functions.
 ///
+/// Inside the domain the differences are central; on an uneven grid the three-point formula takes the
+/// two different steps into account. The error of a first derivative decreases with the square of
+/// the step there. At the two ends the difference is one-sided on every grid, and its error decreases
+/// only with the step. Higher orders in 1D apply the first derivative repeatedly, so each order carries the
+/// error of the ends one point further inside, and on a grid whose steps change irregularly the second
+/// derivative is only first-order accurate.
+///
 /// In 1D the result is NaN if `argvals` has the wrong length or is not finite, and 0 for a single
 /// point; in 2D it is [`DerivResult::None`] if the grids do not match or are not finite. A NaN in
-/// `data` gives NaN next to it. [`try_deriv`] returns an error in all these cases.
+/// `data` gives NaN next to it, and on an uneven grid also at the point itself. [`try_deriv`] returns an error in all these cases.
 ///
 /// # Arguments
 /// * `data` - Functional data matrix
@@ -1158,7 +1214,28 @@ pub fn try_deriv(data: &FdMatrix, domain: DerivDomain<'_>) -> Result<DerivResult
     Ok(deriv(data, domain))
 }
 
+/// First derivative for the SRSF: inside, the slope between the two neighbours of a point also on an
+/// uneven grid.
+///
+/// At a single point this is less accurate than [`deriv`]. But it is the mean slope over both
+/// steps, so the trapezoidal rule gives the curve back up to the ends, across a gap, too. The means of the
+/// elastic methods are rebuilt in that way, see [`srsf_inverse`](crate::alignment::srsf_inverse).
+/// With the three-point formula they are further from the truth on grids with a gap (GH #143).
+pub(crate) fn slopes_between_neighbours(data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
+    deriv_1d_with(data, argvals, 1, None)
+}
+
 fn deriv_1d_impl(data: &FdMatrix, argvals: &[f64], nderiv: usize) -> FdMatrix {
+    deriv_1d_with(data, argvals, nderiv, uneven_steps(argvals).as_deref())
+}
+
+/// `uneven` has the single steps for the three-point formula, `None` for the simple quotient.
+fn deriv_1d_with(
+    data: &FdMatrix,
+    argvals: &[f64],
+    nderiv: usize,
+    uneven: Option<&[f64]>,
+) -> FdMatrix {
     let (n, m) = data.shape();
     if n == 0 || m == 0 {
         return FdMatrix::zeros(n, m);
@@ -1183,7 +1260,7 @@ fn deriv_1d_impl(data: &FdMatrix, argvals: &[f64], nderiv: usize) -> FdMatrix {
         .collect();
 
     for _ in 0..nderiv {
-        current = deriv_1d_step(&current, n, m, h0, hn, &h_central);
+        current = deriv_1d_step(&current, n, m, h0, hn, &h_central, uneven);
     }
 
     current
@@ -1266,8 +1343,8 @@ fn deriv_2d_impl(
         return None;
     }
 
-    let hs = compute_step_sizes(argvals_s);
-    let ht = compute_step_sizes(argvals_t);
+    let axis_s = DiffAxis::new(argvals_s);
+    let axis_t = DiffAxis::new(argvals_t);
 
     // Compute all derivatives in parallel over surfaces
     let results: Vec<(Vec<f64>, Vec<f64>, Vec<f64>)> = iter_maybe_parallel!(0..n)
@@ -1282,7 +1359,7 @@ fn deriv_2d_impl(
                 for si in 0..m1 {
                     let idx = si + ti * m1;
                     let (ds_val, dt_val, dsdt_val) =
-                        compute_2d_derivatives(get_val, si, ti, m1, m2, &hs, &ht);
+                        compute_2d_derivatives(get_val, si, ti, m1, m2, &axis_s, &axis_t);
                     ds[idx] = ds_val;
                     dt[idx] = dt_val;
                     dsdt[idx] = dsdt_val;
