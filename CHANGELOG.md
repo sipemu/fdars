@@ -23,8 +23,7 @@ Changed below).
   - New function `fosr_with_argvals`: `fosr` with the integral of the squared second derivative as penalty. In `fosr`, a given `lambda` smooths less on a finer grid, and on an uneven grid a large `lambda` gives
     straight lines in the index, not in t. On an even grid with step h, a `lambda` of `fosr` corresponds to about `lambda * h^4`. A negative `lambda` is selected by GCV. Very large values are
     also computed accurately: `fosr` misses a straight line by 0.05 with 3001 points, the new function by 5e-11.
-  - New function `fosr_2d_argvals_penalty`: the same for surfaces. `fosr_2d` ignores the values of its grid and has two more faults, which are now documented: its two penalties act along the wrong
-    axes, and a negative `lambda_s` or `lambda_t` never smooths.
+  - New function `fosr_2d_argvals_penalty`: the same for surfaces. `fosr_2d` ignores the values of its grid.
   - New function `profile_phase1_argvals_penalty`: a profile chart with the penalty of `fosr_with_argvals`. The new field `ProfileChart::argvals_penalty` records it, and `profile_monitor` uses the same penalty.
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
@@ -39,6 +38,11 @@ Changed below).
   - **Results change: `elastic_regression` and `scalar_on_shape` on short domains.** A fixed limit removed directions that belong to the fit. For `elastic_regression` with `lambda = 0` the coefficients were off by about their
     own size on domains of length 1e-4 or less. `scalar_on_shape` was already wrong at length 0.01. For lengths of 0.5 or more its results change by less than 1e-6.
   - `elastic_regression` on [10, 14] is no longer unstable since the change for GH #159. There is now a test for it. The effect of its `lambda` still depends on the unit of time, which is now documented.
+- **`fosr_2d` smooths along the right axes, and its automatic choice smooths** (GH #173). `lambda_s = lambda_t = 0` is unchanged.
+  - **Results change: `fosr_2d` with a positive `lambda_s` or `lambda_t`.** With as many points along s as along t, `lambda_s` smoothed along t and `lambda_t` along s. With different numbers, points were smoothed together
+    that are not neighbours. If you swapped the two values to make up for this, swap them back. The size of the values means the same as before.
+  - **Results change: `fosr_2d` with a negative `lambda_s` or `lambda_t`.** GCV did not count that smoothing uses fewer degrees of freedom, so it always selected 0. It now selects a penalty.
+  - **Results change: `Fosr2dResult::gcv` of `fosr_2d`** with a penalty uses the degrees of freedom of the smoothed fit.
 - **`smooth_monotone` with a large penalty, and NaN values that caused a panic or a wrong number** (GH #169).
   - **Results change: `smooth_monotone` with a large `lambda`.** It failed as singular (from about 1e6 with 12 basis functions, at 1e9 with 6), or drifted away from the minimum in thousands of iterations. It now reaches the
     limit `a + b exp(ct)` for every large `lambda`. Fits that converged before keep their bits. The exception is data without a trend, where some fits were

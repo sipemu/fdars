@@ -23,8 +23,9 @@ use crate::function_on_scalar::{
     pointwise_r_squared,
 };
 use crate::grid::validate_points;
-use crate::linalg::{cholesky_factor, cholesky_forward_back, compute_xtx};
+use crate::linalg::{cholesky_factor, cholesky_forward_back, compute_xtx, symmetric_eigen_checked};
 use crate::matrix::FdMatrix;
+use nalgebra::DMatrix;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -198,10 +199,11 @@ fn identity_matrix(n: usize) -> Vec<f64> {
 
 /// Build the 2D tensor-product penalty matrix.
 ///
-/// P_2d = lambda_s * (P_s kron I_t) + lambda_t * (I_s kron P_t)
+/// P_2d = lambda_s * (I_t kron P_s) + lambda_t * (P_t kron I_s)
 ///
 /// where P_s = D_s'D_s (m1 x m1) and P_t = D_t'D_t (m2 x m2) are the
-/// second-difference penalty matrices.
+/// second-difference penalty matrices. The points have the order of the data: `s` varies fastest,
+/// so `s` belongs to the right factor.
 fn penalty_matrix_2d(m1: usize, m2: usize, lambda_s: f64, lambda_t: f64) -> Vec<f64> {
     let m_total = m1 * m2;
     let ps = penalty_matrix(m1);
@@ -209,12 +211,12 @@ fn penalty_matrix_2d(m1: usize, m2: usize, lambda_s: f64, lambda_t: f64) -> Vec<
     let i_t = identity_matrix(m2);
     let i_s = identity_matrix(m1);
 
-    let ps_kron_it = kronecker_product(&ps, m1, m1, &i_t, m2, m2);
-    let is_kron_pt = kronecker_product(&i_s, m1, m1, &pt, m2, m2);
+    let along_s = kronecker_product(&i_t, m2, m2, &ps, m1, m1);
+    let along_t = kronecker_product(&pt, m2, m2, &i_s, m1, m1);
 
     let mut p2d = vec![0.0; m_total * m_total];
     for i in 0..m_total * m_total {
-        p2d[i] = lambda_s * ps_kron_it[i] + lambda_t * is_kron_pt[i];
+        p2d[i] = lambda_s * along_s[i] + lambda_t * along_t[i];
     }
     p2d
 }
@@ -258,6 +260,42 @@ fn compute_gcv(residuals: &FdMatrix, trace_h: f64) -> f64 {
 /// projects onto a p_total-dimensional subspace).
 fn trace_hat_ols(p_total: usize) -> f64 {
     p_total as f64
+}
+
+/// Share of the degrees of freedom that smoothing leaves: the mean diagonal element of
+/// `(I + P_2d)^-1`, computed from the eigenvalues of the two penalty matrices.
+struct SmoothingDf {
+    kappa_s: Vec<f64>,
+    kappa_t: Vec<f64>,
+}
+
+impl SmoothingDf {
+    fn new(m1: usize, m2: usize) -> Result<Self, FdarError> {
+        let eigenvalues = |m: usize| -> Result<Vec<f64>, FdarError> {
+            let p = DMatrix::from_vec(m, m, penalty_matrix(m));
+            let eigen = symmetric_eigen_checked(p, "fosr_2d penalty")?;
+            let mut kappa: Vec<f64> = eigen.eigenvalues.iter().copied().collect();
+            // Straight lines have no penalty; their eigenvalues are rounding errors.
+            kappa.sort_by(f64::total_cmp);
+            kappa.iter_mut().take(2).for_each(|v| *v = 0.0);
+            Ok(kappa)
+        };
+        Ok(Self {
+            kappa_s: eigenvalues(m1)?,
+            kappa_t: eigenvalues(m2)?,
+        })
+    }
+
+    /// 1 without smoothing.
+    fn share(&self, lambda_s: f64, lambda_t: f64) -> f64 {
+        let mut sum = 0.0;
+        for ks in &self.kappa_s {
+            for kt in &self.kappa_t {
+                sum += 1.0 / (1.0 + lambda_s * ks + lambda_t * kt);
+            }
+        }
+        sum / (self.kappa_s.len() * self.kappa_t.len()) as f64
+    }
 }
 
 /// Smooth a raw coefficient vector (length m_total) using the 2D penalty.
@@ -316,7 +354,8 @@ fn compute_beta_se_2d(
 // GCV lambda selection
 // ---------------------------------------------------------------------------
 
-/// Evaluate GCV for one (ls, lt) candidate pair.
+/// Evaluate GCV for one (ls, lt) candidate pair. `trace_h` is the trace of the hat matrix of the
+/// smoothed fit, per grid point.
 ///
 /// Returns `Some(gcv)` when smoothing succeeds, `None` when Cholesky fails.
 /// Preserves FP accumulation order: beta_ols → smooth → residuals → gcv.
@@ -376,7 +415,7 @@ fn select_lambdas_gcv(
     m2: usize,
     fix_lambda_s: Option<f64>,
     fix_lambda_t: Option<f64>,
-) -> (f64, f64) {
+) -> Result<(f64, f64), FdarError> {
     let candidates = [0.0, 1e-6, 1e-4, 1e-2, 0.1, 1.0, 10.0, 100.0, 1000.0];
     let p_total = design.ncols();
     let m_total = m1 * m2;
@@ -386,17 +425,18 @@ fn select_lambdas_gcv(
 
     // Pre-compute OLS inverse and raw beta
     let Ok(l_xtx) = cholesky_factor(xtx, p_total) else {
-        return (0.0, 0.0);
+        return Ok((0.0, 0.0));
     };
     let beta_ols = compute_ols_beta(&l_xtx, xty, p_total, m_total);
+    let df = SmoothingDf::new(m1, m2)?;
 
-    let trace_h = trace_hat_ols(p_total);
-    let mut best_ls = 0.0;
-    let mut best_lt = 0.0;
+    let mut best_ls = fix_lambda_s.unwrap_or(0.0);
+    let mut best_lt = fix_lambda_t.unwrap_or(0.0);
     let mut best_gcv = f64::INFINITY;
 
     for &ls in &ls_candidates {
         for &lt in &lt_candidates {
+            let trace_h = trace_hat_ols(p_total) * df.share(ls, lt);
             if let Some(gcv) = eval_gcv_candidate(
                 ls, lt, m1, m2, p_total, m_total, &beta_ols, design, data, trace_h,
             ) {
@@ -409,7 +449,7 @@ fn select_lambdas_gcv(
         }
     }
 
-    (best_ls, best_lt)
+    Ok((best_ls, best_lt))
 }
 
 // ---------------------------------------------------------------------------
@@ -509,13 +549,12 @@ fn apply_2d_smoothing(
 ///
 /// # Limits of the penalty
 ///
-/// The penalty of this function has three faults. It is kept because a correction changes results.
-/// Use [`fosr_2d_argvals_penalty`], which has none of them, for any smoothing.
-/// * It uses the index of the points, not the values of `grid`.
-/// * It expects the points in another order than `data`. With `m1 == m2`, `lambda_s` smooths along t
-///   and `lambda_t` along s. With `m1 != m2`, points are smoothed together that are not neighbours.
-/// * GCV does not count that smoothing uses fewer degrees of freedom, so a negative value always
-///   selects 0, that is no smoothing.
+/// The penalty uses the index of the points, not the values of `grid`: it is the sum of the squared
+/// second differences between neighbouring points, whatever their distance. A given `lambda_s` or
+/// `lambda_t` therefore smooths less on a finer grid. On an uneven grid a large value gives straight lines
+/// in the index. [`fosr_2d_argvals_penalty`] does not have this limit.
+///
+/// A negative value is selected by GCV from 0 and values between 1e-6 and 1000.
 ///
 /// # Errors
 ///
@@ -588,7 +627,7 @@ pub fn fosr_2d(
     let (lambda_s_final, lambda_t_final) = if fix_ls.is_some() && fix_lt.is_some() {
         (lambda_s, lambda_t)
     } else {
-        select_lambdas_gcv(&xtx, &xty, &design, data, m1, m2, fix_ls, fix_lt)
+        select_lambdas_gcv(&xtx, &xty, &design, data, m1, m2, fix_ls, fix_lt)?
     };
 
     // ---- Step 3: Smooth coefficient surfaces ----
@@ -609,7 +648,7 @@ pub fn fosr_2d(
 
     // ---- Step 4: Compute diagnostics ----
 
-    Ok(assemble_fosr_2d_result(
+    let mut result = assemble_fosr_2d_result(
         data,
         &design,
         &xtx,
@@ -617,7 +656,13 @@ pub fn fosr_2d(
         lambda_s_final,
         lambda_t_final,
         grid,
-    ))
+    );
+    if lambda_s_final != 0.0 || lambda_t_final != 0.0 {
+        let df = SmoothingDf::new(m1, m2)?.share(lambda_s_final, lambda_t_final);
+        let trace_h = trace_hat_ols(p_total) * df;
+        result.gcv = compute_gcv(&result.residuals, trace_h);
+    }
+    Ok(result)
 }
 
 /// Assemble a [`Fosr2dResult`] from the smoothed coefficients (row 0 is the intercept).
@@ -676,7 +721,7 @@ fn assemble_fosr_2d_result(
 /// [`fosr_2d`] with a roughness penalty that uses the values of `grid`: the integrals of the squared
 /// second derivatives.
 ///
-/// [`fosr_2d`] takes a grid, but its penalty uses only the number of points: it takes second
+/// [`fosr_2d`] takes a grid, but its penalty does not use its values: it takes second
 /// differences between neighbouring points, whatever their distance. This function fits the
 /// coefficient surfaces by least squares at every point, as [`fosr_2d`], and smooths each surface
 /// `b(s, t)`, also the intercept, by minimising
