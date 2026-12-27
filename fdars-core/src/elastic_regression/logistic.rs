@@ -2,13 +2,14 @@
 
 use crate::alignment::{dp_alignment_core, srsf_transform};
 use crate::grid::{fpca_weights, validate_argvals};
-use crate::linalg::check_finite_input;
+use crate::linalg::{check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use crate::new_data::NO_LABEL;
+use crate::utility::check_not_negative;
+use nalgebra::{DMatrix, DVector};
 
 use super::{
-    align_new_curves, apply_warps_to_srsfs, beta_converged, init_identity_warps,
-    srsf_fitted_values, ElasticConfig,
+    align_new_curves, apply_warps_to_srsfs, init_identity_warps, srsf_fitted_values, ElasticConfig,
 };
 
 /// Result of elastic logistic regression.
@@ -26,7 +27,7 @@ pub struct ElasticLogisticResult {
     pub predicted_classes: Vec<usize>,
     /// Classification accuracy.
     pub accuracy: f64,
-    /// Logistic loss.
+    /// Mean logistic loss of the training curves plus the penalty `lambda / 2 * ∫ β(t)² dt`.
     pub loss: f64,
     /// Final warping functions (n × m).
     pub gammas: FdMatrix,
@@ -34,6 +35,11 @@ pub struct ElasticLogisticResult {
     pub aligned_srsfs: FdMatrix,
     /// Number of iterations used.
     pub n_iter: usize,
+    /// Whether the last iteration changed β by less than `tol` (relative to its L2 norm). If not, the
+    /// warps were still changing after `max_iter` iterations. In both cases α and β minimise the
+    /// criterion for the returned warps. `false` in a result saved by a version without this field.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub converged: bool,
     /// SRSFs of the unaligned training curves (n × m). Predictions use them to find the training curve
     /// closest to a new one. `None` in a result saved by a version without this field: predictions
     /// then fail (`try_*`) or give NaN, and the model has to be fitted again.
@@ -57,23 +63,47 @@ pub(crate) fn check_sign_labels(y: &[i8]) -> Result<(), crate::FdarError> {
 
 /// Elastic logistic regression for binary classification.
 ///
-/// Labels should be -1 or 1. Uses gradient descent with Armijo line search.
+/// Labels should be -1 or 1. Alternates between two steps until β no longer changes:
+///
+/// 1. With fixed warps, α and β minimise `mean_i log(1 + exp(-y_i η_i)) + lambda / 2 ∫ β(t)² dt` with
+///    `η_i = α + ∫ β(t) q_i(t) dt`, where `q_i` are the aligned SRSFs. This has one solution, which
+///    Newton's method finds up to rounding.
+/// 2. Each curve is warped so that `y_i η_i` is as large as possible, which uses its label.
+///
+/// The integrals make the result independent of the number of points (up to the accuracy of the grid)
+/// and of the unit of time.
+///
+/// # Curves that can be separated
+///
+/// Because the warps use the labels, the two classes can nearly always be separated. Without a penalty
+/// the criterion then has no minimum: β would grow without limit. The penalty is therefore at least 1e-8
+/// times the mean squared L2 norm of the SRSFs, also for `lambda = 0`. This gives probabilities within
+/// about 1e-6 of 0 and 1, with β close to the direction of the widest margin. If all labels are the same,
+/// β is 0 and all probabilities are within 1e-6 of that class.
+///
+/// As for [`elastic_regression`](super::elastic_regression()), the fit of the training curves says little about
+/// new curves.
 ///
 /// # Arguments
 /// * `data` — Functional data (n × m)
 /// * `y` — Binary labels (-1 or 1), length n
 /// * `argvals` — Evaluation points (length m)
-/// * `ncomp_beta` — Number of B-spline basis functions for β
-/// * `lambda` — Roughness penalty on β
+/// * `ncomp_beta` — Not used: β has a value at each evaluation point, not a basis
+/// * `lambda` — Penalty on the size of β, `lambda / 2 * ∫ β(t)² dt`; not on its roughness. The
+///   warps get the penalty `lambda / 100 * ∫ (γ'(s) - 1)² ds` over the domain scaled to length 1, relative to
+///   SRSFs of norm 1. Up to version 0.51 the penalty was the sum of `β(t_j)²` over the points: the old
+///   `lambda` corresponds to `lambda * (m - 1) / L` on an even grid over a domain of length `L`.
 /// * `max_iter` — Maximum iterations
-/// * `tol` — Convergence tolerance
+/// * `tol` — Convergence tolerance for the relative change of β
 ///
 /// # Errors
 ///
 /// Returns [`crate::FdarError::InvalidDimension`] if `n < 2`, `m < 2`,
 /// `y.len() != n`, or `argvals.len() != m`.
 /// Returns [`crate::FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not
-/// strictly increasing, or a label is not -1 or 1.
+/// strictly increasing, a label is not -1 or 1, or `lambda` is negative or not finite.
+/// Returns [`crate::FdarError::ComputationFailed`] if the SRSFs overflow or a linear system cannot be
+/// solved.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_logistic(
     data: &FdMatrix,
@@ -102,6 +132,7 @@ pub fn elastic_logistic(
     validate_argvals(argvals, m)?;
     check_finite_input(data.as_slice(), "data")?;
     check_sign_labels(y)?;
+    check_not_negative(lambda, "lambda")?;
 
     let weights = fpca_weights(argvals);
     let q_all = srsf_transform(data, argvals);
@@ -109,51 +140,26 @@ pub fn elastic_logistic(
     let mut beta = vec![0.0; m];
     let mut alpha = 0.0;
     let mut n_iter = 0;
+    let mut converged = false;
 
-    for iter in 0..max_iter {
-        n_iter = iter + 1;
-
+    while n_iter < max_iter && !converged {
+        n_iter += 1;
         let q_aligned = apply_warps_to_srsfs(&q_all, &gammas, argvals);
-        let (grad_a, grad_beta, prob) =
-            logistic_gradients(&q_aligned, &beta, &weights, alpha, y, lambda);
-
-        let loss_current = logistic_loss(&prob, y, &beta, lambda);
-        let grad_norm_sq: f64 = grad_a * grad_a + grad_beta.iter().map(|&g| g * g).sum::<f64>();
-
-        let step = armijo_line_search_logistic(
-            &q_aligned,
-            alpha,
-            &beta,
-            grad_a,
-            &grad_beta,
-            &weights,
-            y,
-            lambda,
-            loss_current,
-            grad_norm_sq,
-        );
-
-        let beta_new: Vec<f64> = beta
-            .iter()
-            .zip(grad_beta.iter())
-            .map(|(&b, &g)| b - step * g)
-            .collect();
-        let alpha_new = alpha - step * grad_a;
-
-        if beta_converged(&beta_new, &beta, tol) && iter > 0 {
-            beta = beta_new;
-            alpha = alpha_new;
-            break;
-        }
-
-        beta = beta_new;
+        let (alpha_new, beta_new) = fit_fixed_warps(&q_aligned, &weights, y, lambda)?;
+        converged = n_iter > 1 && relative_change(&beta_new, &beta, &weights) < tol;
         alpha = alpha_new;
-
-        update_logistic_warps(&mut gammas, &q_all, &beta, y, argvals, lambda * 0.01);
+        beta = beta_new;
+        if !converged && beta.iter().any(|&b| b != 0.0) {
+            update_logistic_warps(&mut gammas, &q_all, &beta, &weights, y, argvals, lambda);
+        }
     }
 
     // Final predictions
     let aligned_srsfs = apply_warps_to_srsfs(&q_all, &gammas, argvals);
+    if n_iter > 0 && !converged {
+        // The last warps are newer than beta.
+        (alpha, beta) = fit_fixed_warps(&aligned_srsfs, &weights, y, lambda)?;
+    }
     let (probabilities, predicted_classes, accuracy, loss) =
         compute_logistic_predictions(&aligned_srsfs, &beta, &weights, alpha, y, lambda);
 
@@ -167,6 +173,7 @@ pub fn elastic_logistic(
         gammas,
         aligned_srsfs,
         n_iter,
+        converged,
         training_srsfs: Some(q_all),
         argvals: Some(argvals.to_vec()),
     })
@@ -348,7 +355,7 @@ pub struct ElasticMultinomialResult {
 /// Elastic multinomial logistic regression for K ≥ 2 classes (one-vs-rest).
 ///
 /// Fits K binary [`elastic_logistic`] models — class *k* labelled +1, all other
-/// classes labelled −1 — using the existing SRSF/warping/IRLS machinery unchanged.
+/// classes labelled −1 — each with its own warps.
 /// Row-normalises the K sigmoid scores to obtain class posteriors.
 ///
 /// Mirrors the binary signature: labels are `&[usize]` in `0..K` (contiguous).
@@ -357,8 +364,8 @@ pub struct ElasticMultinomialResult {
 /// * `data` — Functional data (n × m)
 /// * `y` — Class labels in `0..K` (contiguous, length n)
 /// * `argvals` — Evaluation points (length m)
-/// * `ncomp_beta` — Number of B-spline basis functions for β per OvR model
-/// * `lambda` — Roughness penalty on β
+/// * `ncomp_beta` — Not used, see [`elastic_logistic`]
+/// * `lambda` — Penalty on the size of β, see [`elastic_logistic`]
 /// * `max_iter` — Maximum iterations per OvR binary fit
 /// * `tol` — Convergence tolerance
 ///
@@ -367,6 +374,7 @@ pub struct ElasticMultinomialResult {
 /// Returns [`crate::FdarError::InvalidDimension`] if `n == 0` or `y.len() != n`.
 /// Returns [`crate::FdarError::InvalidParameter`] if fewer than 2 distinct classes
 /// or the label set is not the contiguous range `0..K`.
+/// Also returns the errors of [`elastic_logistic`].
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_multinomial(
     data: &FdMatrix,
@@ -583,103 +591,203 @@ fn row_argmax_classes(values: &FdMatrix, classes: &[usize], n: usize, k: usize) 
         .collect()
 }
 
-/// Compute logistic loss with L2 penalty.
-fn logistic_loss(prob: &[f64], y: &[i8], beta: &[f64], lambda: f64) -> f64 {
-    let n = prob.len();
-    let mut loss = 0.0;
-    for i in 0..n {
-        let target = if y[i] == 1 { 1.0 } else { 0.0 };
-        let p = prob[i].clamp(1e-15, 1.0 - 1e-15);
-        loss -= target * p.ln() + (1.0 - target) * (1.0 - p).ln();
+/// `log(1 + exp(-margin))` without overflow or loss of accuracy.
+fn margin_loss(margin: f64) -> f64 {
+    if margin > 0.0 {
+        (-margin).exp().ln_1p()
+    } else {
+        margin.exp().ln_1p() - margin
     }
-    loss /= n as f64;
-    // L2 penalty
-    loss += 0.5 * lambda * beta.iter().map(|&b| b * b).sum::<f64>();
-    loss
 }
 
-/// Compute logistic gradients for α and β, returning (grad_a, grad_beta, probabilities).
-fn logistic_gradients(
+/// Mean logistic loss for the linear predictors `eta`.
+fn mean_logistic_loss(eta: &[f64], y: &[i8]) -> f64 {
+    let losses = eta
+        .iter()
+        .zip(y)
+        .map(|(e, &l)| margin_loss(e * f64::from(l)));
+    losses.sum::<f64>() / eta.len() as f64
+}
+
+/// Smallest penalty on β, relative to the mean squared norm of the aligned SRSFs. Classes that can be
+/// separated have no finite optimum without a penalty.
+const SMALLEST_PENALTY: f64 = 1e-8;
+
+/// Relative accuracy (squared) at which Newton's method takes its last step. It converges
+/// quadratically there, so this step reaches the minimum up to rounding.
+const NEWTON_TOLERANCE: f64 = 1e-12;
+
+const MAX_NEWTON_STEPS: usize = 200;
+
+/// α and β that minimise the mean logistic loss plus `lambda / 2 ∫ β²` for SRSFs with fixed warps.
+///
+/// A β orthogonal to all SRSFs only adds to the penalty, so the problem has at most as many unknowns
+/// as there are curves: the coordinates of β in the right singular vectors of the SRSFs.
+fn fit_fixed_warps(
     q_aligned: &FdMatrix,
-    beta: &[f64],
     weights: &[f64],
-    alpha: f64,
     y: &[i8],
     lambda: f64,
-) -> (f64, Vec<f64>, Vec<f64>) {
+) -> Result<(f64, Vec<f64>), crate::FdarError> {
     let (n, m) = q_aligned.shape();
-    let eta = srsf_fitted_values(q_aligned, beta, weights, alpha);
-    let prob: Vec<f64> = eta.iter().map(|&e| 1.0 / (1.0 + (-e).exp())).collect();
-
-    let mut grad_a = 0.0;
-    for i in 0..n {
-        let target = if y[i] == 1 { 1.0 } else { 0.0 };
-        grad_a += prob[i] - target;
-    }
-    grad_a /= n as f64;
-
-    let mut grad_beta = vec![0.0; m];
-    for j in 0..m {
-        for i in 0..n {
-            let target = if y[i] == 1 { 1.0 } else { 0.0 };
-            grad_beta[j] += (prob[i] - target) * q_aligned[(i, j)] * weights[j];
-        }
-        grad_beta[j] /= n as f64;
-        grad_beta[j] += lambda * beta[j];
+    let largest = q_aligned
+        .as_slice()
+        .iter()
+        .fold(0.0, |a: f64, v| a.max(v.abs()));
+    let one_class = y.iter().all(|&l| l == y[0]);
+    if largest == 0.0 || one_class {
+        return Ok((constant_log_odds(y), vec![0.0; m]));
     }
 
-    (grad_a, grad_beta, prob)
+    // Unit of the SRSFs: the root of their mean squared L2 norm.
+    let mut z = DMatrix::from_fn(n, m, |i, j| q_aligned[(i, j)] / largest * weights[j].sqrt());
+    let relative = (z.iter().map(|v| v * v).sum::<f64>() / n as f64).sqrt();
+    z /= relative;
+    let unit = relative * largest;
+    let penalty = (lambda / unit / unit).max(SMALLEST_PENALTY);
+
+    let svd = svd_checked(z, true, true, "elastic logistic SVD")?;
+    let failed = || crate::FdarError::ComputationFailed {
+        operation: "elastic logistic fit",
+        detail: "a linear system could not be solved; try a larger lambda".to_string(),
+    };
+    let (Some(u), Some(v_t)) = (svd.u, svd.v_t) else {
+        return Err(failed());
+    };
+    let scores = u * DMatrix::from_diagonal(&svd.singular_values);
+    let (alpha, theta) = penalized_logistic_newton(&scores, y, penalty).ok_or_else(failed)?;
+    let beta = v_t.tr_mul(&theta);
+    let beta = beta.iter().zip(weights).map(|(b, w)| b / w.sqrt() / unit);
+    Ok((alpha, beta.collect()))
 }
 
-/// Armijo line search for logistic regression. Returns optimal step size.
-fn armijo_line_search_logistic(
-    q_aligned: &FdMatrix,
-    alpha: f64,
-    beta: &[f64],
-    grad_a: f64,
-    grad_beta: &[f64],
-    weights: &[f64],
+/// Log-odds of class 1 without information from the curves. If only one class occurs, they stop where the
+/// probability is about 1e-7 from 0 or 1.
+fn constant_log_odds(y: &[i8]) -> f64 {
+    let ones = y.iter().filter(|&&l| l == 1).count() as f64;
+    let others = y.len() as f64 - ones;
+    (ones / others)
+        .ln()
+        .clamp(SMALLEST_PENALTY.ln(), -SMALLEST_PENALTY.ln())
+}
+
+/// Minimise `mean_i log(1 + exp(-y_i (α + x_i·θ))) + penalty / 2 |θ|²` over α and θ by Newton's method with
+/// step halving. The criterion is strictly convex if both labels occur. `None` if a system is singular.
+fn penalized_logistic_newton(
+    x: &DMatrix<f64>,
     y: &[i8],
-    lambda: f64,
-    loss_current: f64,
-    grad_norm_sq: f64,
-) -> f64 {
-    let mut step = 1.0;
-    for _ in 0..20 {
-        let alpha_trial = alpha - step * grad_a;
-        let beta_trial: Vec<f64> = beta
-            .iter()
-            .zip(grad_beta.iter())
-            .map(|(&b, &g)| b - step * g)
-            .collect();
-        let eta_trial = srsf_fitted_values(q_aligned, &beta_trial, weights, alpha_trial);
-        let prob_trial: Vec<f64> = eta_trial
-            .iter()
-            .map(|&e| 1.0 / (1.0 + (-e).exp()))
-            .collect();
-        let loss_trial = logistic_loss(&prob_trial, y, &beta_trial, lambda);
-        if loss_trial <= loss_current - 1e-4 * step * grad_norm_sq {
+    penalty: f64,
+) -> Option<(f64, DVector<f64>)> {
+    let (n, r) = x.shape();
+    let design = x.clone().insert_column(0, 1.0);
+    let criterion = |eta: &DVector<f64>, coef: &DVector<f64>| {
+        mean_logistic_loss(eta.as_slice(), y) + 0.5 * penalty * coef.rows(1, r).norm_squared()
+    };
+    let mut coef = DVector::zeros(r + 1);
+    let mut eta = DVector::zeros(n);
+    let mut current = criterion(&eta, &coef);
+    for _ in 0..MAX_NEWTON_STEPS {
+        let (gradient, hessian) = logistic_derivatives(&design, &eta, &coef, y, penalty);
+        let step = hessian.cholesky()?.solve(&gradient);
+        let decrement = gradient.dot(&step);
+        let direction = &design * &step;
+        let mut size = 1.0;
+        let mut trial = (&eta - &direction, &coef - &step);
+        let mut value = criterion(&trial.0, &trial.1);
+        // The last term allows for rounding errors of the criterion.
+        while value > current - 1e-4 * size * decrement + 1e-14 * current && size > 1e-10 {
+            size *= 0.5;
+            trial = (&eta - &direction * size, &coef - &step * size);
+            value = criterion(&trial.0, &trial.1);
+        }
+        (eta, coef) = trial;
+        let last = decrement <= NEWTON_TOLERANCE * current;
+        current = value;
+        if last {
             break;
         }
-        step *= 0.5;
     }
-    step
+    let theta = coef.rows(1, r).into_owned();
+    coef.iter()
+        .all(|c| c.is_finite())
+        .then_some((coef[0], theta))
+}
+
+/// Gradient and Hessian of the penalised mean logistic loss; the first column of `design` is 1 and its
+/// coefficient has no penalty.
+fn logistic_derivatives(
+    design: &DMatrix<f64>,
+    eta: &DVector<f64>,
+    coef: &DVector<f64>,
+    y: &[i8],
+    penalty: f64,
+) -> (DVector<f64>, DMatrix<f64>) {
+    let n = design.nrows() as f64;
+    // Probability of the wrong class, accurate also where it is tiny.
+    let wrong = |i: usize| 1.0 / (1.0 + (eta[i] * f64::from(y[i])).exp());
+    let slope = DVector::from_fn(eta.len(), |i, _| -f64::from(y[i]) * wrong(i) / n);
+    let mut gradient = design.tr_mul(&slope);
+    let mut weighted = design.clone();
+    for (i, mut row) in weighted.row_iter_mut().enumerate() {
+        row *= wrong(i) * (1.0 - wrong(i)) / n;
+    }
+    let mut hessian = design.tr_mul(&weighted);
+    for k in 1..coef.len() {
+        gradient[k] += penalty * coef[k];
+        hessian[(k, k)] += penalty;
+    }
+    (gradient, hessian)
+}
+
+/// L2 distance between `new` and `old`, relative to the norm of `old`; 0 if they are equal.
+fn relative_change(new: &[f64], old: &[f64], weights: &[f64]) -> f64 {
+    let size = old.iter().fold(0.0, |a: f64, v| a.max(v.abs()));
+    let norm = |f: &dyn Fn(usize) -> f64| {
+        let squares = (0..old.len()).map(|j| weights[j] * (f(j) / size).powi(2));
+        squares.sum::<f64>().sqrt()
+    };
+    if new == old {
+        return 0.0;
+    }
+    norm(&|j| new[j] - old[j]) / norm(&|j| old[j])
+}
+
+/// `q` divided by its Euclidean norm, and its L2 norm after that. A zero `q` stays.
+fn unit_srsf(q: &[f64], weights: &[f64]) -> (Vec<f64>, f64) {
+    let largest = q.iter().fold(0.0, |a: f64, v| a.max(v.abs()));
+    if largest == 0.0 {
+        return (q.to_vec(), 0.0);
+    }
+    let scaled = q.iter().map(|v| v / largest);
+    let norm = scaled.clone().map(|v| v * v).sum::<f64>().sqrt();
+    let unit: Vec<f64> = scaled.map(|v| v / norm).collect();
+    let l2 = unit.iter().zip(weights).map(|(v, w)| w * v * v);
+    let l2 = l2.sum::<f64>().sqrt();
+    (unit, l2)
 }
 
 /// Update warping functions for all curves in elastic logistic regression.
+///
+/// The alignment works on SRSFs with a sum of squares of 1 over the points, so the weight of its penalty
+/// would grow with their number. The factors make it a weight for SRSFs with an integral of
+/// squares of 1 over a domain of length 1.
 fn update_logistic_warps(
     gammas: &mut FdMatrix,
     q_all: &FdMatrix,
     beta: &[f64],
+    weights: &[f64],
     y: &[i8],
     argvals: &[f64],
     lambda: f64,
 ) {
     let (n, m) = q_all.shape();
+    let domain = argvals[m - 1] - argvals[0];
+    let (beta, beta_norm) = unit_srsf(beta, weights);
     for i in 0..n {
-        let qi: Vec<f64> = (0..m).map(|j| q_all[(i, j)]).collect();
+        let (qi, qi_norm) = unit_srsf(&q_all.row(i), weights);
         let beta_signed: Vec<f64> = beta.iter().map(|&b| b * f64::from(y[i])).collect();
-        let new_gam = dp_alignment_core(&beta_signed, &qi, argvals, lambda);
+        let dp_lambda = 0.01 * lambda * beta_norm * qi_norm / domain;
+        let new_gam = dp_alignment_core(&beta_signed, &qi, argvals, dp_lambda);
         for j in 0..m {
             gammas[(i, j)] = new_gam[j];
         }
@@ -708,7 +816,8 @@ fn compute_logistic_predictions(
         .filter(|(&p, &t)| p == usize::from(t == 1))
         .count() as f64
         / n as f64;
-    let loss = logistic_loss(&probabilities, y, beta, lambda);
+    let squared_norm: f64 = beta.iter().zip(weights).map(|(b, w)| w * b * b).sum();
+    let loss = mean_logistic_loss(&eta, y) + 0.5 * lambda * squared_norm;
     (probabilities, predicted_classes, accuracy, loss)
 }
 

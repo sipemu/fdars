@@ -38,7 +38,7 @@ This document maps each public regression function to the paper(s) that describe
 |----------|--------|-----------|
 | `elastic_regression` | Scalar-on-function with alignment: y = integral(q beta) dt | Tucker et al. (2014) |
 | `elastic_pcr` | Principal component regression on elastic FPCA scores | Tucker et al. (2013); Tucker et al. (2014) |
-| `elastic_logistic` | Logistic regression with alignment (Armijo line search) | Tucker et al. (2014) |
+| `elastic_logistic` | Logistic regression with alignment (Newton's method, L2 penalty on β) | Tucker et al. (2014) |
 | `scalar_on_shape` | y = h(shape) + g(amplitude) + eps (ScoSh) | Srivastava & Klassen (2016), S10.3 |
 
 ## Mixed Effects

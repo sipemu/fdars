@@ -218,7 +218,7 @@ This document maps each public function in the `alignment` and `elastic_*` modul
 
 | Function | Method | Reference |
 |----------|--------|-----------|
-| `elastic_logistic` | Logistic regression with alignment (Armijo line search) | Tucker et al. (2014) |
+| `elastic_logistic` | Logistic regression with alignment (Newton's method, L2 penalty on β) | Tucker et al. (2014) |
 
 ### Elastic Changepoint Detection
 

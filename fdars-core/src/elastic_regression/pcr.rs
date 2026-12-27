@@ -61,9 +61,18 @@ pub struct ElasticPcrResult {
 /// * `argvals` — Evaluation points (length m)
 /// * `ncomp` — Number of PCs to use
 /// * `pca_method` — Which FPCA variant to use
-/// * `lambda` — Alignment penalty (passed to karcher_mean)
+/// * `lambda` — Alignment penalty (passed to karcher_mean), see below
 /// * `max_iter` — Maximum iterations for karcher_mean
 /// * `tol` — Convergence tolerance for karcher_mean
+///
+/// # `lambda` and the number of points
+///
+/// As in fdasrvf, the alignment divides the SRSFs by the root of the sum of their squares over the
+/// points, while the penalty is an integral. The same `lambda` is therefore a stronger penalty on a finer
+/// grid, and the results on two grids differ. For the same effect on another grid keep `lambda * (m - 1)`
+/// constant: `lambda = 0.1` on 121 points corresponds to 0.067 on 181. This holds for all elastic
+/// functions that pass their `lambda` to the alignment, but not for
+/// [`elastic_logistic`](super::elastic_logistic()). With `lambda = 0` nothing has to be converted.
 ///
 /// # Errors
 ///

@@ -28,6 +28,18 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **`elastic_logistic` depended on the number of points and on the unit of time, and small curves lost their β** (GH #174).
+  - **Results change: `elastic_logistic`, and with it `elastic_multinomial` and `conformal_elastic_logistic`.** The fit was far from the minimum of its criterion after 20 iterations, and further away with more points: in one data set the accuracy
+    was 1.0, 0.75 and 0.63 with 31, 61 and 121 points, and β was far too small. For fixed warps, α and β are now the exact minimum. The same curves give the same fit in any unit of time, and nearly the same with any number of points.
+  - **`lambda` of these functions has a new scale.** The penalty was a sum over the points and is now the integral `lambda / 2 * ∫ β(t)² dt`. For the penalty you had with `lambda` on an even grid of m points over a domain of length L, use
+    `lambda * (m - 1) / L`. On [0, 1] with 101 points, 0.001 becomes 0.1. The penalty is on the size of β; the documentation called it a roughness penalty. A negative `lambda` is now an error.
+  - If the classes can be separated, there is no finite β without a penalty. A very small one is therefore always used; with `lambda = 0` the probabilities end within about 1e-6 of 0 and 1.
+  - New field `ElasticLogisticResult::converged`: false if the warps were still changing after `max_iter` iterations. `ncomp_beta` never had an effect, which is now documented.
+  - **Results change: `elastic_regression` and `scalar_on_shape` for small or large curves with `lambda = 0`.** A fixed limit removed directions that belong to the fit: for curves times 1e-6, β had 3 to 8 % of its size. The limit is now relative to
+    the curves. Ordinary results keep their bits. The exception is `lambda = 0` with nearly as many basis functions as the curves can determine, or more: β was not well determined there and can change a lot.
+  - **Results change: `scalar_on_shape` if all values of the curves are below 0.1 in absolute value**, with any `lambda`. The polynomials for the level and the shape score used a fixed ridge, which was too large for small curves: the fit of
+    curves times 0.001 had little to do with that of the original curves.
+  - `elastic_pcr` with `lambda > 0` gives different results on different grids. This is the convention of fdasrvf, and is now documented: keep `lambda * (m - 1)` constant for the same effect on another grid.
 - **Flat-topped peaks, false inflections, the place of peaks, and warps from small ψ** (GH #144, GH #174). Landmarks found before keep their bits, except as described here.
   - **Results change: `detect_landmarks` and `detect_and_register` for peaks and valleys with a flat top.** A peak was missed if its highest value occurs at two or more neighbouring points, as in
     counts, rounded or cut-off data. It is now one peak, in the middle in time between the first and the last of these points. A flat part that rises further on one side, or that reaches

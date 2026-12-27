@@ -65,7 +65,7 @@ use rayon::iter::ParallelIterator;
 pub struct ElasticConfig {
     /// Number of basis functions for the beta coefficient (for elastic_regression).
     pub ncomp_beta: usize,
-    /// Roughness penalty weight.
+    /// Penalty weight: on the roughness of β in [`elastic_regression`], on its size in [`elastic_logistic`].
     pub lambda: f64,
     /// Maximum iterations for iterative alignment.
     pub max_iter: usize,
@@ -94,7 +94,7 @@ pub struct ElasticPcrConfig {
     pub ncomp: usize,
     /// PCA method (vertical, horizontal, or joint).
     pub pca_method: PcaMethod,
-    /// Roughness penalty weight.
+    /// Alignment penalty. Its effect grows with the number of points, see [`elastic_pcr`].
     pub lambda: f64,
     /// Maximum iterations for Karcher mean.
     pub max_iter: usize,

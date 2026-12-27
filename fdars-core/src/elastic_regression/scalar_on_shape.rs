@@ -138,7 +138,10 @@ pub fn scalar_on_shape(
     // Compute mean level f0_i for each curve (amplitude component).
     let f0 = mean_levels(data, &weights);
     let domain = argvals[m - 1] - argvals[0];
-    let fit_level = |response: &[f64]| fit_level_polynomial(&f0, response, config.g_degree, domain);
+    let unit = curve_unit(data);
+    let level_unit = domain * unit;
+    let fit_level =
+        |response: &[f64]| fit_level_polynomial(&f0, response, config.g_degree, level_unit);
 
     // Build Fourier basis and penalty.
     let period = argvals[m - 1] - argvals[0];
@@ -208,7 +211,7 @@ pub fn scalar_on_shape(
                 // h: regress (y - g(f0)) on polynomial of shape_scores.
                 let g_vals_current = eval_polynomial_no_intercept(&f0, &g_coefs);
                 let h_response: Vec<f64> = subtract_fitted(y, &g_vals_current);
-                h_coefs = fit_polynomial_with_intercept(shape_scores, &h_response, *deg)?;
+                h_coefs = fit_score_polynomial(shape_scores, &h_response, *deg, unit.sqrt())?;
 
                 // g: regress (y - h(shape_scores)) on f0 powers (no intercept).
                 let h_vals = eval_polynomial_with_intercept(shape_scores, &h_coefs);
@@ -463,20 +466,14 @@ fn inner_loop(
         let phi = build_phi_matrix(&q_aligned, b_mat, weights, n, m, nbasis);
 
         // 4. Solve penalized OLS: (Phi'Phi + lambda*R)c = Phi' adjusted_y.
-        let coefs = super::regression::solve_penalized_ols(
-            &phi,
-            r_mat,
-            adjusted_y,
-            config.lambda,
-            argvals[m - 1] - argvals[0],
-        )
-        .ok_or_else(|| FdarError::ComputationFailed {
-            operation: "scalar_on_shape inner loop",
-            detail: format!(
-                "penalized OLS failed at inner iteration {}; try increasing lambda",
-                inner + 1
-            ),
-        })?;
+        let coefs = super::regression::solve_penalized_ols(&phi, r_mat, adjusted_y, config.lambda)
+            .ok_or_else(|| FdarError::ComputationFailed {
+                operation: "scalar_on_shape inner loop",
+                detail: format!(
+                    "penalized OLS failed at inner iteration {}; try increasing lambda",
+                    inner + 1
+                ),
+            })?;
 
         // 5. Reconstruct beta(t) = sum_k c_k B_k(t).
         let mut beta_new = vec![0.0; m];
@@ -596,20 +593,50 @@ fn fit_polynomial_no_intercept(x: &[f64], y: &[f64], degree: usize) -> Result<Ve
 
 /// [`fit_polynomial_no_intercept`] for the levels `f0`, which are integrals over the domain.
 ///
-/// The fit uses the mean values `f0 / domain`, because its ridge is negligible only for numbers of
-/// ordinary size. The coefficients belong to `f0`.
+/// The fit uses `f0 / unit`, because its ridge is negligible only for numbers of ordinary size. `unit` is
+/// the length of the domain times [`curve_unit`]. The coefficients belong to `f0`.
 fn fit_level_polynomial(
     f0: &[f64],
     y: &[f64],
     degree: usize,
-    domain: f64,
+    unit: f64,
 ) -> Result<Vec<f64>, FdarError> {
-    let means: Vec<f64> = f0.iter().map(|v| v / domain).collect();
+    let means: Vec<f64> = f0.iter().map(|v| v / unit).collect();
     let mut coefs = fit_polynomial_no_intercept(&means, y, degree)?;
-    let mut unit = 1.0;
+    let mut power = 1.0;
     for c in &mut coefs {
-        unit *= domain;
-        *c /= unit;
+        power *= unit;
+        *c /= power;
+    }
+    Ok(coefs)
+}
+
+/// Unit in which the levels and shape scores of small curves have ordinary size: the largest absolute
+/// value if that is below 0.1, else 1. It is not taken from the levels themselves, because these can
+/// be rounding errors.
+fn curve_unit(data: &FdMatrix) -> f64 {
+    let largest = data.as_slice().iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+    if largest > 0.0 && largest < 0.1 {
+        largest
+    } else {
+        1.0
+    }
+}
+
+/// [`fit_polynomial_with_intercept`] for shape scores, which are proportional to the root of the size of
+/// the curves. The fit uses `scores / unit`; the coefficients belong to `scores`.
+fn fit_score_polynomial(
+    scores: &[f64],
+    y: &[f64],
+    degree: usize,
+    unit: f64,
+) -> Result<Vec<f64>, FdarError> {
+    let scaled: Vec<f64> = scores.iter().map(|v| v / unit).collect();
+    let mut coefs = fit_polynomial_with_intercept(&scaled, y, degree)?;
+    let mut power = 1.0;
+    for c in coefs.iter_mut().skip(1) {
+        power *= unit;
+        *c /= power;
     }
     Ok(coefs)
 }

@@ -460,15 +460,15 @@ fn build_phi_matrix(
 /// Solve penalized OLS: (Φ'Φ + λR)c = Φ'y. `None` if the system is not finite
 /// (checked before the Cholesky step, which accepts `+Inf`) or cannot be solved.
 ///
-/// Φ'Φ is proportional to the length of the domain, `domain`, so the limit below which a singular
-/// value counts as 0 is, too. With a fixed limit, directions that belong to the fit were lost on
-/// a short domain.
+/// The limit below which a singular value counts as 0 is relative to the trace of Φ'Φ, which is
+/// proportional to the length of the domain and to the size of the curves. With a fixed limit,
+/// directions that belong to the fit were lost for short domains or small curves. The penalty does not
+/// count: a large λ must not remove the directions that it leaves free.
 pub(super) fn solve_penalized_ols(
     phi: &DMatrix<f64>,
     r_trimmed: &DMatrix<f64>,
     y_centered: &[f64],
     lambda: f64,
-    domain: f64,
 ) -> Option<Vec<f64>> {
     let y_vec = DVector::from_vec(y_centered.to_vec());
     let phi_t_phi = phi.transpose() * phi;
@@ -479,7 +479,7 @@ pub(super) fn solve_penalized_ols(
         chol.solve(&rhs)
     } else {
         let svd = svd_checked(system, true, true, "penalized OLS SVD").ok()?;
-        svd.solve(&rhs, 1e-10 * domain).ok()?
+        svd.solve(&rhs, 1e-11 * phi_t_phi.trace()).ok()?
     };
     Some(coefs.iter().copied().collect())
 }
@@ -537,8 +537,7 @@ fn regression_iteration_step(
     let q_aligned = apply_warps_to_srsfs(q_all, gammas, argvals);
     let phi = build_phi_matrix(&q_aligned, b_mat, weights, n, m, actual_nbasis);
     let y_centered: Vec<f64> = y.iter().map(|&yi| yi - alpha).collect();
-    let domain = argvals[m - 1] - argvals[0];
-    let coefs = solve_penalized_ols(&phi, r_trimmed, &y_centered, lambda, domain)?;
+    let coefs = solve_penalized_ols(&phi, r_trimmed, &y_centered, lambda)?;
     let beta_new = reconstruct_beta_from_coefs(&coefs, b_mat, m, actual_nbasis);
     let alpha_new = compute_alpha_from_residuals(&q_aligned, &beta_new, weights, y);
     Some((beta_new, alpha_new))

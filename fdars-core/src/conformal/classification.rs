@@ -378,7 +378,8 @@ pub fn conformal_logistic_with_argvals(
 ///
 /// Refits [`elastic_logistic`] on the proper-training subset and predicts the calibration and test curves
 /// with [`try_predict_elastic_logistic`]: each gets the warp of the proper-training curve closest to
-/// it, and the labels of the calibration curves are not used for the alignment.
+/// it, and the labels of the calibration curves are not used for the alignment. `lambda` is the penalty of
+/// [`elastic_logistic`], whose documentation has the conversion from versions up to 0.51.
 ///
 /// # Errors
 ///
@@ -386,8 +387,8 @@ pub fn conformal_logistic_with_argvals(
 /// `test_data` is empty, `y` length differs from the number of rows in `data`,
 /// `data` and `test_data` have different numbers of columns, or `argvals` does not match them.
 /// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1), a value of
-/// `data` or `test_data` is not finite, `argvals` is not finite and strictly increasing, or a label
-/// is not -1 or 1.
+/// `data` or `test_data` is not finite, `argvals` is not finite and strictly increasing, a label
+/// is not -1 or 1, or `lambda` is negative or not finite.
 /// Returns [`FdarError::ComputationFailed`] if the `elastic_logistic` fitting fails.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conformal_elastic_logistic(
