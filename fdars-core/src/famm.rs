@@ -39,10 +39,33 @@ pub struct FmmResult {
     pub residuals: FdMatrix,
     /// Variance of random effects at each time point (length m)
     pub random_variance: Vec<f64>,
-    /// Residual variance estimate
+    /// Residual variance of the scores, mean over the components, divided by `m - 1`. It gets smaller when
+    /// the same curves are sampled at more points; see [`sigma2_eps_l2`](Self::sigma2_eps_l2).
     pub sigma2_eps: f64,
-    /// Random effect variance estimate (per-component)
+    /// Random effect variance of the scores (per component), divided by `m - 1`. It gets smaller when the
+    /// same curves are sampled at more points; see [`sigma2_u_l2`](Self::sigma2_u_l2).
     pub sigma2_u: Vec<f64>,
+    /// Variance of the random effects on the L² scale, per component: `sigma2_u_l2[k]` estimates the
+    /// variance of `∫ b_i(t) φ_k(t) dt` between subjects, with the component φ_k scaled to
+    /// `∫ φ_k² = 1`. It is `sigma2_u[k] * (m - 1)`.
+    ///
+    /// The random effects are smooth functions, so this does not depend on the number and spacing of
+    /// the points, apart from the error of the integration. The sum over k is the part of
+    /// `∫ Var b_i(t) dt` that lies in the components. The unit is that of the squared curves times that of t.
+    pub sigma2_u_l2: Vec<f64>,
+    /// Residual variance on the L² scale: the mean over the components of the variance of
+    /// `∫ ε_ij(t) φ_k(t) dt`. It is `sigma2_eps * (m - 1)`.
+    ///
+    /// What this means depends on the residuals ε_ij(t):
+    /// * Smooth functions that differ from curve to curve: the value does not depend on the number and
+    ///   spacing of the points, like `sigma2_u_l2`. It does depend on `ncomp`, because it is a mean
+    ///   over the components, not a sum.
+    /// * Independent errors at each point, with variance σ²: such errors average out in the integral, so
+    ///   the value is not σ². It is about `σ² L / (m - 1)` on an even grid of length L, and decreases with more
+    ///   points. No integral of such errors is independent of the grid. The mean square of
+    ///   `residuals` over all points estimates σ², up to the degrees of freedom.
+    /// * Both together: the sum of the two.
+    pub sigma2_eps_l2: f64,
     /// Number of FPC components used
     pub ncomp: usize,
     /// Number of subjects
@@ -110,7 +133,7 @@ pub fn fmm(
 /// [`fmm`] for curves observed on the grid `argvals`.
 ///
 /// `sigma2_u` and `sigma2_eps` keep the scale of [`fmm`]: the variances of the L² scores divided by
-/// `m - 1`.
+/// `m - 1`. `sigma2_u_l2` and `sigma2_eps_l2` are not divided and can be compared between grids.
 ///
 /// `argvals` are the m evaluation points; the other arguments are those of [`fmm`],
 /// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
@@ -204,6 +227,7 @@ pub fn fmm_with_argvals(
         .map(|&sv| sv * sv / n_total as f64)
         .collect();
 
+    let (sigma2_u_l2, sigma2_eps_l2) = l2_variances(&sigma2_u, sigma2_eps, m);
     Ok(FmmResult {
         mean_function: fpca.mean,
         beta_functions,
@@ -213,6 +237,8 @@ pub fn fmm_with_argvals(
         random_variance,
         sigma2_eps,
         sigma2_u,
+        sigma2_u_l2,
+        sigma2_eps_l2,
         ncomp: k,
         n_subjects,
         eigenvalues,
@@ -240,6 +266,16 @@ struct ComponentResults {
     u_hat: Vec<Vec<f64>>, // u_hat[i][k] = random effect for subject i, component k
     sigma2_u: Vec<f64>,   // per-component random effect variance
     sigma2_eps: f64,      // average residual variance across components
+}
+
+/// The variances `sigma2_u` and `sigma2_eps` of `m` points on the L² scale: without the factor
+/// `1 / (m - 1)` of [`fit_all_components`].
+fn l2_variances(sigma2_u: &[f64], sigma2_eps: f64, m: usize) -> (Vec<f64>, f64) {
+    let factor = (m - 1).max(1) as f64;
+    (
+        sigma2_u.iter().map(|v| v * factor).collect(),
+        sigma2_eps * factor,
+    )
 }
 
 /// Fit scalar mixed models for all FPC components (parallelized across components).
@@ -1118,10 +1154,39 @@ pub struct DenseFlmmResult {
     /// Each per-component model operates on L²-normalized scores; this average
     /// is on the normalized scale and is not directly comparable to the marginal
     /// residual variance `σ²_ε` from R's `lmer()`. See the struct-level
-    /// parametrization note.
+    /// parametrization note. It is divided by `m - 1`, so it gets smaller when the same curves are
+    /// sampled at more points; see [`sigma2_eps_l2`](Self::sigma2_eps_l2).
     pub sigma2_eps: f64,
-    /// Random-intercept variance per FPC component (length k)
+    /// Random-intercept variance per FPC component (length k), divided by `m - 1` like `sigma2_eps`;
+    /// see [`sigma2_u_l2`](Self::sigma2_u_l2).
     pub sigma2_u: Vec<f64>,
+    /// Variance of the random effects on the L² scale, per component: `sigma2_u_l2[k]` estimates the
+    /// variance of `∫ b_i(t) φ_k(t) dt` between subjects, with the component φ_k scaled to
+    /// `∫ φ_k² = 1`. It is `sigma2_u[k] * (m - 1)`.
+    ///
+    /// The random effects are smooth functions, so this does not depend on the number and spacing of
+    /// the points, apart from the error of the integration. The sum over k is the part of
+    /// `∫ Var b_i(t) dt` that lies in the components. The unit is that of the squared curves times that of t.
+    ///
+    /// Empty in a result that an older version of the crate has serialized.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub sigma2_u_l2: Vec<f64>,
+    /// Residual variance on the L² scale: the mean over the components of the variance of
+    /// `∫ ε_ij(t) φ_k(t) dt`. It is `sigma2_eps * (m - 1)`.
+    ///
+    /// What this means depends on the residuals ε_ij(t):
+    /// * Smooth functions that differ from curve to curve: the value does not depend on the number and
+    ///   spacing of the points, like `sigma2_u_l2`. It does depend on `ncomp`, because it is a mean
+    ///   over the components, not a sum.
+    /// * Independent errors at each point, with variance σ²: such errors average out in the integral, so
+    ///   the value is not σ². It is about `σ² L / (m - 1)` on an even grid of length L, and decreases with more
+    ///   points. No integral of such errors is independent of the grid. The mean square of
+    ///   `residuals` over all points estimates σ², up to the degrees of freedom.
+    /// * Both together: the sum of the two.
+    ///
+    /// NaN in a result that an older version of the crate has serialized.
+    #[cfg_attr(feature = "serde", serde(default = "missing_variance"))]
+    pub sigma2_eps_l2: f64,
     /// Random-slope variance per FPC component (zero-filled when `random_slopes = false`)
     pub sigma2_slope: Vec<f64>,
     /// Number of FPC components actually used
@@ -1134,6 +1199,11 @@ pub struct DenseFlmmResult {
     pub n_iter: usize,
     /// `true` if all component models converged before `config.max_iter`
     pub converged: bool,
+}
+
+#[cfg(feature = "serde")]
+fn missing_variance() -> f64 {
+    f64::NAN
 }
 
 /// Unpack per-component REML-EM results into aggregate coefficient arrays.
@@ -1243,7 +1313,7 @@ pub fn dense_flmm(
 /// [`dense_flmm`] for curves observed on the grid `argvals`.
 ///
 /// `sigma2_u` and `sigma2_eps` keep the scale of [`dense_flmm`]: the variances of the L² scores divided by
-/// `m - 1`.
+/// `m - 1`. `sigma2_u_l2` and `sigma2_eps_l2` are not divided and can be compared between grids.
 ///
 /// `argvals` are the m evaluation points; the other arguments are those of [`dense_flmm`],
 /// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
@@ -1358,6 +1428,7 @@ pub fn dense_flmm_with_argvals(
     // sigma2_slope is always zero-filled (random-slope estimation not yet implemented)
     let sigma2_slope = vec![0.0; k];
 
+    let (sigma2_u_l2, sigma2_eps_l2) = l2_variances(&sigma2_u, sigma2_eps, m);
     Ok(DenseFlmmResult {
         mean_function: fpca.mean,
         beta_functions,
@@ -1367,6 +1438,8 @@ pub fn dense_flmm_with_argvals(
         random_variance,
         sigma2_eps,
         sigma2_u,
+        sigma2_u_l2,
+        sigma2_eps_l2,
         sigma2_slope,
         ncomp: k,
         n_subjects,

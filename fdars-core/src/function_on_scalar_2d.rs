@@ -13,12 +13,16 @@
 //! # Methods
 //!
 //! - [`fosr_2d`]: Penalized 2D FOSR with anisotropic smoothing
+//! - [`fosr_2d_argvals_penalty`]: The same with a penalty that uses the values of the grid
 //! - [`predict_fosr_2d`]: Predict new surfaces from a fitted model
 
+use crate::curvature_penalty::{lambda_candidates, SurfaceSmoother};
 use crate::error::FdarError;
 use crate::function_on_scalar::{
-    build_fosr_design, compute_xty_matrix, penalty_matrix, pointwise_r_squared,
+    build_fosr_design, check_lambda, compute_xty_matrix, domain_gcv, penalty_matrix,
+    pointwise_r_squared,
 };
+use crate::grid::validate_points;
 use crate::linalg::{cholesky_factor, cholesky_forward_back, compute_xtx};
 use crate::matrix::FdMatrix;
 
@@ -503,6 +507,16 @@ fn apply_2d_smoothing(
 /// * `lambda_s` - Smoothing parameter in the s-direction (negative = GCV)
 /// * `lambda_t` - Smoothing parameter in the t-direction (negative = GCV)
 ///
+/// # Limits of the penalty
+///
+/// The penalty of this function has three faults. It is kept because a correction changes results.
+/// Use [`fosr_2d_argvals_penalty`], which has none of them, for any smoothing.
+/// * It uses the index of the points, not the values of `grid`.
+/// * It expects the points in another order than `data`. With `m1 == m2`, `lambda_s` smooths along t
+///   and `lambda_t` along s. With `m1 != m2`, points are smoothed together that are not neighbours.
+/// * GCV does not count that smoothing uses fewer degrees of freedom, so a negative value always
+///   selects 0, that is no smoothing.
+///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data.ncols() != grid.total()`,
@@ -552,7 +566,7 @@ pub fn fosr_2d(
     lambda_s: f64,
     lambda_t: f64,
 ) -> Result<Fosr2dResult, FdarError> {
-    let (n, p, m_total) = validate_fosr_2d_inputs(data, predictors, grid)?;
+    let (n, _, m_total) = validate_fosr_2d_inputs(data, predictors, grid)?;
     let m1 = grid.m1();
     let m2 = grid.m2();
 
@@ -595,7 +609,31 @@ pub fn fosr_2d(
 
     // ---- Step 4: Compute diagnostics ----
 
-    let (fitted, residuals) = compute_fitted_residuals(&design, &beta_smooth, data);
+    Ok(assemble_fosr_2d_result(
+        data,
+        &design,
+        &xtx,
+        &beta_smooth,
+        lambda_s_final,
+        lambda_t_final,
+        grid,
+    ))
+}
+
+/// Assemble a [`Fosr2dResult`] from the smoothed coefficients (row 0 is the intercept).
+fn assemble_fosr_2d_result(
+    data: &FdMatrix,
+    design: &FdMatrix,
+    xtx: &[f64],
+    beta_smooth: &FdMatrix,
+    lambda_s: f64,
+    lambda_t: f64,
+    grid: &Grid2d,
+) -> Fosr2dResult {
+    let (n, m_total) = data.shape();
+    let p_total = design.ncols();
+    let p = p_total - 1;
+    let (fitted, residuals) = compute_fitted_residuals(design, beta_smooth, data);
 
     let r_squared_pointwise = pointwise_r_squared(data, &fitted);
     let r_squared = if m_total > 0 {
@@ -607,7 +645,7 @@ pub fn fosr_2d(
     let trace_h = trace_hat_ols(p_total);
     let gcv = compute_gcv(&residuals, trace_h);
 
-    let beta_se = compute_beta_se_2d(&xtx, &residuals, p_total, n);
+    let beta_se = compute_beta_se_2d(xtx, &residuals, p_total, n);
 
     // Extract intercept (row 0 of beta_smooth)
     let intercept: Vec<f64> = (0..m_total).map(|g| beta_smooth[(0, g)]).collect();
@@ -620,7 +658,7 @@ pub fn fosr_2d(
         }
     }
 
-    Ok(Fosr2dResult {
+    Fosr2dResult {
         intercept,
         beta: beta_out,
         fitted,
@@ -628,11 +666,140 @@ pub fn fosr_2d(
         r_squared_pointwise,
         r_squared,
         beta_se,
-        lambda_s: lambda_s_final,
-        lambda_t: lambda_t_final,
+        lambda_s,
+        lambda_t,
         gcv,
         grid: grid.clone(),
-    })
+    }
+}
+
+/// [`fosr_2d`] with a roughness penalty that uses the values of `grid`: the integrals of the squared
+/// second derivatives.
+///
+/// [`fosr_2d`] takes a grid, but its penalty uses only the number of points: it takes second
+/// differences between neighbouring points, whatever their distance. This function fits the
+/// coefficient surfaces by least squares at every point, as [`fosr_2d`], and smooths each surface
+/// `b(s, t)`, also the intercept, by minimising
+/// ```text
+/// ∬ (b − β)² ds dt  +  λ_s ∬ (∂²β/∂s²)² ds dt  +  λ_t ∬ (∂²β/∂t²)² ds dt
+/// ```
+/// So the same `lambda_s` and `lambda_t` give the same surfaces on a coarse, a fine and an uneven grid,
+/// apart from the error of the integration. `lambda_s` acts along `argvals_s` and `lambda_t` along
+/// `argvals_t`.
+///
+/// `lambda_s` has the units of s⁴ and `lambda_t` those of t⁴. In contrast to
+/// [`fosr_with_argvals`](crate::function_on_scalar::fosr_with_argvals) they do not contain the
+/// size of the predictors.
+///
+/// A negative value is selected by GCV, from 0 and one value per factor of 10. The degrees of freedom
+/// are those of the smoothed fit.
+///
+/// In [`Fosr2dResult`], `r_squared` and `gcv` are means over the domain instead of means over the
+/// points. `beta_se` are the standard errors without smoothing, as in [`fosr_2d`].
+///
+/// # Errors
+///
+/// In addition to the errors of [`fosr_2d`], returns [`FdarError::InvalidParameter`] if a grid is not
+/// finite and strictly increasing, or if `lambda_s` or `lambda_t` is not finite.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::function_on_scalar_2d::{fosr_2d_argvals_penalty, Grid2d};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let s: Vec<f64> = (0..12).map(|i| (i as f64 / 11.0).powi(2)).collect();
+/// let t: Vec<f64> = (0..9).map(|j| j as f64 / 8.0).collect();
+/// let grid = Grid2d::new(s, t);
+/// let predictors =
+///     FdMatrix::from_column_major((0..10).map(|i| ((i * 7) % 10) as f64).collect(), 10, 1).unwrap();
+/// // beta(s, t) = s + 2 t has no roughness: it is kept, however large the penalty is.
+/// let mut data = FdMatrix::zeros(10, grid.total());
+/// for g in 0..grid.total() {
+///     let beta = grid.argvals_s[g % 12] + 2.0 * grid.argvals_t[g / 12];
+///     for i in 0..10 {
+///         data[(i, g)] = predictors[(i, 0)] * beta;
+///     }
+/// }
+/// let fit = fosr_2d_argvals_penalty(&data, &predictors, &grid, 1e3, 1e3).unwrap();
+/// assert!((fit.beta_surface(0)[(11, 8)] - 3.0).abs() < 1e-6);
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fosr_2d_argvals_penalty(
+    data: &FdMatrix,
+    predictors: &FdMatrix,
+    grid: &Grid2d,
+    lambda_s: f64,
+    lambda_t: f64,
+) -> Result<Fosr2dResult, FdarError> {
+    let (n, _, m_total) = validate_fosr_2d_inputs(data, predictors, grid)?;
+    validate_points(&grid.argvals_s, grid.m1(), "argvals_s")?;
+    validate_points(&grid.argvals_t, grid.m2(), "argvals_t")?;
+    check_lambda(lambda_s, "lambda_s")?;
+    check_lambda(lambda_t, "lambda_t")?;
+
+    let design = build_fosr_design(predictors, n);
+    let xtx = compute_xtx(&design);
+    let xty = compute_xty_matrix(&design, data);
+    let l_xtx = cholesky_factor(&xtx, design.ncols())?;
+    let beta_ols = compute_ols_beta(&l_xtx, &xty, design.ncols(), m_total);
+    let smoother = SurfaceSmoother::new(&grid.argvals_s, &grid.argvals_t)?;
+
+    let gcv = |residuals: &FdMatrix, lambda_s: f64, lambda_t: f64| {
+        let trace_h = trace_hat_ols(design.ncols()) * smoother.mean_leverage(lambda_s, lambda_t);
+        domain_gcv(residuals, trace_h, |v| smoother.domain_mean(v))
+    };
+    let mut best = (lambda_s, lambda_t);
+    if lambda_s < 0.0 || lambda_t < 0.0 {
+        best = (lambda_s.max(0.0), lambda_t.max(0.0));
+        let mut best_gcv = f64::INFINITY;
+        for ls in candidates_or_fixed(lambda_s, &grid.argvals_s) {
+            for lt in candidates_or_fixed(lambda_t, &grid.argvals_t) {
+                let beta = smooth_surfaces(&beta_ols, &smoother, ls, lt);
+                let value = gcv(&compute_fitted_residuals(&design, &beta, data).1, ls, lt);
+                if value < best_gcv {
+                    (best, best_gcv) = ((ls, lt), value);
+                }
+            }
+        }
+    }
+
+    let (lambda_s, lambda_t) = best;
+    let beta = smooth_surfaces(&beta_ols, &smoother, lambda_s, lambda_t);
+    let mut result = assemble_fosr_2d_result(data, &design, &xtx, &beta, lambda_s, lambda_t, grid);
+    result.r_squared = smoother.domain_mean(&result.r_squared_pointwise);
+    result.gcv = gcv(&result.residuals, lambda_s, lambda_t);
+    Ok(result)
+}
+
+/// `[lambda]`, or the candidates for GCV if `lambda` is negative.
+fn candidates_or_fixed(lambda: f64, argvals: &[f64]) -> Vec<f64> {
+    if lambda >= 0.0 {
+        return vec![lambda];
+    }
+    let mut candidates = vec![0.0];
+    candidates.extend(lambda_candidates(argvals, 1));
+    candidates
+}
+
+/// Smooth each row of `beta`, a surface on the grid of `smoother`.
+fn smooth_surfaces(
+    beta: &FdMatrix,
+    smoother: &SurfaceSmoother,
+    lambda_s: f64,
+    lambda_t: f64,
+) -> FdMatrix {
+    if lambda_s == 0.0 && lambda_t == 0.0 {
+        return beta.clone();
+    }
+    let mut smooth = FdMatrix::zeros(beta.nrows(), beta.ncols());
+    for j in 0..beta.nrows() {
+        let surface = smoother.apply(&beta.row(j), lambda_s, lambda_t);
+        for (g, v) in surface.into_iter().enumerate() {
+            smooth[(j, g)] = v;
+        }
+    }
+    smooth
 }
 
 /// Predict functional surfaces for new observations.

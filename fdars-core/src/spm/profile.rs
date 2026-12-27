@@ -38,7 +38,7 @@
 //!   Stanford University Press, Ch. 6 (profile monitoring).
 
 use crate::error::FdarError;
-use crate::function_on_scalar::{fosr, FosrResult};
+use crate::function_on_scalar::{fosr, fosr_with_argvals, FosrResult};
 use crate::grid::{relative_cell_widths, unit_grid};
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
@@ -63,7 +63,9 @@ use crate::spm::stats::hotelling_t2;
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ProfileMonitorConfig {
-    /// FOSR smoothing parameter (default 1e-4).
+    /// FOSR smoothing parameter (default 1e-4), for the penalty of the chart: that of
+    /// [`fosr`] in [`profile_phase1`], that of [`fosr_with_argvals`] in
+    /// [`profile_phase1_argvals_penalty`]. The two have different scales.
     pub fosr_lambda: f64,
     /// Number of principal components for beta-function FPCA (default 3).
     /// Typically 2--5 suffices since coefficient functions are smoother than
@@ -133,6 +135,9 @@ pub struct ProfileChart {
     pub config: ProfileMonitorConfig,
     /// Evaluation points of the response curves (length m).
     pub argvals: Vec<f64>,
+    /// Whether the coefficient functions are fitted with [`fosr_with_argvals`], as in
+    /// [`profile_phase1_argvals_penalty`], instead of [`fosr`]. [`profile_monitor`] does the same.
+    pub argvals_penalty: bool,
 }
 
 /// Result of Phase II profile monitoring.
@@ -159,6 +164,9 @@ pub struct ProfileMonitorResult {
 ///
 /// When `step_size > window_size`, windows do not overlap and some observations
 /// fall between windows (not monitored).
+///
+/// The regression is [`fosr`], whose penalty depends on the number and spacing of the points. With a
+/// `fosr_lambda` that has an effect, use [`profile_phase1_argvals_penalty`].
 ///
 /// # Arguments
 /// * `y_curves` - Response functional data (n × m)
@@ -197,13 +205,91 @@ pub fn profile_phase1(
     argvals: &[f64],
     config: &ProfileMonitorConfig,
 ) -> Result<ProfileChart, FdarError> {
+    build_chart(y_curves, predictors, argvals, config, false)
+}
+
+/// [`profile_phase1`] with the roughness penalty of [`fosr_with_argvals`]: the integral of the squared
+/// second derivative of the coefficient functions.
+///
+/// The penalty of [`profile_phase1`] uses differences between neighbouring points, whatever their
+/// distance. With the one used here, the same `config.fosr_lambda` gives the same T² on a coarse, a fine
+/// and an uneven grid, apart from the error of the integration.
+///
+/// `config.fosr_lambda` has another scale than in [`profile_phase1`]: on an evenly spaced grid with
+/// step h, a value there corresponds to about `fosr_lambda * h⁴` here. See [`fosr_with_argvals`].
+///
+/// The chart records the penalty, and [`profile_monitor`] uses it with the grid of the chart. Pass
+/// the same `config` there.
+///
+/// # Errors
+///
+/// In addition to the errors of [`profile_phase1`], returns [`FdarError::InvalidParameter`] if `argvals`
+/// is not finite and strictly increasing or `config.fosr_lambda` is not finite.
+///
+/// # Example
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::spm::{profile_monitor, profile_phase1_argvals_penalty, ProfileMonitorConfig};
+///
+/// let argvals: Vec<f64> = (0..20).map(|j| (j as f64 / 19.0).powi(2)).collect();
+/// let z: Vec<f64> = (0..60).map(|i| ((i * 7) % 10) as f64).collect();
+/// let mut y = FdMatrix::zeros(60, 20);
+/// for i in 0..60 {
+///     for j in 0..20 {
+///         let slope = 1.0 + 0.3 * (i as f64 * 0.37).sin();
+///         y[(i, j)] = z[i] * slope * argvals[j] + (i as f64 * 1.7).cos() * (3.0 * argvals[j]).sin();
+///     }
+/// }
+/// let predictors = FdMatrix::from_column_major(z, 60, 1).unwrap();
+/// let mut config = ProfileMonitorConfig::default();
+/// config.fosr_lambda = 0.01;
+/// config.step_size = 5;
+/// config.ncomp = 2;
+/// let chart = profile_phase1_argvals_penalty(&y, &predictors, &argvals, &config).unwrap();
+/// assert!(chart.argvals_penalty);
+/// let result = profile_monitor(&chart, &y, &predictors, &argvals, &config).unwrap();
+/// assert_eq!(result.t2.len(), 9);
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn profile_phase1_argvals_penalty(
+    y_curves: &FdMatrix,
+    predictors: &FdMatrix,
+    argvals: &[f64],
+    config: &ProfileMonitorConfig,
+) -> Result<ProfileChart, FdarError> {
+    build_chart(y_curves, predictors, argvals, config, true)
+}
+
+/// Function-on-scalar regression with the penalty of [`fosr_with_argvals`] if a grid is given, else
+/// with that of [`fosr`].
+fn fit_fosr(
+    y: &FdMatrix,
+    predictors: &FdMatrix,
+    lambda: f64,
+    penalty_grid: Option<&[f64]>,
+) -> Result<FosrResult, FdarError> {
+    match penalty_grid {
+        Some(argvals) => fosr_with_argvals(y, predictors, argvals, lambda),
+        None => fosr(y, predictors, lambda),
+    }
+}
+
+fn build_chart(
+    y_curves: &FdMatrix,
+    predictors: &FdMatrix,
+    argvals: &[f64],
+    config: &ProfileMonitorConfig,
+    argvals_penalty: bool,
+) -> Result<ProfileChart, FdarError> {
+    let penalty_grid = argvals_penalty.then_some(argvals);
     let (n, _m, _expected_n_windows) = profile_validate(y_curves, predictors, argvals, config)?;
 
     // Fit reference FOSR on full data
-    let reference_fosr = fosr(y_curves, predictors, config.fosr_lambda)?;
+    let reference_fosr = fit_fosr(y_curves, predictors, config.fosr_lambda, penalty_grid)?;
 
     // Rolling windows: extract per-window FOSR betas
-    let beta_vecs = rolling_betas(y_curves, predictors, config)?;
+    let beta_vecs = rolling_betas(y_curves, predictors, config, penalty_grid)?;
     let n_windows = beta_vecs.nrows();
 
     if n_windows < 4 {
@@ -246,6 +332,7 @@ pub fn profile_phase1(
         effective_n_windows,
         config: config.clone(),
         argvals: argvals.to_vec(),
+        argvals_penalty,
     })
 }
 
@@ -373,7 +460,7 @@ fn profile_effective_n(n_windows: usize, lag1: f64) -> f64 {
 
 /// Monitor new data against a Phase I profile chart.
 ///
-/// 1. Fits FOSR per rolling window on new data
+/// 1. Fits FOSR per rolling window on new data, with the penalty of the chart
 /// 2. Vectorizes β(t) and projects onto Phase I beta-FPCA
 /// 3. Computes T-squared
 ///
@@ -433,7 +520,8 @@ pub fn profile_monitor(
     }
 
     // Rolling windows on new data
-    let beta_vecs = rolling_betas(new_y, new_predictors, config)?;
+    let penalty_grid = chart.argvals_penalty.then_some(chart.argvals.as_slice());
+    let beta_vecs = rolling_betas(new_y, new_predictors, config, penalty_grid)?;
 
     // Project onto Phase I FPCA
     let beta_scores = chart.beta_fpca.project(&beta_vecs)?;
@@ -478,6 +566,7 @@ fn rolling_betas(
     y_curves: &FdMatrix,
     predictors: &FdMatrix,
     config: &ProfileMonitorConfig,
+    penalty_grid: Option<&[f64]>,
 ) -> Result<FdMatrix, FdarError> {
     let n = y_curves.nrows();
     let m = y_curves.ncols();
@@ -533,7 +622,7 @@ fn rolling_betas(
         }
 
         // Fit FOSR
-        let fosr_result = fosr(&y_window, &pred_window, config.fosr_lambda)?;
+        let fosr_result = fit_fosr(&y_window, &pred_window, config.fosr_lambda, penalty_grid)?;
 
         // Vectorize beta (p × m) into row of beta_mat
         // fosr_result.beta is p × m where row j = βⱼ(t)

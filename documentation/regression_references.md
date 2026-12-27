@@ -19,8 +19,10 @@ This document maps each public regression function to the paper(s) that describe
 | Function | Method | Reference |
 |----------|--------|-----------|
 | `fosr` | Penalized OLS: Y(t) = alpha(t) + Z beta(t) + eps(t) | Ramsay & Silverman (2005), Ch. 13 |
+| `fosr_with_argvals` | `fosr` with the penalty ∫ β''(t)² dt on any grid | Green & Silverman (1994) |
 | `fosr_fpc` | FPC-based FOSR | Ramsay & Silverman (2005) |
 | `fosr_2d` | 2D tensor-product FOSR for surfaces | Wood (2006) |
+| `fosr_2d_argvals_penalty` | `fosr_2d` with penalties that use the values of the grid | Wood (2006) |
 | `fanova` | Functional ANOVA with permutation tests | Cuevas et al. (2004) |
 
 ## Function-on-Function (Y(s) ~ X(t))
@@ -71,6 +73,7 @@ This document maps each public regression function to the paper(s) that describe
 - Febrero-Bande, M. & Oviedo de la Fuente, M. (2012). Statistical Computing in Functional Data Analysis: The R Package fda.usc. *Journal of Statistical Software*, 51(4), 1--28. [doi:10.18637/jss.v051.i04](https://doi.org/10.18637/jss.v051.i04)
 - Ferraty, F. & Vieu, P. (2006). *Nonparametric Functional Data Analysis*. Springer. [doi:10.1007/0-387-36620-2](https://doi.org/10.1007/0-387-36620-2)
 - Hoerl, A. E. & Kennard, R. W. (1970). Ridge regression: biased estimation for nonorthogonal problems. *Technometrics*, 12(1), 55--67. [doi:10.1080/00401706.1970.10488634](https://doi.org/10.1080/00401706.1970.10488634)
+- Green, P. J. & Silverman, B. W. (1994). *Nonparametric Regression and Generalized Linear Models: A Roughness Penalty Approach*. Chapman & Hall.
 - Ivanescu, A. E., Staicu, A.-M., Scheipl, F. & Greven, S. (2015). Penalized function-on-function regression. *Computational Statistics*, 30(2), 539--568. [doi:10.1007/s00180-014-0548-4](https://doi.org/10.1007/s00180-014-0548-4)
 - Preda, C. & Saporta, G. (2005). PLS regression on a stochastic process. *Computational Statistics & Data Analysis*, 48(1), 149--158. [doi:10.1016/j.csda.2003.10.003](https://doi.org/10.1016/j.csda.2003.10.003)
 - Ramsay, J. O. & Silverman, B. W. (2005). *Functional Data Analysis*, 2nd ed. Springer. [doi:10.1007/b98888](https://doi.org/10.1007/b98888)

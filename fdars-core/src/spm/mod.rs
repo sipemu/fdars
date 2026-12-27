@@ -115,7 +115,8 @@ pub use phase::{
     SpmChart, SpmConfig, SpmMonitorResult,
 };
 pub use profile::{
-    profile_monitor, profile_phase1, ProfileChart, ProfileMonitorConfig, ProfileMonitorResult,
+    profile_monitor, profile_phase1, profile_phase1_argvals_penalty, ProfileChart,
+    ProfileMonitorConfig, ProfileMonitorResult,
 };
 pub use rules::{evaluate_rules, nelson_rules, western_electric_rules, ChartRule, RuleViolation};
 pub use stats::{hotelling_t2, hotelling_t2_regularized, spe_multivariate, spe_univariate};

@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Variance components, FPC coefficients and roughness penalties that do not depend on the grid** (GH #125). Some results changed when the same curves were sampled at more points, or at uneven ones. There are now
+  fields and functions without this fault, next to the old ones. All existing results keep their bits.
+  - `fmm`, `dense_flmm`, `multi_famm`: new fields `sigma2_u_l2` and `sigma2_eps_l2`. The old `sigma2_u` and `sigma2_eps` are divided by `m - 1`: with 401 instead of 21 points they are 20 times
+    smaller for the same curves. The new ones are the variances of the integrals of the curves with the components. If the errors are independent at each point, no such number is independent of
+    the grid: `sigma2_eps_l2` then decreases with more points. The documentation says what to use instead.
+  - `fosr_fpc`: new field `beta_scores_l2`, the coefficients without the division by `sqrt(m - 1)`.
+  - New function `fosr_with_argvals`: `fosr` with the integral of the squared second derivative as penalty. In `fosr`, a given `lambda` smooths less on a finer grid, and on an uneven grid a large `lambda` gives
+    straight lines in the index, not in t. On an even grid with step h, a `lambda` of `fosr` corresponds to about `lambda * h^4`. A negative `lambda` is selected by GCV. Very large values are
+    also computed accurately: `fosr` misses a straight line by 0.05 with 3001 points, the new function by 5e-11.
+  - New function `fosr_2d_argvals_penalty`: the same for surfaces. `fosr_2d` ignores the values of its grid and has two more faults, which are now documented: its two penalties act along the wrong
+    axes, and a negative `lambda_s` or `lambda_t` never smooths.
+  - New function `profile_phase1_argvals_penalty`: a profile chart with the penalty of `fosr_with_argvals`. The new field `ProfileChart::argvals_penalty` records it, and `profile_monitor` uses the same penalty.
+    With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
+
 ### Fixed
 - **`smooth_monotone` with a large penalty, and NaN values that caused a panic or a wrong number** (GH #169).
   - **Results change: `smooth_monotone` with a large `lambda`.** It failed as singular (from about 1e6 with 12 basis functions, at 1e9 with 6), or drifted away from the minimum in thousands of iterations. It now reaches the

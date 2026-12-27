@@ -61,6 +61,7 @@
 #![allow(clippy::too_many_arguments)]
 #![allow(clippy::type_complexity)]
 
+pub(crate) mod curvature_penalty;
 pub mod error;
 pub(crate) mod grid;
 pub(crate) mod linalg;
@@ -494,10 +495,12 @@ pub use fof_regression::{
 
 // Re-export function-on-scalar regression types.
 pub use function_on_scalar::{
-    fanova_seeded, fosr, fosr_fpc, fosr_fpc_with_argvals, predict_fosr, try_predict_fosr,
-    FanovaResult, FosrFpcResult, FosrResult,
+    fanova_seeded, fosr, fosr_fpc, fosr_fpc_with_argvals, fosr_with_argvals, predict_fosr,
+    try_predict_fosr, FanovaResult, FosrFpcResult, FosrResult,
 };
-pub use function_on_scalar_2d::{fosr_2d, predict_fosr_2d, Fosr2dResult, Grid2d};
+pub use function_on_scalar_2d::{
+    fosr_2d, fosr_2d_argvals_penalty, predict_fosr_2d, Fosr2dResult, Grid2d,
+};
 
 // Re-export scalar-on-function regression types
 pub use scalar_on_function::{
@@ -652,20 +655,21 @@ pub use spm::{
     arl0_ewma_t2, arl0_spe, arl0_t2, arl1_t2, elastic_spm_monitor, elastic_spm_phase1,
     evaluate_rules, ewma_scores, frcc_monitor, frcc_phase1, hotelling_t2, hotelling_t2_regularized,
     mf_spm_monitor, mf_spm_phase1, mfpca, mfpca_with_argvals, nelson_rules, profile_monitor,
-    profile_phase1, select_ncomp, spe_contributions, spe_control_limit, spe_limit_robust,
-    spe_moment_match_diagnostic, spe_multivariate, spe_univariate, spm_amewma_monitor,
-    spm_cusum_monitor, spm_cusum_monitor_with_restart, spm_ewma_monitor, spm_local_monitor,
-    spm_local_phase1, spm_mewma_monitor, spm_monitor, spm_monitor_from_fields, spm_monitor_partial,
-    spm_monitor_partial_batch, spm_phase1, spm_phase1_iterative, t2_contributions,
-    t2_contributions_mfpca, t2_control_limit, t2_limit_robust, t2_pc_contributions,
-    t2_pc_significance, western_electric_rules, AmewmaConfig, AmewmaMonitorResult, ArlConfig,
-    ArlResult, ChartRule, ControlLimit, ControlLimitMethod, CusumConfig, CusumMonitorResult,
-    DomainCompletion, ElasticSpmChart, ElasticSpmConfig, ElasticSpmMonitorResult, EwmaConfig,
-    EwmaMonitorResult, FrccChart, FrccConfig, FrccMonitorResult, IterativePhase1Config,
-    IterativePhase1Result, LocalResidualChart, LocalResidualConfig, LocalResidualMonitorResult,
-    MewmaConfig, MewmaMonitorResult, MfSpmChart, MfpcaConfig, MfpcaResult, NcompMethod,
-    PartialDomainConfig, PartialMonitorResult, ProfileChart, ProfileMonitorConfig,
-    ProfileMonitorResult, RuleViolation, ScanDirection, SpmChart, SpmConfig, SpmMonitorResult,
+    profile_phase1, profile_phase1_argvals_penalty, select_ncomp, spe_contributions,
+    spe_control_limit, spe_limit_robust, spe_moment_match_diagnostic, spe_multivariate,
+    spe_univariate, spm_amewma_monitor, spm_cusum_monitor, spm_cusum_monitor_with_restart,
+    spm_ewma_monitor, spm_local_monitor, spm_local_phase1, spm_mewma_monitor, spm_monitor,
+    spm_monitor_from_fields, spm_monitor_partial, spm_monitor_partial_batch, spm_phase1,
+    spm_phase1_iterative, t2_contributions, t2_contributions_mfpca, t2_control_limit,
+    t2_limit_robust, t2_pc_contributions, t2_pc_significance, western_electric_rules, AmewmaConfig,
+    AmewmaMonitorResult, ArlConfig, ArlResult, ChartRule, ControlLimit, ControlLimitMethod,
+    CusumConfig, CusumMonitorResult, DomainCompletion, ElasticSpmChart, ElasticSpmConfig,
+    ElasticSpmMonitorResult, EwmaConfig, EwmaMonitorResult, FrccChart, FrccConfig,
+    FrccMonitorResult, IterativePhase1Config, IterativePhase1Result, LocalResidualChart,
+    LocalResidualConfig, LocalResidualMonitorResult, MewmaConfig, MewmaMonitorResult, MfSpmChart,
+    MfpcaConfig, MfpcaResult, NcompMethod, PartialDomainConfig, PartialMonitorResult, ProfileChart,
+    ProfileMonitorConfig, ProfileMonitorResult, RuleViolation, ScanDirection, SpmChart, SpmConfig,
+    SpmMonitorResult,
 };
 
 // Re-export elastic changepoint types

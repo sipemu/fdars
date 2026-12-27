@@ -7,10 +7,12 @@
 //!
 //! # Methods
 //!
-//! - [`fosr`]: Penalized function-on-scalar regression (roughness penalty along t)
+//! - [`fosr`]: Penalized function-on-scalar regression (roughness penalty along the index of the points)
+//! - [`fosr_with_argvals`]: The same with a penalty that uses the grid
 //! - [`fanova_seeded`]: Functional ANOVA with permutation-based global test
 //! - [`predict_fosr`]: Predict new curves from fitted model
 
+use crate::curvature_penalty::{lambda_candidates, CurvaturePenalty, CurvatureSmoother};
 use crate::error::FdarError;
 use crate::grid::{relative_cell_widths, unit_grid, validate_argvals};
 use crate::iter_maybe_parallel;
@@ -65,8 +67,18 @@ pub struct FosrFpcResult {
     pub r_squared_t: Vec<f64>,
     /// Global R² (integrated)
     pub r_squared: f64,
-    /// FPC-space regression coefficients gamma\[j\]\[k\] (one `Vec<f64>` per predictor)
+    /// FPC-space regression coefficients gamma\[j\]\[k\] (one `Vec<f64>` per predictor), divided by
+    /// `sqrt(m - 1)`. They get smaller when the same curves are sampled at more points; see
+    /// [`beta_scores_l2`](Self::beta_scores_l2).
     pub beta_scores: Vec<Vec<f64>>,
+    /// The same coefficients on the L² scale: `beta_scores_l2[j][k]` is the integral of β_j(t) φ_k(t),
+    /// with the component φ_k scaled to `∫ φ_k² = 1`.
+    ///
+    /// So `β_j(t) = Σ_k beta_scores_l2[j][k] φ_k(t)`, and the sum of the squares over k is `∫ β_j(t)² dt`.
+    /// The values do not depend on the number and spacing of the points, apart from the error of the
+    /// integration. The grid must be passed to [`fosr_fpc_with_argvals`]; [`fosr_fpc`] assumes
+    /// `[0, 1]`.
+    pub beta_scores_l2: Vec<Vec<f64>>,
     /// Number of FPC components used
     pub ncomp: usize,
 }
@@ -268,6 +280,10 @@ fn check_no_constant_predictor(predictors: &FdMatrix) -> Result<(), FdarError> {
 /// indices treated as equally spaced). Large λ therefore drives every β_j(t)
 /// toward a straight line in t.
 ///
+/// **The penalty uses the index of the points, not their distance.** The same λ smooths less
+/// on a finer grid, and on an uneven grid the straight line is one in the index.
+/// [`fosr_with_argvals`] penalises the integral of β_j''(t)² instead.
+///
 /// * **μ(t) is not penalised.** It profiles out as
 ///   `μ(t) = X̄(t) − Σ_j z̄_j β_j(t)`, so the fit is equivariant to shifting a
 ///   predictor by a constant, and μ(t) carries the (unsmoothed) mean curve.
@@ -330,6 +346,33 @@ fn check_no_constant_predictor(predictors: &FdMatrix) -> Result<(), FdarError> {
 pub fn fosr(data: &FdMatrix, predictors: &FdMatrix, lambda: f64) -> Result<FosrResult, FdarError> {
     let (n, m) = data.shape();
     let p = predictors.ncols();
+    validate_fosr_inputs(data, predictors)?;
+
+    let design = build_fosr_design(predictors, n);
+    let xtx = compute_xtx(&design);
+
+    // With no predictors there is nothing to penalise (μ(t) is unpenalised).
+    if p == 0 {
+        return fosr_unpenalized(data, &design, &xtx, 0.0);
+    }
+    let sys = CenteredFosrSystem::new(data, predictors)?;
+    let band = SecondDiffBand::new(m);
+
+    let lambda = if lambda < 0.0 {
+        select_lambda_gcv(&sys, &band, data, &design, &xtx)
+    } else {
+        lambda
+    };
+    if lambda == 0.0 {
+        return fosr_unpenalized(data, &design, &xtx, 0.0);
+    }
+    fosr_penalized(data, &design, &sys, &band, lambda)
+}
+
+/// Input checks of [`fosr`] and [`fosr_with_argvals`].
+fn validate_fosr_inputs(data: &FdMatrix, predictors: &FdMatrix) -> Result<(), FdarError> {
+    let (n, m) = data.shape();
+    let p = predictors.ncols();
     if m == 0 {
         return Err(FdarError::InvalidDimension {
             parameter: "data",
@@ -351,27 +394,172 @@ pub fn fosr(data: &FdMatrix, predictors: &FdMatrix, lambda: f64) -> Result<FosrR
             actual: format!("{n} observations"),
         });
     }
-    check_no_constant_predictor(predictors)?;
+    check_no_constant_predictor(predictors)
+}
+
+/// [`fosr`] with a roughness penalty that uses the grid: the integral of the squared second derivative.
+///
+/// [`fosr`] penalises second differences between neighbouring points, whatever their distance. There, a
+/// given `lambda` smooths less on a finer grid, and on an uneven grid the penalty has the wrong
+/// shape: with a large `lambda` β_j(t) becomes linear in the index, not in t. This function minimises
+/// ```text
+/// Σ_i ∫ (X_i(t) − μ(t) − Σ_j z_ij β_j(t))² dt  +  λ Σ_j ∫ β_j''(t)² dt
+/// ```
+/// Both integrals are approximated on the grid, so the same `lambda` gives the same β_j(t) on a coarse, a
+/// fine and an uneven grid, apart from the error of this approximation, which decreases with the
+/// square of the spacing. The derivatives are differences divided by the distances of the points,
+/// and the integrals are sums with the trapezoidal rule.
+///
+/// The rest is as in [`fosr`]: μ(t) is not penalised, `predictors` must not contain a constant
+/// column, and `lambda = 0` gives the same coefficients.
+///
+/// # Choice of `lambda`
+///
+/// * `lambda` has the units of the squared predictors (summed over the curves) times t⁴. If t is
+///   measured in other units, `lambda` changes by the fourth power of the factor.
+/// * A `lambda` for [`fosr`] on an evenly spaced grid with step h corresponds to about `lambda * h⁴`
+///   here.
+/// * `lambda < 0` selects it by GCV from 0 and a logarithmic grid with two values per factor of 10. The
+///   candidates are the same on every grid of the same domain; a finer grid only adds smaller ones. GCV
+///   takes the errors at different points as independent, so more points usually give a smaller
+///   `lambda`. It selects too little smoothing if the errors are smooth curves.
+///
+/// In [`FosrResult`], `r_squared` and `gcv` are means over the domain instead of means over the
+/// points. The degrees of freedom in `gcv` are weighted in the same way.
+///
+/// # Arguments
+/// * `data` - Functional response matrix (n × m)
+/// * `predictors` - Scalar predictor matrix (n × p), without an intercept column
+/// * `argvals` - The m evaluation points, strictly increasing
+/// * `lambda` - Smoothing parameter (0 for pointwise OLS, negative for GCV selection)
+///
+/// # Errors
+///
+/// In addition to the errors of [`fosr`], returns [`FdarError::InvalidDimension`] if
+/// `argvals.len() != m`, and [`FdarError::InvalidParameter`] if `argvals` is not finite and strictly
+/// increasing or `lambda` is not finite.
+///
+/// # Examples
+///
+/// The same functions on two grids give the same coefficient function.
+///
+/// ```
+/// use fdars_core::function_on_scalar::fosr_with_argvals;
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let z: Vec<f64> = (0..12).map(|i| ((i * 7) % 12) as f64 / 11.0).collect();
+/// let predictors = FdMatrix::from_column_major(z.clone(), 12, 1).unwrap();
+/// let beta_at_1 = |t: &[f64]| {
+///     let values = t.iter().flat_map(|t| z.iter().map(move |z| z * (6.0 * t).sin()));
+///     let data = FdMatrix::from_column_major(values.collect(), 12, t.len()).unwrap();
+///     let fit = fosr_with_argvals(&data, &predictors, t, 0.01).unwrap();
+///     fit.beta[(0, t.len() - 1)]
+/// };
+/// let even: Vec<f64> = (0..=50).map(|j| j as f64 / 50.0).collect();
+/// let uneven: Vec<f64> = (0..=80).map(|j| (j as f64 / 80.0).powi(2)).collect();
+/// assert!((beta_at_1(&even) - beta_at_1(&uneven)).abs() < 0.01);
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fosr_with_argvals(
+    data: &FdMatrix,
+    predictors: &FdMatrix,
+    argvals: &[f64],
+    lambda: f64,
+) -> Result<FosrResult, FdarError> {
+    let n = data.nrows();
+    validate_fosr_inputs(data, predictors)?;
+    validate_argvals(argvals, data.ncols())?;
+    check_lambda(lambda, "lambda")?;
 
     let design = build_fosr_design(predictors, n);
     let xtx = compute_xtx(&design);
-
-    // With no predictors there is nothing to penalise (μ(t) is unpenalised).
-    if p == 0 {
-        return fosr_unpenalized(data, &design, &xtx, 0.0);
+    let penalty = CurvaturePenalty::new(argvals);
+    let unpenalized = || -> Result<FosrResult, FdarError> {
+        let fit = fosr_unpenalized(data, &design, &xtx, 0.0)?;
+        let trace_h = compute_trace_hat_ols(&xtx, design.ncols(), n);
+        Ok(average_over_domain(fit, &penalty, trace_h))
+    };
+    if predictors.ncols() == 0 {
+        return unpenalized();
     }
     let sys = CenteredFosrSystem::new(data, predictors)?;
-    let band = SecondDiffBand::new(m);
-
     let lambda = if lambda < 0.0 {
-        select_lambda_gcv(&sys, &band, data, &design, &xtx)
+        let gcv = unpenalized().map_or(f64::INFINITY, |fit| fit.gcv);
+        select_lambda_curvature(&sys, &penalty, data, &design, argvals, gcv)
     } else {
         lambda
     };
     if lambda == 0.0 {
-        return fosr_unpenalized(data, &design, &xtx, 0.0);
+        return unpenalized();
     }
-    fosr_penalized(data, &design, &sys, &band, lambda)
+
+    let fit = sys.solve_curvature(&penalty, lambda)?;
+    let full = sys.full_coefficients(&fit.beta);
+    let (fitted, residuals) = compute_fosr_fitted(&design, &full, data);
+    let beta_se = sys.beta_se_curvature(&fit.smoothers, &residuals, design.ncols());
+    let intercept: Vec<f64> = (0..data.ncols()).map(|t| full[(0, t)]).collect();
+    let trace_h = sys.trace_hat_curvature(&fit.smoothers);
+    let result = assemble_fosr_result(
+        data, intercept, fit.beta, fitted, residuals, beta_se, lambda, trace_h,
+    );
+    Ok(average_over_domain(result, &penalty, trace_h))
+}
+
+/// A smoothing parameter must be finite; negative values ask for GCV.
+pub(crate) fn check_lambda(lambda: f64, parameter: &'static str) -> Result<(), FdarError> {
+    if lambda.is_finite() {
+        return Ok(());
+    }
+    Err(FdarError::InvalidParameter {
+        parameter,
+        message: format!("must be finite, got {lambda}"),
+    })
+}
+
+/// Replace the means over the points in `r_squared` and `gcv` by means over the domain.
+fn average_over_domain(
+    mut result: FosrResult,
+    penalty: &CurvaturePenalty,
+    trace_h: f64,
+) -> FosrResult {
+    result.r_squared = penalty.domain_mean(&result.r_squared_t);
+    result.gcv = domain_gcv(&result.residuals, trace_h, |v| penalty.domain_mean(v));
+    result
+}
+
+/// GCV with the mean over the domain `mean` of the squared residuals.
+pub(crate) fn domain_gcv(residuals: &FdMatrix, trace_h: f64, mean: impl Fn(&[f64]) -> f64) -> f64 {
+    let (n, m) = residuals.shape();
+    let mean_squares: Vec<f64> = (0..m)
+        .map(|t| residuals.column(t).iter().map(|r| r * r).sum::<f64>() / n as f64)
+        .collect();
+    let denom = (1.0 - trace_h / n as f64).max(1e-10);
+    mean(&mean_squares) / (denom * denom)
+}
+
+/// Select λ by GCV; `gcv_ols` is the value for λ = 0.
+fn select_lambda_curvature(
+    sys: &CenteredFosrSystem,
+    penalty: &CurvaturePenalty,
+    data: &FdMatrix,
+    design: &FdMatrix,
+    argvals: &[f64],
+    gcv_ols: f64,
+) -> f64 {
+    let (mut best_lambda, mut best_gcv) = (0.0, gcv_ols);
+    for candidate in lambda_candidates(argvals, 2) {
+        let lambda = sys.mean_eigenvalue() * candidate;
+        let Ok(fit) = sys.solve_curvature(penalty, lambda) else {
+            continue;
+        };
+        let (_, residuals) = compute_fosr_fitted(design, &sys.full_coefficients(&fit.beta), data);
+        let trace_h = sys.trace_hat_curvature(&fit.smoothers);
+        let gcv = domain_gcv(&residuals, trace_h, |v| penalty.domain_mean(v));
+        if gcv < best_gcv {
+            (best_lambda, best_gcv) = (lambda, gcv);
+        }
+    }
+    best_lambda
 }
 
 /// λ = 0 path: pointwise OLS (bit-identical to the historical implementation).
@@ -569,10 +757,10 @@ fn compute_beta_se_ols(xtx: &[f64], residuals: &FdMatrix, p: usize, n: usize) ->
 /// Pentadiagonal storage of K = D'D, D the (m−2)×m second-difference operator
 /// (the banded form of [`penalty_matrix`]`(m)`): `d0[i] = K[i,i]`,
 /// `d1[i] = K[i,i+1]`, `d2[i] = K[i,i+2]`.
-struct SecondDiffBand {
-    d0: Vec<f64>,
-    d1: Vec<f64>,
-    d2: Vec<f64>,
+pub(crate) struct SecondDiffBand {
+    pub(crate) d0: Vec<f64>,
+    pub(crate) d1: Vec<f64>,
+    pub(crate) d2: Vec<f64>,
 }
 
 impl SecondDiffBand {
@@ -607,14 +795,14 @@ impl SecondDiffBand {
 
 /// LDLᵀ factor of the SPD pentadiagonal matrix `a·I + λ·K`.
 /// `l1[i] = L[i+1,i]`, `l2[i] = L[i+2,i]`, `dd` = diagonal of D.
-struct BandLdl {
+pub(crate) struct BandLdl {
     dd: Vec<f64>,
     l1: Vec<f64>,
     l2: Vec<f64>,
 }
 
 impl BandLdl {
-    fn new(band: &SecondDiffBand, a: f64, lambda: f64) -> Option<Self> {
+    pub(crate) fn new(band: &SecondDiffBand, a: f64, lambda: f64) -> Option<Self> {
         let m = band.len();
         let mut dd = vec![0.0; m];
         let mut l1 = vec![0.0; m];
@@ -646,7 +834,7 @@ impl BandLdl {
     }
 
     /// Solve (L D Lᵀ) x = b.
-    fn solve(&self, b: &[f64]) -> Vec<f64> {
+    pub(crate) fn solve(&self, b: &[f64]) -> Vec<f64> {
         let m = self.dd.len();
         let mut x = b.to_vec();
         for i in 0..m {
@@ -671,10 +859,15 @@ impl BandLdl {
         x
     }
 
-    /// tr(A⁻¹) via the Takahashi selected-inversion recursion (O(m)).
+    /// tr(A⁻¹).
     fn inverse_trace(&self) -> f64 {
+        self.inverse_band()[0].iter().sum()
+    }
+
+    /// `[z0, z1, z2]` with z0[i] = Z[i,i], z1[i] = Z[i+1,i], z2[i] = Z[i+2,i] and Z = A⁻¹, via the
+    /// Takahashi selected-inversion recursion (O(m)).
+    pub(crate) fn inverse_band(&self) -> [Vec<f64>; 3] {
         let m = self.dd.len();
-        // z0[i] = Z[i,i], z1[i] = Z[i+1,i], z2[i] = Z[i+2,i] with Z = A⁻¹.
         let mut z0 = vec![0.0; m + 2];
         let mut z1 = vec![0.0; m + 2];
         let mut z2 = vec![0.0; m + 2];
@@ -684,7 +877,8 @@ impl BandLdl {
             z2[i] = -(a1 * z1[i + 1] + a2 * z0[i + 2]);
             z0[i] = 1.0 / self.dd[i] - a1 * z1[i] - a2 * z2[i];
         }
-        z0[..m].iter().sum()
+        z0.truncate(m);
+        [z0, z1, z2]
     }
 }
 
@@ -709,6 +903,14 @@ struct PenalizedFit {
     beta: FdMatrix,
     /// One factor of (Λ_k I + λK) per eigen-direction.
     factors: Vec<BandLdl>,
+}
+
+/// Solution of the system with the penalty `∫ β''²` at one λ.
+struct CurvatureFit<'a> {
+    /// p × m coefficient functions (predictors only).
+    beta: FdMatrix,
+    /// One smoother (α = λ / Λ_k) per eigen-direction.
+    smoothers: Vec<CurvatureSmoother<'a>>,
 }
 
 impl CenteredFosrSystem {
@@ -794,6 +996,72 @@ impl CenteredFosrSystem {
         Ok(PenalizedFit { beta, factors })
     }
 
+    /// Solve `Λ_k W b + λ K b = W rhs_k` per eigen-direction: smooth `rhs_k / Λ_k` with α = λ / Λ_k.
+    fn solve_curvature<'a>(
+        &self,
+        penalty: &'a CurvaturePenalty,
+        lambda: f64,
+    ) -> Result<CurvatureFit<'a>, FdarError> {
+        let (p, m) = (self.p, self.m);
+        let mut beta = FdMatrix::zeros(p, m);
+        let mut smoothers = Vec::with_capacity(p);
+        for (k, &ev) in self.eigvals.iter().enumerate() {
+            let smoother =
+                penalty
+                    .smoother(lambda / ev)
+                    .ok_or_else(|| FdarError::ComputationFailed {
+                        operation: "fosr",
+                        detail: format!(
+                            "the penalty cannot be computed for lambda = {lambda} on this grid"
+                        ),
+                    })?;
+            let raw: Vec<f64> = self.rhs[k].iter().map(|v| v / ev).collect();
+            let bk = smoother.apply(&raw);
+            for j in 0..p {
+                let ujk = self.u[j * p + k];
+                for t in 0..m {
+                    beta[(j, t)] += ujk * bk[t];
+                }
+            }
+            smoothers.push(smoother);
+        }
+        Ok(CurvatureFit { beta, smoothers })
+    }
+
+    /// Mean over the domain of the pointwise degrees of freedom, `1 + Σ_k [S_k]_tt`.
+    fn trace_hat_curvature(&self, smoothers: &[CurvatureSmoother]) -> f64 {
+        1.0 + smoothers
+            .iter()
+            .map(CurvatureSmoother::mean_leverage)
+            .sum::<f64>()
+    }
+
+    /// Sandwich SE: Var β_j(t) = Σ_k U_jk² Σ_s [S_k]_{ts}² σ²(s) / Λ_k.
+    fn beta_se_curvature(
+        &self,
+        smoothers: &[CurvatureSmoother],
+        residuals: &FdMatrix,
+        p_total: usize,
+    ) -> FdMatrix {
+        let (p, m) = (self.p, self.m);
+        let df = (residuals.nrows() - p_total).max(1) as f64;
+        let sigma2: Vec<f64> = (0..m)
+            .map(|s| residuals.column(s).iter().map(|r| r * r).sum::<f64>() / df)
+            .collect();
+        let mut var = FdMatrix::zeros(p, m);
+        for (k, smoother) in smoothers.iter().enumerate() {
+            let acc = sandwich_diag(|e| smoother.apply(e), &sigma2);
+            for j in 0..p {
+                let w = self.u[j * p + k].powi(2) / self.eigvals[k];
+                for t in 0..m {
+                    var[(j, t)] += w * acc[t];
+                }
+            }
+        }
+        let se = var.as_slice().iter().map(|v| v.max(0.0).sqrt()).collect();
+        FdMatrix::from_column_major(se, p, m).expect("same shape as var")
+    }
+
     /// Prepend μ(t) = X̄(t) − Σ_j z̄_j β_j(t) as row 0 → (p+1) × m.
     fn full_coefficients(&self, beta: &FdMatrix) -> FdMatrix {
         let (p, m) = (self.p, self.m);
@@ -834,7 +1102,7 @@ impl CenteredFosrSystem {
             .collect();
         let mut var = FdMatrix::zeros(p, m);
         for (k, ldl) in factors.iter().enumerate() {
-            let acc = sandwich_diag(ldl, &sigma2);
+            let acc = sandwich_diag(|e| ldl.solve(e), &sigma2);
             for j in 0..p {
                 let w = self.u[j * p + k].powi(2) * self.eigvals[k];
                 for t in 0..m {
@@ -852,14 +1120,14 @@ impl CenteredFosrSystem {
     }
 }
 
-/// diag(M⁻¹ Σ M⁻¹) with Σ = diag(sigma2): Σ_s [M⁻¹]_{ts}² σ²(s), via m banded solves.
-fn sandwich_diag(ldl: &BandLdl, sigma2: &[f64]) -> Vec<f64> {
+/// diag(A Σ A') with Σ = diag(sigma2): Σ_s A_{ts}² σ²(s), via m products with the matrix `A`.
+fn sandwich_diag(apply: impl Fn(&[f64]) -> Vec<f64>, sigma2: &[f64]) -> Vec<f64> {
     let m = sigma2.len();
     let mut acc = vec![0.0; m];
     let mut e = vec![0.0; m];
     for s in 0..m {
         e[s] = 1.0;
-        let col = ldl.solve(&e);
+        let col = apply(&e);
         e[s] = 0.0;
         for t in 0..m {
             acc[t] += col[t] * col[t] * sigma2[s];
@@ -985,7 +1253,7 @@ pub fn fosr_fpc(
 ///
 /// On a non-uniform grid `r_squared` weights the pointwise R² by the width of the grid cells.
 /// `beta_scores` keep the scale of [`fosr_fpc`]: the coefficients of the L² scores divided by
-/// `sqrt(m - 1)`.
+/// `sqrt(m - 1)`. `beta_scores_l2` are these coefficients themselves.
 ///
 /// `argvals` are the m evaluation points; the other arguments are those of [`fosr_fpc`],
 /// which this function reproduces bit for bit on the uniform grid on `[0, 1]`.
@@ -1052,6 +1320,9 @@ pub fn fosr_fpc_with_argvals(
         None => r_squared_t.iter().sum::<f64>() / m as f64,
     };
     let beta_scores = extract_beta_scores(&gamma_all, p, k, m);
+    let beta_scores_l2 = (0..p)
+        .map(|j| gamma_all.iter().map(|gamma| gamma[1 + j]).collect())
+        .collect();
 
     Ok(FosrFpcResult {
         intercept,
@@ -1061,6 +1332,7 @@ pub fn fosr_fpc_with_argvals(
         r_squared_t,
         r_squared,
         beta_scores,
+        beta_scores_l2,
         ncomp: k,
     })
 }
