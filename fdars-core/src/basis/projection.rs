@@ -170,7 +170,7 @@ pub fn try_fdata_to_basis(
 }
 
 /// Span `[min, max]` of a grid (the implicit basis domain).
-fn grid_span(argvals: &[f64]) -> (f64, f64) {
+pub(crate) fn grid_span(argvals: &[f64]) -> (f64, f64) {
     let lo = argvals.iter().copied().fold(f64::INFINITY, f64::min);
     let hi = argvals.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     (lo, hi)

@@ -9,7 +9,8 @@
 //! |---|---|
 //! | The function takes no `argvals`: FPC- and PLS-based models, function-on-function regression, joint FPCA | the method `predict_with_argvals`, `project_with_argvals` or `transform_with_argvals` of the fit |
 //! | The function takes the `argvals` of the fit: elastic predictions, SPM monitoring, k-means, PEER; also elastic PCA tolerance regions and all explanations | [`FitGrid::curves_on_fit_grid`], then the function with its result and [`FitGrid::fit_argvals`]; [`MfSpmChart::curves_on_fit_grids`](crate::spm::MfSpmChart::curves_on_fit_grids) for charts of several variables |
-//! | There is no fit that stores a grid: conformal functions, `predict_fregre_np`, shapelets, wavelets | [`curves_on_fit_grid`] with the grid of the training curves |
+//! | There is no fit that stores a grid: conformal functions, `predict_fregre_np`, shapelets, wavelets, [`MfpcaResult::project`](crate::spm::MfpcaResult::project) | [`curves_on_fit_grid`] with the grid of the training curves |
+//! | [`predict_gmm`](crate::gmm::predict_gmm) | nothing: it projects the curves from their own grid onto the basis of the fit |
 //!
 //! All of them follow the same rules:
 //!
@@ -271,7 +272,7 @@ fn check_finite_curves(new_data: &FdMatrix) -> Result<(), FdarError> {
 
 /// Distance up to which points count as equal: a fraction of the range, but at least the rounding
 /// error of the points themselves (time stamps far from zero).
-fn tolerance(grid: &[f64]) -> f64 {
+pub(crate) fn tolerance(grid: &[f64]) -> f64 {
     let (first, last) = (grid[0], grid[grid.len() - 1]);
     let rounding = 2.0 * f64::EPSILON * first.abs().max(last.abs());
     SAME_GRID_TOLERANCE * (last - first) + rounding

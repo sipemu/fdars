@@ -650,8 +650,8 @@ pub use elastic_regression::{
 pub use spm::{
     arl0_ewma_t2, arl0_spe, arl0_t2, arl1_t2, elastic_spm_monitor, elastic_spm_phase1,
     evaluate_rules, ewma_scores, frcc_monitor, frcc_phase1, hotelling_t2, hotelling_t2_regularized,
-    mf_spm_monitor, mf_spm_phase1, mfpca, nelson_rules, profile_monitor, profile_phase1,
-    select_ncomp, spe_contributions, spe_control_limit, spe_limit_robust,
+    mf_spm_monitor, mf_spm_phase1, mfpca, mfpca_with_argvals, nelson_rules, profile_monitor,
+    profile_phase1, select_ncomp, spe_contributions, spe_control_limit, spe_limit_robust,
     spe_moment_match_diagnostic, spe_multivariate, spe_univariate, spm_amewma_monitor,
     spm_cusum_monitor, spm_cusum_monitor_with_restart, spm_ewma_monitor, spm_local_monitor,
     spm_local_phase1, spm_mewma_monitor, spm_monitor, spm_monitor_from_fields, spm_monitor_partial,

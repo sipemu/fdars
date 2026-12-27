@@ -55,6 +55,18 @@ Changed below).
   - `sequential_transform_outliers` with `T2` after `T1` normalised the rounding errors of constant curves with values above about 1000 and could report the curves as outliers. It
     now returns the error for curves without a norm, as it did for smaller values. Curves with a norm below 1e-15 are normalised if all curves are that small.
   - Documentation: `IndexMethod::Identity`, the default of `scalar_on_shape`, has no slope, so the fit depends on the units of the response. `IndexMethod::Polynomial(1)` does not.
+- **GMM prediction, SPM charts of several variables and multivariate FPCA use the grids of the curves** (GH #165).
+  - **Results change: `predict_gmm` for curves on another range than the training curves.** The basis was stretched to the range of the new grid, and curves changed cluster
+    without a sign: in one example 114 of 200 for a grid from -0.21 to 1.23 instead of 0 to 1. The basis now stays on the training range. A longer grid is cut to it. **A grid that does not cover
+    the training range is now an error**, also if only a little is missing; before, half of the range moved 133 of 200 curves to another cluster. Grids with the same range give the same bits as before.
+    `GmmFitResult` has a new field `argvals_range`. It is `None` for fits of `gmm_em`, which do not know the grid; set it to get the same behaviour.
+  - **Results change: `mf_spm_phase1` and `mf_spm_monitor` with unevenly spaced grids, or with different numbers of points per variable.** A dense part of a grid and a variable with
+    more points got more weight in the components, so T² and SPE depended on where the curves were measured. In one example with 201 and 41 points T² was off by 1.13 on average (mean T² 2.26), now by
+    0.03. Build such charts again. Evenly spaced grids with the same number of points give the same bits as before. Grids with NaN or infinite values or in the wrong order are now an error.
+  - **New: `mfpca_with_argvals`**, multivariate FPCA with integrals over the domains instead of sums over the points, so that the components do not depend on the
+    grids. `project`, `reconstruct` and `t2_contributions_mfpca` use the same integrals. The results of `mfpca` are unchanged; they still depend on the grids.
+    `reconstruct` now reads the public field `eigenfunctions`, which matters only if you change it.
+  - `profile_monitor` ignored `argvals`; a wrong number of points is now an error. The statistics are unchanged, as the chart holds the grid. As in the other monitors, the values are not compared.
 
 ## [0.51.0] - 2026-12-25
 

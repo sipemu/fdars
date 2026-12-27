@@ -21,9 +21,21 @@ pub(super) fn build_features(
     basis_type: ProjectionBasisType,
     cov_weight: f64,
 ) -> Option<(Vec<Vec<f64>>, usize)> {
-    let n = data.nrows();
     let proj = fdata_to_basis(data, argvals, nbasis, basis_type)?;
-    let coef = &proj.coefficients;
+    Some(coefficient_features(
+        &proj.coefficients,
+        covariates,
+        cov_weight,
+    ))
+}
+
+/// Feature vectors of the curves with basis coefficients `coef`, and their dimension.
+pub(super) fn coefficient_features(
+    coef: &FdMatrix,
+    covariates: Option<&FdMatrix>,
+    cov_weight: f64,
+) -> (Vec<Vec<f64>>, usize) {
+    let n = coef.nrows();
     let d_basis = coef.ncols();
 
     let d_cov = covariates.map_or(0, super::super::matrix::FdMatrix::ncols);
@@ -43,7 +55,7 @@ pub(super) fn build_features(
         features.push(row);
     }
 
-    Some((features, d))
+    (features, d)
 }
 
 // ---------------------------------------------------------------------------

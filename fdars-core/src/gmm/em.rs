@@ -287,6 +287,7 @@ pub(super) fn finalize_gmm(
         converged,
         k,
         d,
+        argvals_range: None,
     }
 }
 

@@ -21,7 +21,7 @@ use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 
 use super::control::{spe_control_limit, t2_control_limit, ControlLimit};
-use super::mfpca::{mfpca, MfpcaConfig, MfpcaResult};
+use super::mfpca::{grid_weights, mfpca_weighted, MfpcaConfig, MfpcaResult};
 use super::stats::{hotelling_t2, spe_multivariate, spe_univariate};
 
 /// Configuration for SPM chart construction.
@@ -667,6 +667,11 @@ fn monitor_fields_recon(
 
 /// Build a multivariate SPM chart from Phase I data.
 ///
+/// The components do not depend on the spacing and the number of the grid points: in the MFPCA a point
+/// counts by the width of its cell, and all variables count the same. On evenly spaced grids with the same
+/// number of points this is [`mfpca`](super::mfpca::mfpca). The weights are scaled to have a mean of 1, so scores and
+/// eigenvalues have the scale of `mfpca`, not of [`mfpca_with_argvals`](super::mfpca::mfpca_with_argvals).
+///
 /// # Arguments
 /// * `variables` - Slice of in-control functional matrices (each n x m_p)
 /// * `argvals_list` - Per-variable grid points
@@ -674,7 +679,8 @@ fn monitor_fields_recon(
 ///
 /// # Errors
 ///
-/// Returns errors from MFPCA, T-squared computation, or control limit estimation.
+/// Returns [`FdarError::InvalidParameter`] if a grid is not finite or not increasing, and errors from MFPCA,
+/// T-squared computation, or control limit estimation.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn mf_spm_phase1(
     variables: &[&FdMatrix],
@@ -735,7 +741,8 @@ pub fn mf_spm_phase1(
         ncomp: config.ncomp,
         weighted: true,
     };
-    let mfpca_result = mfpca(&tune_refs, &mfpca_config)?;
+    let weights = grid_weights(argvals_list)?;
+    let mfpca_result = mfpca_weighted(&tune_refs, weights.as_deref(), &mfpca_config)?;
     let actual_ncomp = mfpca_result.eigenvalues.len();
 
     // Project calibration set

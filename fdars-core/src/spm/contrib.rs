@@ -380,20 +380,26 @@ fn t2_mfpca_validate(scores: &FdMatrix, mfpca: &MfpcaResult) -> Result<usize, Fd
 ///
 /// For each PC `l` and variable `v`, computes:
 /// `weight[v][l] = ||ψ_l^(v)||² / sum_v' ||ψ_l^(v')||²`
-/// where norms are computed over the variable's eigenfunction block.
+/// where norms are computed over the variable's eigenfunction block, with the integration weights that
+/// the rotation matrix contains.
 fn t2_mfpca_compute_weights(mfpca: &MfpcaResult, ncomp: usize, p: usize) -> Vec<Vec<f64>> {
     let mut weights = vec![vec![0.0_f64; ncomp]; p];
     for l in 0..ncomp {
         let mut total_norm = 0.0;
         let mut var_norms = vec![0.0_f64; p];
+        let mut offset = 0;
         for (v, ef) in mfpca.eigenfunctions.iter().enumerate() {
             let m_v = ef.nrows();
             let ef_ncomp = ef.ncols().min(ncomp);
+            let rotation = &mfpca.combined_rotation;
             if l < ef_ncomp {
-                let norm_sq: f64 = (0..m_v).map(|j| ef[(j, l)] * ef[(j, l)]).sum();
+                let norm_sq: f64 = (0..m_v)
+                    .map(|j| ef[(j, l)] * rotation[(offset + j, l)])
+                    .sum();
                 var_norms[v] = norm_sq;
                 total_norm += norm_sq;
             }
+            offset += m_v;
         }
         if total_norm > 0.0 {
             for v in 0..p {

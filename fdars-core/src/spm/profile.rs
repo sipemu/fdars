@@ -381,22 +381,24 @@ fn profile_effective_n(n_windows: usize, lag1: f64) -> f64 {
 /// * `chart` - Phase I profile chart
 /// * `new_y` - New response functional data (n × m)
 /// * `new_predictors` - New scalar predictors (n × p)
-/// * `argvals` - Grid points (length m); not used, the chart holds the grid
+/// * `argvals` - Grid points of `new_y` (length m), which must be those of the chart
 /// * `config` - Profile monitoring configuration
 ///
-/// `new_y` must be on the grid of the chart; only the number of points is checked. Move curves on another
-/// grid to it with
+/// No statistic needs `argvals`: the FPCA of the chart holds its integration weights. As in the other
+/// monitoring functions, only the number of points is checked, so curves from another grid with as many
+/// points give wrong results without a sign. Move them to the grid of the chart with
 /// [`FitGrid::curves_on_fit_grid`](crate::fit_grid::FitGrid::curves_on_fit_grid).
 ///
 /// # Errors
 ///
-/// Returns errors from FOSR or projection.
+/// Returns [`FdarError::InvalidDimension`] if `new_y` or `argvals` does not have as many points as the grid of
+/// the chart or `new_predictors` not one row per curve, and errors from FOSR or projection.
 #[must_use = "monitoring result should not be discarded"]
 pub fn profile_monitor(
     chart: &ProfileChart,
     new_y: &FdMatrix,
     new_predictors: &FdMatrix,
-    _argvals: &[f64],
+    argvals: &[f64],
     config: &ProfileMonitorConfig,
 ) -> Result<ProfileMonitorResult, FdarError> {
     if config.step_size == 0 {
@@ -420,6 +422,13 @@ pub fn profile_monitor(
             parameter: "new_y",
             expected: format!("{expected_m} columns (grid points)"),
             actual: format!("{} columns", new_y.ncols()),
+        });
+    }
+    if argvals.len() != expected_m {
+        return Err(FdarError::InvalidDimension {
+            parameter: "argvals",
+            expected: format!("{expected_m} (grid points of the chart)"),
+            actual: format!("{}", argvals.len()),
         });
     }
 

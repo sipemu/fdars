@@ -1,10 +1,16 @@
 //! Clustering wrapper and prediction for GMM.
 
 use super::em::{e_step, gmm_em, hard_assignments, resp_to_membership};
-use super::init::build_features;
+use super::init::{build_features, coefficient_features};
 use super::{CovType, GmmClusterResult, GmmFitResult};
-use crate::basis::projection::ProjectionBasisType;
+use crate::basis::projection::{
+    fdata_to_basis, fdata_to_basis_with_range, grid_span, BasisProjectionResult,
+    ProjectionBasisType,
+};
 use crate::error::FdarError;
+use crate::fit_grid::tolerance;
+use crate::grid::validate_argvals;
+use crate::helpers::{fdata_interpolate, InterpolationMethod};
 use crate::matrix::FdMatrix;
 use crate::new_data::check_covariate_rows;
 
@@ -193,15 +199,70 @@ pub fn gmm_cluster(
     }
 
     best_result
-        .map(|best| GmmClusterResult {
-            best,
-            bic_values,
-            icl_values,
+        .map(|mut best| {
+            best.argvals_range = Some(grid_span(argvals));
+            GmmClusterResult {
+                best,
+                bic_values,
+                icl_values,
+            }
         })
         .ok_or_else(|| FdarError::ComputationFailed {
             operation: "gmm_cluster",
             detail: "no valid GMM fit found for any K in range; try widening k_range, increasing n_init, or reducing nbasis".to_string(),
         })
+}
+
+/// Basis coefficients of new curves, with the basis on the `range` of the training grid.
+///
+/// Curves on a longer grid are cut at the ends of `range`, where linear interpolation gives the values.
+/// Without `range` the basis is placed on the range of `argvals`.
+fn project_new_curves(
+    new_data: &FdMatrix,
+    argvals: &[f64],
+    nbasis: usize,
+    basis_type: ProjectionBasisType,
+    range: Option<(f64, f64)>,
+) -> Result<BasisProjectionResult, FdarError> {
+    let span = grid_span(argvals);
+    let Some((a, b)) = range.filter(|&r| r != span && argvals.len() == new_data.ncols()) else {
+        return fdata_to_basis(new_data, argvals, nbasis, basis_type).ok_or_else(projection_failed);
+    };
+    let tol = tolerance(&[a, b]);
+    if span.0 > a + tol || span.1 < b - tol {
+        return Err(FdarError::InvalidParameter {
+            parameter: "argvals",
+            message: format!(
+                "must cover the range of the training grid from {a} to {b}, got {} to {}; there is no \
+                 extrapolation",
+                span.0, span.1
+            ),
+        });
+    }
+    if span.0 >= a - tol && span.1 <= b + tol {
+        // The same range up to rounding.
+        let points: Vec<f64> = argvals.iter().map(|t| t.clamp(a, b)).collect();
+        return fdata_to_basis_with_range(new_data, &points, nbasis, basis_type, Some((a, b)))
+            .ok_or_else(projection_failed);
+    }
+    validate_argvals(argvals, new_data.ncols())?;
+    let inside = argvals
+        .iter()
+        .copied()
+        .filter(|&t| t > a + tol && t < b - tol);
+    let points: Vec<f64> = std::iter::once(a).chain(inside).chain([b]).collect();
+    let cut = fdata_interpolate(new_data, argvals, &points, InterpolationMethod::Linear);
+    fdata_to_basis_with_range(&cut, &points, nbasis, basis_type, Some((a, b)))
+        .ok_or_else(projection_failed)
+}
+
+fn projection_failed() -> FdarError {
+    FdarError::ComputationFailed {
+        operation: "build_features",
+        detail: "basis projection failed for new data; check that new_data has rows, argvals has one finite \
+                 point per column and nbasis >= 2"
+            .to_string(),
+    }
 }
 
 /// Predict cluster assignments for new observations.
@@ -216,16 +277,26 @@ pub fn gmm_cluster(
 /// * `cov_weight` — Covariate weight (must match training)
 /// * `cov_type` — Covariance type (must match training)
 ///
-/// The basis covers the range of `argvals`. It must be the range of the training grid, which is not
-/// checked: curves on another range give wrong clusters.
+/// The curves are projected onto the basis, so `new_data` may be on another grid than the training
+/// curves. The basis covers the range of the training grid
+/// ([`argvals_range`](GmmFitResult::argvals_range)):
+///
+/// - A grid with the same range, up to rounding, is used as it is.
+/// - A longer grid is cut to the training range; linear interpolation gives the values at its ends.
+/// - A grid that does not cover the training range is an error. There is no extrapolation.
+///
+/// The part of the grid within the training range should have at least as many points as there are basis
+/// functions. A fit of [`gmm_em`] does not know the training range. The basis then covers the range of
+/// `argvals`, and curves on another range than the training curves give wrong clusters without a sign.
 ///
 /// # Errors
 ///
 /// Returns [`FdarError::ComputationFailed`] if basis projection fails for the
 /// new data.
 /// Returns [`FdarError::InvalidDimension`] if `new_covariates` is missing, extra or of the
-/// wrong shape, or `nbasis` differs from the fit. The curves are projected onto the basis, so
-/// `new_data` may be on another grid than the training curves.
+/// wrong shape, or `nbasis` differs from the fit.
+/// Returns [`FdarError::InvalidParameter`] if `argvals` does not cover the range of the training grid, or
+/// is longer and not strictly increasing.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn predict_gmm(
     new_data: &FdMatrix,
@@ -238,18 +309,10 @@ pub fn predict_gmm(
     cov_type: CovType,
 ) -> Result<(Vec<usize>, FdMatrix), FdarError> {
     check_covariate_rows(new_covariates, new_data.nrows(), "new_covariates")?;
-    let (features, n_features) = build_features(
-        new_data,
-        argvals,
-        new_covariates,
-        nbasis,
-        basis_type,
-        cov_weight,
-    )
-    .ok_or_else(|| FdarError::ComputationFailed {
-        operation: "build_features",
-        detail: "basis projection failed for new data; ensure new_data has the same number of evaluation points as the training data".to_string(),
-    })?;
+    let range = result.argvals_range;
+    let projection = project_new_curves(new_data, argvals, nbasis, basis_type, range)?;
+    let (features, n_features) =
+        coefficient_features(&projection.coefficients, new_covariates, cov_weight);
 
     let k = result.k;
     let d = result.d;

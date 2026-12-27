@@ -16,6 +16,12 @@
 //!    are back-scaled by the per-variable scale factor when reconstructing,
 //!    so that reconstruction returns values on the original measurement scale.
 //!
+//! # Grids
+//!
+//! [`mfpca`] sums over the grid points. Its components therefore depend on where the points are and
+//! how many each variable has: a dense part of a grid, or a variable with more points, gets more weight.
+//! [`mfpca_with_argvals`] takes the grids and replaces the sums by integrals.
+//!
 //! # Projection accuracy
 //!
 //! The projection error ||X - X_hat||² is bounded by sum_{l > ncomp} lambda_l
@@ -39,6 +45,7 @@
 //!   and the eigendecomposition is described in Section 2.3, Eq. 3-5.
 
 use crate::error::FdarError;
+use crate::grid::{fpca_weights, relative_cell_widths, scale_columns, validate_points};
 use crate::linalg::svd_checked;
 use crate::matrix::FdMatrix;
 
@@ -72,16 +79,19 @@ pub struct MfpcaResult {
     /// Score matrix (n x ncomp).
     pub scores: FdMatrix,
     /// Eigenfunctions split by variable (one FdMatrix per variable, each m_p x ncomp).
+    /// [`reconstruct`](Self::reconstruct) uses them.
     pub eigenfunctions: Vec<FdMatrix>,
     /// Eigenvalues (length ncomp): squared singular values divided by (n-1).
     pub eigenvalues: Vec<f64>,
     /// Per-variable mean functions.
     pub means: Vec<Vec<f64>>,
-    /// Per-variable standard deviations (sqrt of mean column variance).
+    /// Per-variable standard deviations (sqrt of mean column variance; with grids, of the mean variance over
+    /// the domain).
     pub scales: Vec<f64>,
     /// Grid sizes per variable.
     pub grid_sizes: Vec<usize>,
-    /// Combined rotation matrix (sum(m_p) x ncomp) — internal use for projection.
+    /// Combined rotation matrix (sum(m_p) x ncomp) for projection: the eigenfunctions times the integration
+    /// weights, which are 1 in [`mfpca`].
     pub(super) combined_rotation: FdMatrix,
     /// Threshold below which a variable's scale is treated as 1.0 (avoids division by near-zero).
     pub(super) scale_threshold: f64,
@@ -90,7 +100,9 @@ pub struct MfpcaResult {
 impl MfpcaResult {
     /// Project new multivariate functional data onto the MFPCA score space.
     ///
-    /// Each element of `new_data` is an n_new x m_p matrix for variable p.
+    /// Each element of `new_data` is an n_new x m_p matrix for variable p, on the training grid of the
+    /// variable. Only the number of points is checked. Move curves on another grid to it with
+    /// [`curves_on_fit_grid`](crate::fit_grid::curves_on_fit_grid).
     ///
     /// # Errors
     ///
@@ -186,7 +198,8 @@ impl MfpcaResult {
     ///
     /// # Errors
     ///
-    /// Returns [`FdarError::InvalidParameter`] if `ncomp` exceeds available components.
+    /// Returns [`FdarError::InvalidParameter`] if `ncomp` exceeds available components, and
+    /// [`FdarError::InvalidDimension`] if `eigenfunctions` was changed and no longer has the shape of the fit.
     pub fn reconstruct(&self, scores: &FdMatrix, ncomp: usize) -> Result<Vec<FdMatrix>, FdarError> {
         let max_comp = self.combined_rotation.ncols().min(scores.ncols());
         if ncomp == 0 || ncomp > max_comp {
@@ -196,25 +209,13 @@ impl MfpcaResult {
             });
         }
 
+        self.validate_eigenfunctions(ncomp)?;
+
         let n = scores.nrows();
-        let total_cols: usize = self.grid_sizes.iter().sum();
-
-        // Reconstruct in combined space: stacked_recon = scores * rotation^T
-        let mut stacked = FdMatrix::zeros(n, total_cols);
-        for i in 0..n {
-            for j in 0..total_cols {
-                let mut val = 0.0;
-                for k in 0..ncomp {
-                    val += scores[(i, k)] * self.combined_rotation[(j, k)];
-                }
-                stacked[(i, j)] = val;
-            }
-        }
-
-        // Split by variable, un-scale, and add means
+        // Per variable: scores * eigenfunctions^T, un-scaled, plus the mean
         let mut result = Vec::with_capacity(self.means.len());
-        let mut col_offset = 0;
         for (p, m_p) in self.grid_sizes.iter().enumerate() {
+            let eigenfunctions = &self.eigenfunctions[p];
             let scale = if self.scales[p] >= self.scale_threshold {
                 self.scales[p]
             } else {
@@ -223,17 +224,43 @@ impl MfpcaResult {
             let mut var_mat = FdMatrix::zeros(n, *m_p);
             for i in 0..n {
                 for j in 0..*m_p {
-                    var_mat[(i, j)] = stacked[(i, col_offset + j)] * scale + self.means[p][j];
+                    let mut val = 0.0;
+                    for k in 0..ncomp {
+                        val += scores[(i, k)] * eigenfunctions[(j, k)];
+                    }
+                    var_mat[(i, j)] = val * scale + self.means[p][j];
                 }
             }
-            col_offset += m_p;
             result.push(var_mat);
         }
         Ok(result)
     }
+
+    /// Require the public field `eigenfunctions` to have one block per variable with `ncomp` components.
+    fn validate_eigenfunctions(&self, ncomp: usize) -> Result<(), FdarError> {
+        let blocks = &self.eigenfunctions;
+        let fits = blocks.len() == self.grid_sizes.len()
+            && blocks
+                .iter()
+                .zip(&self.grid_sizes)
+                .all(|(b, &m_p)| b.nrows() == m_p && b.ncols() >= ncomp);
+        if fits {
+            return Ok(());
+        }
+        let shapes: Vec<_> = blocks.iter().map(FdMatrix::shape).collect();
+        Err(FdarError::InvalidDimension {
+            parameter: "eigenfunctions",
+            expected: format!("{:?} rows, at least {ncomp} columns", self.grid_sizes),
+            actual: format!("{shapes:?}"),
+        })
+    }
 }
 
 /// Perform multivariate FPCA on multiple functional variables.
+///
+/// The components depend on the spacing and the number of the grid points, because all points of all
+/// variables count the same. Use [`mfpca_with_argvals`] if a grid is uneven or the variables have different
+/// numbers of points.
 ///
 /// # Arguments
 /// * `variables` - Slice of n x m_p matrices, one per functional variable
@@ -261,6 +288,121 @@ impl MfpcaResult {
 /// if the SVD fails.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn mfpca(variables: &[&FdMatrix], config: &MfpcaConfig) -> Result<MfpcaResult, FdarError> {
+    mfpca_weighted(variables, None, config)
+}
+
+/// [`mfpca`] for curves observed on the grids `argvals_list`, one per variable.
+///
+/// Sums over the grid points become integrals over the domains, so the components do not depend on how
+/// the grids are spaced or how many points they have, up to the error of the integration rule. The inner
+/// product of the (scaled) curves f and g is
+///
+/// - `weighted = true`: `Σ_p 1/|T_p| ∫ f_p g_p dt`, the mean over the domain `T_p` of each variable, after
+///   division by [`scales`](MfpcaResult::scales). Every variable then has a total variance of 1. This is the
+///   weight `1 / ∫ Var(X_p) dt` of Happ & Greven (2018). The units of the grids do not matter.
+/// - `weighted = false`: `Σ_p ∫ f_p g_p dt`. Variables with a longer domain count more.
+///
+/// The eigenfunctions have norm 1 in this inner product. So scores, eigenvalues and eigenfunctions have
+/// another scale than those of [`mfpca`], also on uniform grids; T² does not. As there, the sign of
+/// a component is arbitrary. [`MfpcaResult::project`] and [`MfpcaResult::reconstruct`] use the same inner
+/// product.
+///
+/// # Arguments
+/// * `variables` - Slice of n x m_p matrices, one per functional variable
+/// * `argvals_list` - Evaluation points of each variable (length m_p)
+/// * `config` - MFPCA configuration
+///
+/// # Errors
+///
+/// As [`mfpca`]; also [`FdarError::InvalidDimension`] if there is not one grid per variable and one point
+/// per column, and [`FdarError::InvalidParameter`] if a grid is not finite and strictly increasing.
+///
+/// # Example
+///
+/// ```
+/// use fdars_core::matrix::FdMatrix;
+/// use fdars_core::spm::mfpca::{mfpca_with_argvals, MfpcaConfig};
+///
+/// // Lines with a random slope, on an uneven grid: X(t) = u t, so ψ(t) = √3 t on [0, 1].
+/// let t = [0.0, 0.05, 0.1, 0.15, 0.2, 0.4, 0.6, 0.8, 1.0];
+/// let mut x = FdMatrix::zeros(4, 9);
+/// for (i, u) in [-3.0, -1.0, 1.0, 3.0].iter().enumerate() {
+///     for (j, t) in t.iter().enumerate() {
+///         x[(i, j)] = u * t;
+///     }
+/// }
+/// let mut config = MfpcaConfig::default();
+/// config.ncomp = 1;
+/// config.weighted = false;
+/// let fit = mfpca_with_argvals(&[&x], &[&t], &config).unwrap();
+/// // Var(u) = 20/3 and ∫ t² dt = 1/3.
+/// assert!((fit.eigenvalues[0] - 20.0 / 9.0).abs() < 1e-10);
+/// assert!((fit.eigenfunctions[0][(8, 0)].abs() - 3f64.sqrt()).abs() < 1e-10);
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn mfpca_with_argvals(
+    variables: &[&FdMatrix],
+    argvals_list: &[&[f64]],
+    config: &MfpcaConfig,
+) -> Result<MfpcaResult, FdarError> {
+    if argvals_list.len() != variables.len() {
+        return Err(FdarError::InvalidDimension {
+            parameter: "argvals_list",
+            expected: format!("{} (one grid per variable)", variables.len()),
+            actual: argvals_list.len().to_string(),
+        });
+    }
+    let mut weights = Vec::with_capacity(variables.len());
+    for (var, argvals) in variables.iter().zip(argvals_list) {
+        validate_points(argvals, var.ncols(), "argvals_list")?;
+        let mut w = fpca_weights(argvals);
+        if config.weighted {
+            let length: f64 = w.iter().sum();
+            w.iter_mut().for_each(|w| *w /= length);
+        }
+        weights.push(w);
+    }
+    mfpca_weighted(variables, Some(&weights), config)
+}
+
+/// Weights that make [`mfpca`] independent of the grids but keep its scale, or `None` if all points already
+/// count the same: evenly spaced grids with the same number of points.
+///
+/// A point counts by the width of its cell, and every variable counts like one with the mean number of
+/// points.
+pub(super) fn grid_weights(argvals_list: &[&[f64]]) -> Result<Option<Vec<Vec<f64>>>, FdarError> {
+    let widths: Vec<Option<Vec<f64>>> = argvals_list
+        .iter()
+        .map(|t| relative_cell_widths(t))
+        .collect();
+    let same_size = argvals_list.windows(2).all(|w| w[0].len() == w[1].len());
+    if same_size && widths.iter().all(Option::is_none) {
+        return Ok(None);
+    }
+    let total: usize = argvals_list.iter().map(|t| t.len()).sum();
+    let mean_size = total as f64 / argvals_list.len() as f64;
+    let mut weights = Vec::with_capacity(argvals_list.len());
+    for (width, argvals) in widths.into_iter().zip(argvals_list) {
+        let mut w = width.unwrap_or_else(|| vec![1.0; argvals.len()]);
+        if w.iter().any(|w| !(w.is_finite() && *w > 0.0)) {
+            return Err(FdarError::InvalidParameter {
+                parameter: "argvals_list",
+                message: "must be finite and increasing".to_string(),
+            });
+        }
+        let factor = mean_size / w.iter().sum::<f64>();
+        w.iter_mut().for_each(|w| *w *= factor);
+        weights.push(w);
+    }
+    Ok(Some(weights))
+}
+
+/// MFPCA with one positive weight per grid point of each variable; `None` counts every point as 1.
+pub(super) fn mfpca_weighted(
+    variables: &[&FdMatrix],
+    weights: Option<&[Vec<f64>]>,
+    config: &MfpcaConfig,
+) -> Result<MfpcaResult, FdarError> {
     let n = mfpca_validate(variables)?;
 
     let grid_sizes: Vec<usize> = variables.iter().map(|v| v.ncols()).collect();
@@ -268,7 +410,7 @@ pub fn mfpca(variables: &[&FdMatrix], config: &MfpcaConfig) -> Result<MfpcaResul
     let ncomp = config.ncomp.min(n).min(total_cols);
 
     // Step 1: Center each variable and compute scale
-    let (means, mut scales) = mfpca_compute_means_scales(variables, n);
+    let (means, mut scales) = mfpca_compute_means_scales(variables, weights, n);
 
     // Use relative threshold for scale: 1e-12 * max(scales).
     // Variables with scale below this threshold contribute negligible variance
@@ -281,7 +423,7 @@ pub fn mfpca(variables: &[&FdMatrix], config: &MfpcaConfig) -> Result<MfpcaResul
     // NOTE: mfpca_build_stacked takes &mut scales to propagate the scales[p]=1.0
     // mutation (when !weighted) back to the caller — preserving MfpcaResult.scales
     // for use in MfpcaResult::project() and reconstruct().
-    let stacked = mfpca_build_stacked(
+    let mut stacked = mfpca_build_stacked(
         variables,
         &means,
         &mut scales,
@@ -291,6 +433,13 @@ pub fn mfpca(variables: &[&FdMatrix], config: &MfpcaConfig) -> Result<MfpcaResul
         config.weighted,
         scale_threshold,
     );
+
+    // The SVD of the curves times sqrt(w) sums with the weights w.
+    let sqrt_weights: Option<Vec<f64>> =
+        weights.map(|w| w.iter().flatten().map(|w| w.sqrt()).collect());
+    if let Some(factors) = &sqrt_weights {
+        scale_columns(&mut stacked, factors);
+    }
 
     // Step 3: SVD on stacked matrix
     let svd = svd_checked(stacked.to_dmatrix(), true, true, "MFPCA SVD")?;
@@ -309,8 +458,11 @@ pub fn mfpca(variables: &[&FdMatrix], config: &MfpcaConfig) -> Result<MfpcaResul
     })?;
 
     // Step 4: Extract components
-    let (scores, combined_rotation, eigenvalues, eigenfunctions) =
+    let (scores, mut combined_rotation, eigenvalues, mut eigenfunctions) =
         mfpca_extract_components(&svd, u, v_t, ncomp, n, total_cols, &grid_sizes)?;
+    if let Some(factors) = &sqrt_weights {
+        mfpca_apply_weights(&mut combined_rotation, &mut eigenfunctions, factors);
+    }
 
     Ok(MfpcaResult {
         scores,
@@ -356,15 +508,40 @@ fn mfpca_validate(variables: &[&FdMatrix]) -> Result<usize, FdarError> {
     Ok(n)
 }
 
+/// Turn the singular vectors of the curves times `sqrt(w)` into eigenfunctions (divided by `sqrt(w)`) and the
+/// matrix for projection (times `sqrt(w)`).
+fn mfpca_apply_weights(
+    combined_rotation: &mut FdMatrix,
+    eigenfunctions: &mut [FdMatrix],
+    sqrt_weights: &[f64],
+) {
+    for k in 0..combined_rotation.ncols() {
+        let mut factors = sqrt_weights.iter();
+        for block in eigenfunctions.iter_mut() {
+            for (v, f) in block.column_mut(k).iter_mut().zip(&mut factors) {
+                *v /= f;
+            }
+        }
+        for (v, f) in combined_rotation.column_mut(k).iter_mut().zip(sqrt_weights) {
+            *v *= f;
+        }
+    }
+}
+
 /// Compute per-variable column means and scales (sqrt of mean column variance).
 ///
 /// Returns `(means, scales)` where `means[p]` is the mean function for variable p
-/// and `scales[p]` is the sqrt of its mean column variance.
-fn mfpca_compute_means_scales(variables: &[&FdMatrix], n: usize) -> (Vec<Vec<f64>>, Vec<f64>) {
+/// and `scales[p]` is the sqrt of its (weighted) mean column variance.
+fn mfpca_compute_means_scales(
+    variables: &[&FdMatrix],
+    weights: Option<&[Vec<f64>]>,
+    n: usize,
+) -> (Vec<Vec<f64>>, Vec<f64>) {
     let mut means: Vec<Vec<f64>> = Vec::with_capacity(variables.len());
     let mut scales: Vec<f64> = Vec::with_capacity(variables.len());
 
-    for var in variables.iter() {
+    for (p, var) in variables.iter().enumerate() {
+        let w = weights.map(|w| &w[p]);
         let (_, m_p) = var.shape();
         let mut mean = vec![0.0; m_p];
         for j in 0..m_p {
@@ -378,9 +555,9 @@ fn mfpca_compute_means_scales(variables: &[&FdMatrix], n: usize) -> (Vec<Vec<f64
             let col = var.column(j);
             let var_j: f64 =
                 col.iter().map(|&v| (v - mean[j]).powi(2)).sum::<f64>() / (n as f64 - 1.0);
-            mean_var += var_j;
+            mean_var += w.map_or(var_j, |w| w[j] * var_j);
         }
-        mean_var /= m_p as f64;
+        mean_var /= w.map_or(m_p as f64, |w| w.iter().sum());
         let scale = mean_var.sqrt();
 
         means.push(mean);
@@ -491,4 +668,34 @@ fn mfpca_extract_components(
     }
 
     Ok((scores, combined_rotation, eigenvalues, eigenfunctions))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn grid_weights_only_where_the_points_do_not_count_the_same() {
+        let even: Vec<f64> = (0..5).map(|j| 2.0 + 0.1 * f64::from(j)).collect();
+        let long: Vec<f64> = (0..5).map(|j| 30.0 * f64::from(j)).collect();
+        assert!(grid_weights(&[&even, &long]).unwrap().is_none());
+
+        // 5 and 3 points: every variable gets the weight 4.
+        let w = grid_weights(&[&even, &long[..3]]).unwrap().unwrap();
+        assert_eq!(w, vec![vec![4.0 / 5.0; 5], vec![4.0 / 3.0; 3]]);
+
+        // Spacings 1, 3, 2: cells 1, 2, 2.5, 2 with sum 7.5.
+        let w = grid_weights(&[&[0.0, 1.0, 4.0, 6.0]]).unwrap().unwrap();
+        for (w, cell) in w[0].iter().zip([1.0, 2.0, 2.5, 2.0]) {
+            assert!((w - 4.0 * cell / 7.5).abs() < 1e-14);
+        }
+
+        for bad in [
+            [0.0, 1.0, f64::NAN, 3.0],
+            [0.0, 1.0, 2.0, f64::INFINITY],
+            [0.0, 3.0, 1.0, 2.0],
+        ] {
+            assert!(grid_weights(&[&bad]).is_err());
+        }
+    }
 }

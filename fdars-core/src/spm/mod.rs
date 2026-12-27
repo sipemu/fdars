@@ -104,7 +104,7 @@ pub use local_residual::{
     LocalResidualMonitorResult, ScanDirection,
 };
 pub use mewma::{spm_mewma_monitor, MewmaConfig, MewmaMonitorResult};
-pub use mfpca::{mfpca, MfpcaConfig, MfpcaResult};
+pub use mfpca::{mfpca, mfpca_with_argvals, MfpcaConfig, MfpcaResult};
 pub use ncomp::{select_ncomp, NcompMethod};
 pub use partial::{
     spm_monitor_partial, spm_monitor_partial_batch, DomainCompletion, PartialDomainConfig,

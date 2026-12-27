@@ -61,6 +61,12 @@ pub struct GmmFitResult {
     pub k: usize,
     /// Feature dimension (basis coefficients + covariates)
     pub d: usize,
+    /// Smallest and largest evaluation point of the training curves, over which the basis was placed.
+    ///
+    /// [`predict_gmm`] places the basis of new curves there too. `None` for a fit of [`gmm_em`], which
+    /// gets features instead of curves: `predict_gmm` then places the basis on the range of the new grid.
+    /// Set the field if the features are coefficients of a basis on a known range.
+    pub argvals_range: Option<(f64, f64)>,
 }
 
 /// Result from automatic K selection.

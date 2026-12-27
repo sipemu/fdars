@@ -126,6 +126,7 @@ This document maps each public function in the `spm` module to the paper(s) that
 | Function | Method | Reference |
 |----------|--------|-----------|
 | `mfpca` | Multivariate Functional PCA | Happ & Greven (2018), S2.2--2.3, Eqs. 3--5, pp. 649--659 |
+| `mfpca_with_argvals` | Multivariate Functional PCA with integrals over the grids | Happ & Greven (2018), S2.2--2.3, Eqs. 3--5, pp. 649--659 |
 
 ---
 
