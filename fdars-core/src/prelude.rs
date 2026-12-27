@@ -150,7 +150,7 @@ pub use crate::peer::{
 
 // Wavelet-domain regression (v0.37.0)
 pub use crate::wavelet::regression::{
-    wcr, wnet, WcrConfig, WcrMethod, WcrResult, WnetConfig, WnetResult,
+    wcr, wnet, WcrConfig, WcrMethod, WcrResult, WcrWeighting, WnetConfig, WnetResult,
 };
 pub use crate::wavelet::{
     decompose, decompose_matrix, max_level, reconstruct, BoundaryMode, WaveletCoeffs, WaveletFamily,

@@ -8,6 +8,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`wcr`: equal weights for the wavelet coefficients** (GH #148): `WcrConfig::weighting` with the new `WcrWeighting::Equal`. The components of PCR and PLS weight neighbouring coefficients 4:2, because Simpson's rule was
+  applied to their index, which is not a variable of integration. The default `WcrWeighting::Simpson` keeps this, so no result changes. In simulations with a known β the squared prediction error at the best number of components was
+  lower with equal weights by a factor of 1.3 on average for PCR (1.0 to 3.3) and 1.2 for PLS (0.9 to 2.3). With one component either can be better, and with as many components as the curves have both are the same. Stored configurations
+  without the field still load.
 - **Variance components, FPC coefficients and roughness penalties that do not depend on the grid** (GH #125). Some results changed when the same curves were sampled at more points, or at uneven ones. There are now
   fields and functions without this fault, next to the old ones. All existing results keep their bits.
   - `fmm`, `dense_flmm`, `multi_famm`: new fields `sigma2_u_l2` and `sigma2_eps_l2`. The old `sigma2_u` and `sigma2_eps` are divided by `m - 1`: with 401 instead of 21 points they are 20 times

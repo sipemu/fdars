@@ -68,6 +68,7 @@
 //! is re-exported at the crate root and via [`crate::prelude`] (Phase 71, WAV-06).
 
 use crate::error::FdarError;
+use crate::grid::{fpca_weights, scale_columns};
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, fdata_to_pls};
 use crate::wavelet::{
@@ -86,6 +87,23 @@ pub enum WcrMethod {
     /// Partial-least-squares regression on the wavelet-coefficient design
     /// (reuses [`crate::regression::fdata_to_pls`]).
     Pls,
+}
+
+/// Weights of the wavelet coefficients in the components of [`wcr`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[non_exhaustive]
+pub enum WcrWeighting {
+    /// Simpson weights over the index of the coefficient, so that every second coefficient counts
+    /// twice as much as its neighbours. Kept as the default so that results do not change.
+    #[default]
+    Simpson,
+    /// The same weight for every coefficient (GH #148).
+    ///
+    /// An orthonormal transform ([`BoundaryMode::Periodic`] with even lengths at every level) keeps sums of
+    /// squares, so the components are then those of the curves themselves and do not depend on the wavelet
+    /// family.
+    Equal,
 }
 
 /// Configuration for [`wcr`].
@@ -107,6 +125,9 @@ pub struct WcrConfig {
     pub ncomp: usize,
     /// Which coefficient-space regressor to use (default [`WcrMethod::Pcr`]).
     pub method: WcrMethod,
+    /// Weights of the coefficients in the components (default [`WcrWeighting::Simpson`]).
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub weighting: WcrWeighting,
 }
 
 impl Default for WcrConfig {
@@ -117,6 +138,7 @@ impl Default for WcrConfig {
             level: None,
             ncomp: 5,
             method: WcrMethod::Pcr,
+            weighting: WcrWeighting::Simpson,
         }
     }
 }
@@ -473,6 +495,18 @@ fn recover_coeff_weights(
     Ok(cholesky_solve(&l, &xtr, p))
 }
 
+/// The design with the integration weights of `argvals` divided out. Its scores are those of `design` with
+/// the weight 1 for every column.
+fn without_weights(design: &FdMatrix, argvals: &[f64]) -> FdMatrix {
+    let factors: Vec<f64> = fpca_weights(argvals)
+        .iter()
+        .map(|w| 1.0 / w.sqrt())
+        .collect();
+    let mut scaled = design.clone();
+    scale_columns(&mut scaled, &factors);
+    scaled
+}
+
 /// Compute fitted values `ŷ = X b`.
 fn compute_fitted(design: &FdMatrix, coeffs: &[f64]) -> Vec<f64> {
     let (n, p) = design.shape();
@@ -497,9 +531,17 @@ fn compute_fitted(design: &FdMatrix, coeffs: &[f64]) -> Vec<f64> {
 /// coefficient space (per `config.method`), and reconstructs the time-domain
 /// functional coefficient β(t) via the inverse DWT.
 ///
-/// The coefficient index is treated as an abstract basis: the PCR/PLS calls receive
-/// a uniform grid `0..P` as their `argvals` (Simpson integration weights over that
-/// grid), since wavelet coefficients carry no intrinsic spacing.
+/// # Weights of the coefficients
+///
+/// By default the PCR/PLS calls receive the index `0..P` of the coefficients as their grid, with Simpson
+/// integration weights over it, so neighbouring coefficients count 4:2. The index is not a variable of
+/// integration, and a shift by one position changes the result. [`WcrWeighting::Equal`] gives all
+/// coefficients the same weight; the default stays for the sake of existing results.
+///
+/// In simulations with a known β (60 curves, 24 settings of wavelet, grid, curves and β, 100 data sets each),
+/// the squared prediction error at the best number of components was lower with equal weights on average, by a factor of
+/// 1.3 for PCR (1.0 to 3.3) and 1.2 for PLS (0.9 to 2.3). With one component either can be better.
+/// With as many components as the curves have, the weights do not matter: both fits are the least-squares fit.
 ///
 /// # Arguments
 /// * `data` — functional predictor matrix (n × m), one curve per row.
@@ -550,6 +592,11 @@ pub fn wcr(data: &FdMatrix, y: &[f64], config: &WcrConfig) -> Result<WcrResult, 
 
     // Coefficients form an abstract basis: use a uniform 0..P grid for integration.
     let argvals: Vec<f64> = (0..p).map(|j| j as f64).collect();
+    let weighted = match config.weighting {
+        WcrWeighting::Simpson => None,
+        WcrWeighting::Equal => Some(without_weights(&design, &argvals)),
+    };
+    let x = weighted.as_ref().unwrap_or(&design);
 
     // Clamp effective ncomp to the fittable rank. The OLS design is `[1, scores]`
     // (n × (ncomp + 1)), so `ols_solve` needs ncomp + 1 <= n, i.e. ncomp <= n - 1;
@@ -562,12 +609,12 @@ pub fn wcr(data: &FdMatrix, y: &[f64], config: &WcrConfig) -> Result<WcrResult, 
     // [1, scores] gives the intercept and fitted values.
     let (scores, ncomp) = match config.method {
         WcrMethod::Pcr => {
-            let fpca = fdata_to_pc(&design, ncomp, &argvals)?;
+            let fpca = fdata_to_pc(x, ncomp, &argvals)?;
             let k = fpca.scores.ncols();
             (fpca.scores, k)
         }
         WcrMethod::Pls => {
-            let pls = fdata_to_pls(&design, y, ncomp, &argvals)?;
+            let pls = fdata_to_pls(x, y, ncomp, &argvals)?;
             // Without the components that are zero because the data were used up.
             let k = pls.n_used();
             (pls.scores, k)

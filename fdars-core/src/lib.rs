@@ -761,7 +761,9 @@ pub use peer::{
 };
 
 // Re-export wavelet DWT primitive + wavelet-domain regressors (v0.37.0 WAV, full surface)
-pub use wavelet::regression::{wcr, wnet, WcrConfig, WcrMethod, WcrResult, WnetConfig, WnetResult};
+pub use wavelet::regression::{
+    wcr, wnet, WcrConfig, WcrMethod, WcrResult, WcrWeighting, WnetConfig, WnetResult,
+};
 pub use wavelet::{
     decompose, decompose_matrix, max_level, reconstruct, BoundaryMode, WaveletCoeffs, WaveletFamily,
 };
