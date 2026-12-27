@@ -1,5 +1,5 @@
 use super::checks::{check_even_curves, check_series};
-use super::tones::refined_periods;
+use super::tones::periods_and_rest;
 use crate::error::FdarError;
 use crate::grid::validate_even_grid;
 use crate::matrix::FdMatrix;
@@ -50,8 +50,8 @@ fn empty_autoperiod_result() -> AutoperiodResult {
     }
 }
 
-/// The series without its least-squares line.
-pub(super) fn detrend(data: &[f64], argvals: &[f64]) -> Vec<f64> {
+/// Means of `argvals` and `data`, slope of the least-squares line, and the sum of squares of `argvals`.
+fn line(data: &[f64], argvals: &[f64]) -> (f64, f64, f64, f64) {
     let n = data.len();
     let mean_x: f64 = argvals.iter().sum::<f64>() / n as f64;
     let mean_y: f64 = data.iter().sum::<f64>() / n as f64;
@@ -63,10 +63,39 @@ pub(super) fn detrend(data: &[f64], argvals: &[f64]) -> Vec<f64> {
         den += dx * dx;
     }
     let slope = if den.abs() > 1e-15 { num / den } else { 0.0 };
+    (mean_x, mean_y, slope, den)
+}
+
+/// The series without its least-squares line.
+pub(super) fn detrend(data: &[f64], argvals: &[f64]) -> Vec<f64> {
+    let (mean_x, mean_y, slope, _) = line(data, argvals);
     data.iter()
         .zip(argvals.iter())
         .map(|(&y, &x)| y - (mean_y + slope * (x - mean_x)))
         .collect()
+}
+
+/// Autocorrelation for the validation of candidates, without a linear trend (GH #166).
+///
+/// A trend raises the autocorrelation at short lags, and so the score of a harmonic above that of the period.
+/// Few cycles have a slope of their own, which is not a trend. `rest` is the detrended series without
+/// its sinusoids: these lost as much slope with the line as `rest` has now. The series is used as it is
+/// unless the remaining slope exceeds four standard errors and explains at least 1 % of the sum of squares; a
+/// smaller one moves the autocorrelation by less than about 0.01.
+fn acf_without_trend(data: &[f64], argvals: &[f64], rest: &[f64], max_lag: usize) -> Vec<f64> {
+    let (mean_x, mean_y, slope, size_x) = line(data, argvals);
+    let (_, mean_rest, slope_rest, _) = line(rest, argvals);
+    let trend = slope + slope_rest;
+    let squares = |y: &[f64], mean: f64| y.iter().map(|v| (v - mean).powi(2)).sum::<f64>();
+    let explained = trend * trend * size_x;
+    let noise = (squares(rest, mean_rest) - slope_rest * slope_rest * size_x) / data.len() as f64;
+    if explained > 16.0 * noise && explained > 0.01 * squares(data, mean_y) {
+        let flat = |(y, x): (&f64, &f64)| y - trend * (x - mean_x);
+        let flat: Vec<f64> = data.iter().zip(argvals).map(flat).collect();
+        autocorrelation(&flat, max_lag)
+    } else {
+        autocorrelation(data, max_lag)
+    }
 }
 
 /// Autoperiod: Hybrid FFT + ACF Period Detection
@@ -76,7 +105,7 @@ pub(super) fn detrend(data: &[f64], argvals: &[f64]) -> Vec<f64> {
 /// 2. Refines their periods, which can lie between two FFT frequencies
 /// 3. Applies gradient ascent on the autocorrelation function (ACF), if the ACF is clearly higher
 ///    at a period nearby
-/// 4. Validates each candidate using the ACF
+/// 4. Validates each candidate using the ACF, without a linear trend if the series has one
 /// 5. Returns the period with the highest combined confidence
 ///
 /// Only the 5 strongest candidates are refined in step 2. An FFT period stays as it is unless the data
@@ -85,6 +114,15 @@ pub(super) fn detrend(data: &[f64], argvals: &[f64]) -> Vec<f64> {
 /// This method is more robust than pure FFT because ACF validation
 /// filters out spurious spectral peaks that don't correspond to
 /// true periodicity.
+///
+/// # Limits
+/// - The series must cover at least two periods, since the ACF ends at half its length. A single cycle is
+///   never a candidate.
+/// - The strongest frequency mostly wins. If a cycle has two humps, this is often half the period; use
+///   [`matrix_profile`](crate::seasonal::matrix_profile) or
+///   [`estimate_period_acf`](crate::seasonal::estimate_period_acf) for such shapes.
+/// - Noise also has a strongest peak and so gets a period. `confidence` is then small, but how small depends on
+///   the length: see [the test for a period](crate::seasonal#is-there-a-period).
 ///
 /// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
 /// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
@@ -167,16 +205,16 @@ fn compute_autoperiod(
         return empty_autoperiod_result();
     }
 
-    // Step 2: Compute ACF for validation
-    let acf = autocorrelation(data, max_lag);
-
-    // Step 3: Periods of the candidates, also between two FFT frequencies. A trend would hide them.
+    // Step 2: Periods of the candidates, also between two FFT frequencies. A trend would hide them.
     let bins: Vec<(usize, f64)> = peak_indices
         .iter()
         .take(max_candidates)
         .map(|&i| (i + 1, 1.0 / frequencies[i + 1]))
         .collect();
-    let starts = refined_periods(detrend(data, argvals), argvals, &bins);
+    let (starts, rest) = periods_and_rest(detrend(data, argvals), argvals, &bins);
+
+    // Step 3: Compute ACF for validation
+    let acf = acf_without_trend(data, argvals, &rest, max_lag);
 
     // Step 4: Validate each candidate and refine with gradient ascent
     let total_power: f64 = power_no_dc.iter().sum();
@@ -360,7 +398,10 @@ pub(super) fn empty_cfd_result() -> CfdAutoperiodResult {
 }
 
 /// Extract spectral candidates from detrended data: periodogram, peak-find, generate.
-fn extract_cfd_spectral_candidates(data: &[f64], argvals: &[f64]) -> Option<Vec<(f64, f64)>> {
+fn extract_cfd_spectral_candidates(
+    data: &[f64],
+    argvals: &[f64],
+) -> Option<(Vec<(f64, f64)>, Vec<f64>)> {
     // Linear detrending instead of first-order differencing.
     // Differencing is a high-pass filter that attenuates long-period signals
     // by (2π/period)², making them undetectable. Linear detrending removes
@@ -381,16 +422,14 @@ fn extract_cfd_spectral_candidates(data: &[f64], argvals: &[f64]) -> Option<Vec<
         .zip(&candidates)
         .map(|(&i, c)| (i + 1, c.0))
         .collect();
-    for (c, period) in candidates
-        .iter_mut()
-        .zip(refined_periods(detrended, argvals, &bins))
-    {
+    let (periods, rest) = periods_and_rest(detrended, argvals, &bins);
+    for (c, period) in candidates.iter_mut().zip(periods) {
         c.0 = period;
     }
     if candidates.is_empty() {
         None
     } else {
-        Some(candidates)
+        Some((candidates, rest))
     }
 }
 
@@ -402,10 +441,13 @@ fn extract_cfd_spectral_candidates(data: &[f64], argvals: &[f64]) -> Option<Vec<
 /// 3. Identifies candidate periods from periodogram peaks, and refines those of the 5 largest, which
 ///    can lie between two FFT frequencies
 /// 4. Clusters nearby candidates using density-based clustering
-/// 5. Validates cluster centers using ACF on the original signal
+/// 5. Validates cluster centers using the ACF, without the linear trend if it is more than noise
 ///
 /// This method is particularly effective for signals with strong trends
 /// and handles multiple periodicities by detecting clusters of candidate periods.
+///
+/// The limits of [`autoperiod`] apply here, too: at least two periods, the stronger second harmonic of a shape
+/// with two humps, and a period also for noise.
 ///
 /// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
 /// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
@@ -474,7 +516,7 @@ fn compute_cfd_autoperiod(
     let dt = (argvals[n - 1] - argvals[0]) / (n - 1) as f64;
     let max_lag = (n / 2).max(4);
 
-    let Some(candidates) = extract_cfd_spectral_candidates(data, argvals) else {
+    let Some((candidates, rest)) = extract_cfd_spectral_candidates(data, argvals) else {
         return empty_cfd_result();
     };
 
@@ -483,7 +525,7 @@ fn compute_cfd_autoperiod(
         return empty_cfd_result();
     }
 
-    let acf = autocorrelation(data, max_lag);
+    let acf = acf_without_trend(data, argvals, &rest, max_lag);
     let validated = validate_cfd_candidates(&clusters, &acf, dt);
     let validated = validate_or_fallback_cfd(validated, &candidates, tol, min_size);
     let (periods, confidences, top_acf) = rank_cfd_results(&validated);

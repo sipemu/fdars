@@ -70,6 +70,9 @@ fn no_profile(subsequence_length: usize) -> MatrixProfileResult {
 /// of points. The distances that are multiples of it are then not in `detected_periods`, and count
 /// for `confidence`.
 ///
+/// White noise also has a most frequent distance, with a confidence of up to 0.6: see
+/// [the test for a period](crate::seasonal#is-there-a-period).
+///
 /// # Arguments
 /// * `values` - Time series values
 /// * `subsequence_length` - Length of subsequences to compare (window size)
@@ -542,6 +545,9 @@ pub fn try_matrix_profile_fdata(
 /// * `values` - Time series values
 /// * `subsequence_length` - Length of subsequences to compare
 /// * `confidence_threshold` - Minimum confidence for positive detection. Default: 0.1
+///
+/// White noise mostly exceeds the default threshold. See
+/// [the test for a period](crate::seasonal#is-there-a-period).
 ///
 /// # Returns
 /// Tuple of (is_seasonal, detected_period, confidence)

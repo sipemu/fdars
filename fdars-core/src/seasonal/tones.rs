@@ -355,6 +355,15 @@ fn sum_of_squares(y: &[f64]) -> f64 {
 /// The FFT period stays, with the same bits, if the data do not show another one ([`Tones::on_bin`]), and
 /// also after the first [`MAX_REFINED`] ones, which are too small to matter.
 pub(super) fn refined_periods(y: Vec<f64>, argvals: &[f64], bins: &[(usize, f64)]) -> Vec<f64> {
+    periods_and_rest(y, argvals, bins).0
+}
+
+/// The periods of [`refined_periods`], and the series without the sinusoids that were refined.
+pub(super) fn periods_and_rest(
+    y: Vec<f64>,
+    argvals: &[f64],
+    bins: &[(usize, f64)],
+) -> (Vec<f64>, Vec<f64>) {
     let mut tones = Tones::new(y, argvals);
     for &(bin, bin_period) in bins.iter().take(MAX_REFINED) {
         let new = Cycles {
@@ -382,7 +391,7 @@ pub(super) fn refined_periods(y: Vec<f64>, argvals: &[f64], bins: &[(usize, f64)
     }
     let refined = tones.detected.iter().map(|d| d.period);
     let others = bins.iter().skip(MAX_REFINED).map(|b| b.1);
-    refined.chain(others).collect()
+    (refined.chain(others).collect(), tones.rest)
 }
 
 /// Removes one sinusoid after the other from a series.

@@ -8,6 +8,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Fixed
+- **Period detectors: trends, the shortest period, periods between lags, and a false alarm probability for short series** (GH #166).
+  - **Results change: `autoperiod` and `cfd_autoperiod` for series with a trend.** The trend raised the autocorrelation at short lags, so half the period often won if each cycle has two
+    humps. Candidates are now checked without the linear trend. In simulated series with a trend the period is right in 87 % instead of 82 to 83 %. Confidence and scores change
+    for all series with a trend; without one they stay the same. For two humps with a stronger second harmonic, half the period is still the most frequent result: `matrix_profile` finds
+    the period in 87 % of these series, `autoperiod` in 31 %.
+  - **Results change: `autoperiod` and `cfd_autoperiod` find periods of two steps** (1, -1, 1, ...). The highest frequency was never considered, and an unrelated or no period was returned. In noise a
+    candidate of about two steps can be added to `candidates` and `periods`.
+  - **Results change: `false_alarm_probability` of `lomb_scargle` for a narrow range of frequencies** (or a `nyquist_factor` below about 0.7). It was too large, because the range was
+    counted like the whole one: of 100 values without a period 0.1 to 1 % fell below 5 %, now 3 to 4 %. Power and peak are unchanged.
+  - New field `LombScargleResult::false_alarm_probability_baluev` (Baluev 2008), also right for few values, where `false_alarm_probability` is too large: for 15 values without a period
+    `false_alarm_probability` is below 5 % in 0.1 % of the series, the new one in 2.5 to 4 %.
+  - New function `estimate_period_acf_refined`: the period of `estimate_period_acf` is a whole number of steps, the new one lies in between. It is within 1 % of the period in 74 instead of 28 % of
+    simulated series.
+  - Documentation: how to tell whether there is a period at all. `autoperiod`, `estimate_period_acf`, `ssa` and `matrix_profile` return one for noise, too, and `ssa_seasonality` calls
+    white noise seasonal. The limits for shapes with two humps and for fewer than two cycles are described.
 - **Selected penalties, stopping rules and limits no longer depend on the units; `smooth_monotone` uses its penalty** (GH #163).
   Rescaled data (1e-9 to 1e9) now give rescaled results. Except for the changes named here, results at ordinary scales have the same bits.
   - **Results change: `lpeer` with `LambdaChoice::Gcv` or `LambdaChoice::Reml`, for all data.** The penalty was selected for the plain sum of squares of `peer`, but the

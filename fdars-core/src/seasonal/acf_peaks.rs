@@ -65,3 +65,47 @@ pub(super) fn period_peak(peaks: &[AcfPeak]) -> Option<AcfPeak> {
         .find(|p| p.prominence >= MIN_RELATIVE_PROMINENCE * highest)
         .copied()
 }
+
+/// Lag of the period with a fraction, from the peak at the period and those at its multiples.
+///
+/// `acf` belongs to a series of `n` values, `lag` is the first peak. Each peak lies up to half a step beside its
+/// lag; the parabola through its three values gives the place. A peak at `k` periods fixes the period `k` times as
+/// well, so the places are fitted by least squares as multiples of one period. The series ends at the
+/// first multiple without a peak.
+pub(super) fn period_between_lags(acf: &[f64], lag: usize, n: usize) -> f64 {
+    // The sum for a lag has n - lag products, which moves peaks to shorter lags.
+    let value = |l: usize| acf[l] * n as f64 / (n - l) as f64;
+    let place = |l: usize| {
+        let (left, here, right) = (value(l - 1), value(l), value(l + 1));
+        let bend = left - 2.0 * here + right;
+        let shift = if bend < 0.0 {
+            (0.5 * (left - right) / bend).clamp(-0.5, 0.5)
+        } else {
+            0.0
+        };
+        l as f64 + shift
+    };
+    let end = acf.len().min(n);
+    let mut period = place(lag);
+    let (mut products, mut squares) = (period, 1.0);
+    for k in 2.. {
+        let expected = k as f64 * period;
+        let reach = (0.25 * period).max(1.0);
+        let first = (expected - reach).round() as usize;
+        let last = (expected + reach).round() as usize;
+        if last + 1 >= end {
+            break;
+        }
+        let highest = (first..=last)
+            .max_by(|&a, &b| acf[a].total_cmp(&acf[b]))
+            .unwrap_or(first);
+        let is_peak = acf[highest] > acf[highest - 1] && acf[highest] > acf[highest + 1];
+        if !is_peak || acf[highest] <= 0.0 {
+            break;
+        }
+        products += k as f64 * place(highest);
+        squares += (k * k) as f64;
+        period = products / squares;
+    }
+    period
+}

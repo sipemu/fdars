@@ -66,7 +66,8 @@ fn no_consensus() -> SazedResult {
 /// 2. ACF peak - the peak of [`estimate_period_acf`](crate::seasonal::estimate_period_acf)
 /// 3. ACF average - weighted mean of ACF peaks
 /// 4. Zero-crossing - period from ACF zero crossings
-/// 5. Spectral differencing - FFT on first-differenced signal
+/// 5. Spectral differencing - FFT on first-differenced signal. Differences enlarge short periods, so that this one
+///    alone is mostly a harmonic or noise: it is right in about a quarter of simulated series
 ///
 /// Each component provides both a period estimate and a confidence score.
 /// Only components with sufficient confidence participate in voting.

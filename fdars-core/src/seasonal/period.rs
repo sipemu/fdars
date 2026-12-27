@@ -1,4 +1,4 @@
-use super::acf_peaks::{acf_peaks, period_peak};
+use super::acf_peaks::{acf_peaks, period_between_lags, period_peak};
 use super::autoperiod::detrend;
 use super::checks::{check_any_curves, check_even_curves, check_flat};
 use super::tones::{refined_periods, Tones};
@@ -29,6 +29,10 @@ fn no_period() -> PeriodEstimate {
 /// The frequencies are whole numbers of cycles over the series, so that the period can be off by half a
 /// cycle: 25 % for 2.5 cycles, 5 % for 10.5. [`estimate_period_fft_refined`], [`detect_multiple_periods`] and
 /// [`lomb_scargle`](crate::seasonal::lomb_scargle) also find periods in between.
+///
+/// The largest value of the periodogram decides. A shape with two humps per cycle often has its largest value at the
+/// second harmonic, and half the period is returned; [`estimate_period_acf`] or
+/// [`matrix_profile`](crate::seasonal::matrix_profile) find the period of such shapes.
 ///
 /// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
 /// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
@@ -194,10 +198,12 @@ pub(super) fn refined_fft_period(
 ///
 /// Finds the first peak in the ACF after lag 0 that stands out from its valleys at least 75 % as much as the
 /// most prominent peak. Peaks from noise at short lags and the smaller ones of a shape with
-/// several humps are passed over. The period is a whole number of grid steps.
+/// several humps are passed over. The period is a whole number of grid steps;
+/// [`estimate_period_acf_refined`] also finds those in between.
 ///
-/// Data without a period still have a peak: check that `confidence`, the autocorrelation at the period, is
-/// well above `2 / sqrt(m)`.
+/// Data without a period still have a peak. With a `max_lag` of half the length, `confidence`, the autocorrelation at
+/// the period, is below `3 / sqrt(m)` for 95 % of white noise series. A more sensitive check is
+/// [the test for a period](crate::seasonal#is-there-a-period).
 ///
 /// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
 /// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
@@ -271,6 +277,46 @@ fn compute_estimate_period_acf(data: &FdMatrix, argvals: &[f64], max_lag: usize)
         power: peak.value,
         confidence: peak.value.abs(),
     }
+}
+
+/// Estimate period using autocorrelation function, also between two grid steps.
+///
+/// Takes the peak of [`estimate_period_acf`], a whole number of grid steps, and moves the period to where the values
+/// beside this peak and the peaks at its multiples up to `max_lag` put it. This matters most for periods
+/// of a few steps: 2.5 steps are otherwise reported as 2 or 3, or as 5. `power` and `confidence` are those of the peak.
+///
+/// # Errors
+///
+/// Those of [`try_estimate_period_acf`]. Valid data without a peak in the autocorrelation give `Ok` with a
+/// NaN period.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::{estimate_period_acf, estimate_period_acf_refined};
+///
+/// let t: Vec<f64> = (0..200).map(f64::from).collect();
+/// let y: Vec<f64> = t.iter().map(|t| (2.0 * std::f64::consts::PI * t / 7.4).sin()).collect();
+/// assert_eq!(estimate_period_acf(&y, 1, 200, &t, 100).period, 7.0);
+/// let est = estimate_period_acf_refined(&y, 1, 200, &t, 100).unwrap();
+/// assert!((est.period - 7.4).abs() < 0.01);
+/// ```
+pub fn estimate_period_acf_refined(
+    data: &[f64],
+    n: usize,
+    m: usize,
+    argvals: &[f64],
+    max_lag: usize,
+) -> Result<PeriodEstimate, FdarError> {
+    let mut est = try_estimate_period_acf(data, n, m, argvals, max_lag)?;
+    if est.period.is_finite() {
+        let acf = super::autocorrelation(&compute_mean_curve(&check_flat(data, n, m)?), max_lag);
+        let dt = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
+        let lag = (est.period / dt).round() as usize;
+        est.period = period_between_lags(&acf, lag, m) * dt;
+        est.frequency = 1.0 / est.period;
+    }
+    Ok(est)
 }
 
 /// Estimate period via Fourier regression grid search.
@@ -448,6 +494,8 @@ fn compute_estimate_period_regression(
 /// with the same bits, unless the neighbouring Fourier coefficients show another one: the difference
 /// must exceed four standard errors and explain at least half of these coefficients. A trend is
 /// therefore still reported as the period of the whole series and its fractions; remove it first.
+/// A shape that is not a sinusoid gives its harmonics as further periods, the strongest first: this is half
+/// the period for many shapes with two humps (see [`estimate_period_acf`]).
 /// Sinusoids that are at least two cycles apart are fitted jointly (up to 10), so that a later one can
 /// still change period, amplitude and phase of the earlier ones, but not their order, `confidence`
 /// and `strength`. Periods are never longer than the series.

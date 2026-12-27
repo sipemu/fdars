@@ -83,6 +83,10 @@ fn undecomposed(values: &[f64], window_length: usize) -> SsaResult {
 /// numbers of points. `detected_period` is the period of the strongest oscillation, which is not the longest
 /// one if a harmonic is stronger.
 ///
+/// Noise also has oscillating components. `confidence` compares the component with the largest one, so that it is about
+/// 1 for white noise and does not tell whether there is a period: see
+/// [the test for a period](crate::seasonal#is-there-a-period).
+///
 /// The groups are detected only if both are None. If one is given, the other group is empty (zeros)
 /// unless it is given too, and no period is detected (`detected_period` and `confidence` are 0).
 ///
@@ -601,6 +605,9 @@ pub fn try_ssa_fdata(
 /// * `values` - Time series values
 /// * `window_length` - SSA window length
 /// * `confidence_threshold` - Minimum confidence for positive detection
+///
+/// The confidence does not separate noise from a period: white noise is reported as seasonal, too. See
+/// [the test for a period](crate::seasonal#is-there-a-period).
 ///
 /// # Returns
 /// Tuple of (is_seasonal, detected_period, confidence)

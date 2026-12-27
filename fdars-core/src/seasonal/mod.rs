@@ -19,6 +19,28 @@
 //! [`seasonal_strength_variance`] and [`detect_peaks`] without a minimum distance accept one.
 //! [`matrix_profile`] and [`ssa`] take no grid and assume an even one.
 //!
+//! # Is there a period?
+//!
+//! Most detectors return the period that fits best, also for noise. [`lomb_scargle`] tells whether there is one: its
+//! `false_alarm_probability_baluev` is below 0.05 in about 5 % of white noise series or fewer, also for short ones. Remove a trend
+//! first, and note that it tests against independent noise: a random walk or other strongly correlated noise
+//! also gives small values.
+//!
+//! ```
+//! use fdars_core::seasonal::{autoperiod, lomb_scargle};
+//!
+//! let t: Vec<f64> = (0..100).map(f64::from).collect();
+//! let noise: Vec<f64> = t.iter().map(|t| (t * t * 12.9898).sin() * 43758.5453 % 1.0).collect();
+//! let wave = |t: &f64| (2.0 * std::f64::consts::PI * t / 12.5).sin();
+//! let seasonal: Vec<f64> = t.iter().zip(&noise).map(|(t, e)| wave(t) + e).collect();
+//!
+//! assert!(autoperiod(&noise, &t, None, None).period.is_finite());
+//! let probability =
+//!     |y: &[f64]| lomb_scargle(&t, y, None, None, None).false_alarm_probability_baluev;
+//! assert!(probability(&noise) > 0.05);
+//! assert!(probability(&seasonal) < 1e-6);
+//! ```
+//!
 //! Each function without a `Result` has a `try_*` counterpart that returns an error for input it
 //! cannot use.
 
@@ -73,9 +95,9 @@ pub use matrix_profile::{
 };
 pub use peak::{detect_peaks, try_detect_peaks};
 pub use period::{
-    detect_multiple_periods, estimate_period_acf, estimate_period_fft, estimate_period_fft_refined,
-    estimate_period_regression, try_detect_multiple_periods, try_estimate_period_acf,
-    try_estimate_period_fft, try_estimate_period_regression,
+    detect_multiple_periods, estimate_period_acf, estimate_period_acf_refined, estimate_period_fft,
+    estimate_period_fft_refined, estimate_period_regression, try_detect_multiple_periods,
+    try_estimate_period_acf, try_estimate_period_fft, try_estimate_period_regression,
 };
 pub use sazed::{sazed, sazed_fdata, try_sazed, try_sazed_fdata, SazedComponents, SazedResult};
 pub use ssa::{
@@ -1047,6 +1069,12 @@ pub(super) fn find_spectral_peaks(power: &[f64]) -> Vec<usize> {
         if power[i] > power[i - 1] && power[i] > power[i + 1] && power[i] > threshold {
             peaks.push((i, power[i]));
         }
+    }
+    // The last frequency, a period of about two steps, has only one neighbour. The first one, a single
+    // cycle, is left out: the autocorrelation covers two cycles or more, and a trend looks the same.
+    let last = power.len() - 1;
+    if power[last] > power[last - 1] && power[last] > threshold {
+        peaks.push((last, power[last]));
     }
 
     // Sort by power (descending)
