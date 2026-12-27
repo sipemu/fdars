@@ -391,6 +391,12 @@ pub(crate) fn cumulative_integral_stable(y: &[f64], x: &[f64]) -> Vec<f64> {
 /// [`psi_to_gam`](crate::warping::psi_to_gam) does not use it: it takes the running maximum, and
 /// Simpson's rule is more accurate for a smooth ψ.
 pub(crate) fn cumulative_integral_positive(y: &[f64], x: &[f64]) -> Vec<f64> {
+    cumulative_integral(y, x, positive_width_ratio(x))
+}
+
+/// Largest ratio of neighbouring widths for which [`cumulative_integral_positive`] uses Simpson's
+/// rule on the grid `x`.
+pub(crate) fn positive_width_ratio(x: &[f64]) -> f64 {
     let ratio_above_2 = |w: &[f64]| {
         let (h1, h2) = (w[1] - w[0], w[2] - w[1]);
         h1.max(h2) > 2.0 * h1.min(h2)
@@ -398,15 +404,81 @@ pub(crate) fn cumulative_integral_positive(y: &[f64], x: &[f64]) -> Vec<f64> {
     let increasing = x.windows(2).all(|w| w[1] > w[0]);
     let uneven = increasing && x.windows(3).any(ratio_above_2);
     if uneven && simpsons_weights(x).iter().any(|&w| w <= 0.0) {
-        cumulative_integral_stable(y, x)
+        2.0
     } else {
-        cumulative_trapz(y, x)
+        f64::INFINITY
     }
+}
+
+/// Distribution function of a density with the integral 1.
+///
+/// [`cumulative_integral_positive`] with two corrections, which leave a valid distribution function
+/// as it is:
+/// - It never decreases. Within a pair of intervals the trapezoidal value can be above the Simpson value at
+///   the end of the pair, and is then lowered to it, so the values at the ends of the pairs and the total stay.
+/// - It ends at 1 if it missed 1 by more than `tolerance`. The density is normalised with the
+///   trapezoidal rule, so Simpson's rule gives another total on a coarse grid, and the outer quantiles were
+///   all at the end of the grid or never reached it.
+pub(crate) fn distribution_function(density: &[f64], x: &[f64], tolerance: f64) -> Vec<f64> {
+    let mut cdf = cumulative_integral_positive(density, x);
+    for k in (1..cdf.len()).rev() {
+        if cdf[k] < cdf[k - 1] {
+            cdf[k - 1] = cdf[k];
+        }
+    }
+    let total = cdf.last().copied().unwrap_or(1.0);
+    if total > 0.0 && (total - 1.0).abs() > tolerance {
+        cdf.iter_mut().for_each(|v| *v /= total);
+    }
+    cdf
+}
+
+/// Quantiles at the even probabilities `t`, from 0 to 1, of a density with the integral 1.
+///
+/// Rounding errors can make the distribution function reach 1 long before the end of the grid if the
+/// density is very small there. The last quantile is still the end of the grid, as the first one is
+/// its start.
+pub(crate) fn quantile_function(density: &[f64], x: &[f64], t: &[f64]) -> Vec<f64> {
+    // A smaller error moves no quantile by more than one step of `t`.
+    let cdf = distribution_function(density, x, 1.0 / (t.len() - 1) as f64);
+    let mut quantiles: Vec<f64> = t.iter().map(|&t| linear_interp(&cdf, x, t)).collect();
+    let m = x.len();
+    if let (true, Some(last)) = (m > 1 && cdf[m - 2] >= 1.0, quantiles.last_mut()) {
+        *last = x[m - 1];
+    }
+    quantiles
 }
 
 /// Cumulative Simpson integration; pairs of intervals with a width ratio above `max_ratio` use the
 /// trapezoidal rule.
 fn cumulative_integral(y: &[f64], x: &[f64], max_ratio: f64) -> Vec<f64> {
+    cumulative_pairs(
+        y,
+        x,
+        |k| !widths_differ(x, k, max_ratio),
+        |k| trapezoid(y, x, k),
+    )
+}
+
+/// Whether the widths of the intervals that end at `k` and `k + 1` differ by more than `max_ratio`.
+pub(crate) fn widths_differ(x: &[f64], k: usize, max_ratio: f64) -> bool {
+    let (h1, h2) = (x[k] - x[k - 1], x[k + 1] - x[k]);
+    h1.max(h2) > max_ratio * h1.min(h2)
+}
+
+/// Trapezoidal rule for the interval that ends at `k`.
+pub(crate) fn trapezoid(y: &[f64], x: &[f64], k: usize) -> f64 {
+    0.5 * (y[k] + y[k - 1]) * (x[k] - x[k - 1])
+}
+
+/// Running integral over pairs of intervals: Simpson's rule for the pair around point `k` if
+/// `simpson(k)`, else and for a remaining interval `interval(k)` for the one that ends at `k`.
+pub(crate) fn cumulative_pairs(
+    y: &[f64],
+    x: &[f64],
+    simpson: impl Fn(usize) -> bool,
+    interval: impl Fn(usize) -> f64,
+) -> Vec<f64> {
     let n = y.len();
     if x.len() != n {
         return vec![f64::NAN; n];
@@ -416,34 +488,32 @@ fn cumulative_integral(y: &[f64], x: &[f64], max_ratio: f64) -> Vec<f64> {
         return out;
     }
 
-    // Process pairs of intervals with Simpson's rule
     let mut k = 1;
     while k + 1 < n {
-        let h1 = x[k] - x[k - 1];
-        let h2 = x[k + 1] - x[k];
-        let h_sum = h1 + h2;
+        if simpson(k) {
+            let h1 = x[k] - x[k - 1];
+            let h2 = x[k + 1] - x[k];
+            let h_sum = h1 + h2;
 
-        // Generalized Simpson's for this pair of intervals
-        let integral = h_sum / 6.0
-            * (y[k - 1] * (2.0 * h1 - h2) / h1
-                + y[k] * h_sum * h_sum / (h1 * h2)
-                + y[k + 1] * (2.0 * h2 - h1) / h2);
+            // Generalized Simpson's for this pair of intervals
+            let integral = h_sum / 6.0
+                * (y[k - 1] * (2.0 * h1 - h2) / h1
+                    + y[k] * h_sum * h_sum / (h1 * h2)
+                    + y[k + 1] * (2.0 * h2 - h1) / h2);
 
-        out[k] = out[k - 1] + {
-            // First sub-interval: use trapezoidal for the intermediate value
-            0.5 * (y[k] + y[k - 1]) * h1
-        };
-        out[k + 1] = if h1.max(h2) > max_ratio * h1.min(h2) {
-            out[k] + 0.5 * (y[k + 1] + y[k]) * h2
+            // Intermediate value: trapezoidal rule
+            out[k] = out[k - 1] + trapezoid(y, x, k);
+            out[k + 1] = out[k - 1] + integral;
         } else {
-            out[k - 1] + integral
-        };
+            out[k] = out[k - 1] + interval(k);
+            out[k + 1] = out[k] + interval(k + 1);
+        }
         k += 2;
     }
 
     // If there's a remaining interval, use trapezoidal
     if k < n {
-        out[k] = out[k - 1] + 0.5 * (y[k] + y[k - 1]) * (x[k] - x[k - 1]);
+        out[k] = out[k - 1] + interval(k);
     }
 
     out
@@ -3097,5 +3167,32 @@ mod tests {
             ),
             "expected InvalidDimension for argvals mismatch, got {err:?}"
         );
+    }
+
+    #[test]
+    fn distribution_function_never_decreases_and_keeps_its_total() {
+        // A peak narrower than the step of 1 / 40, at several positions (GH #146).
+        let x: Vec<f64> = (0..41).map(|j| f64::from(j) / 40.0).collect();
+        let mut dips = 0;
+        for shift in 0..20 {
+            let center = 0.4 + f64::from(shift) / 400.0;
+            let f: Vec<f64> = x
+                .iter()
+                .map(|x| (-0.5 * ((x - center) / 0.015).powi(2)).exp())
+                .collect();
+            let total = trapz(&f, &x);
+            let f: Vec<f64> = f.iter().map(|v| v / total).collect();
+            let raw = cumulative_integral_positive(&f, &x);
+            let cdf = distribution_function(&f, &x, f64::INFINITY);
+            assert!(cdf.windows(2).all(|w| w[1] >= w[0]));
+            assert_eq!((cdf[0], cdf[40]), (0.0, raw[40]));
+            if raw.windows(2).all(|w| w[1] >= w[0]) {
+                assert_eq!(cdf, raw);
+            } else {
+                dips += 1;
+            }
+            assert_eq!(distribution_function(&f, &x, 0.0)[40], 1.0);
+        }
+        assert!(dips > 5, "{dips}");
     }
 }

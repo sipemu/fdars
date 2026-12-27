@@ -57,9 +57,10 @@
 //!    regardless of interpolation error.
 //!
 //! 2. **`useSplines` integration path:** `fdadensity::lqd2dens` has an optional path that
-//!    integrates `exp(spline(ψ))` analytically per panel.  This implementation always uses
-//!    the running integral of `exp(ψ)` over `t_grid`, trading a small accuracy difference for code
-//!    simplicity and zero new dependencies.
+//!    integrates `exp(spline(ψ))` analytically per panel.  This implementation uses the running
+//!    Simpson integral of `exp(ψ)` over `t_grid`.  Where ψ changes by more than ln 2 between two
+//!    quantiles, it uses rules that are exact for exponential densities and, in the first and last
+//!    interval, for the tail of a normal density, see [`inverse_lqd`].
 //!
 //! 3. **`wasserstein_barycenter` weights:** `fdadensity::getWFmean` does not support a weight
 //!    parameter.  This implementation accepts `weights: Option<&[f64]>`, defaulting to uniform
@@ -69,7 +70,10 @@
 //!    This implementation normalizes silently without a warning and documents the behaviour here.
 
 use crate::error::FdarError;
-use crate::helpers::{cumulative_integral_positive, linear_interp, trapz};
+use crate::helpers::{
+    cumulative_pairs, distribution_function, linear_interp, positive_width_ratio,
+    quantile_function, trapezoid, trapz, widths_differ,
+};
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 
@@ -172,9 +176,13 @@ pub fn normalize_density(vals: &[f64], argvals: &[f64]) -> Result<Vec<f64>, Fdar
 /// **Numeric chain** (matching `fdadensity::dens2lqd`):
 /// 1. Normalize density.
 /// 2. Compute CDF via `cumulative_trapz` (starts at 0), with the trapezoidal rule for steps that
-///    differ by more than a factor of 2.
+///    differ by more than a factor of 2. It is made to never decrease, and is divided by its last value
+///    if that differs from 1 by more than a tenth of a quantile step.
 /// 3. Compute `lqd_raw[i] = −log(density_norm[i])` on the physical grid.
-/// 4. Interpolate (x = CDF, y = lqd_raw) onto the uniform t-grid via `linear_interp`.
+/// 4. Interpolate (x = CDF, y = lqd_raw) onto the uniform t-grid via `linear_interp`. ψ(0) and ψ(1)
+///    are the values at the first and the last grid point.
+///
+/// For densities with long flat tails see "Accuracy" at [`inverse_lqd`].
 ///
 /// # Arguments
 ///
@@ -245,17 +253,20 @@ pub fn lqd_transform(
     let dens_norm: Vec<f64> = density.iter().map(|&d| d / integral).collect();
 
     // Step 2: CDF (starts at 0 by cumulative_trapz contract)
-    let cdf = cumulative_integral_positive(&dens_norm, argvals);
+    // Close to an end where the density is small, a part of a quantile step matters for ψ.
+    let cdf = distribution_function(&dens_norm, argvals, 0.1 / (n_q - 1) as f64);
 
     // Step 3: lqd on physical grid: ψ_raw[i] = −log(f(x_i))
     let lqd_raw: Vec<f64> = dens_norm.iter().map(|&d| -d.ln()).collect();
 
     // Step 4: interpolate onto uniform t-grid ∈ [0,1]
     let t_grid: Vec<f64> = (0..n_q).map(|i| i as f64 / (n_q - 1) as f64).collect();
-    let psi: Vec<f64> = t_grid
+    let mut psi: Vec<f64> = t_grid
         .iter()
         .map(|&t| linear_interp(&cdf, &lqd_raw, t))
         .collect();
+    // The quantile at 1 is the end of the grid, also where the CDF reaches 1 before it.
+    psi[n_q - 1] = lqd_raw[lqd_raw.len() - 1];
 
     // Guard: non-finite ψ indicates a numeric failure
     if psi.iter().any(|v| !v.is_finite()) {
@@ -324,13 +335,33 @@ fn validate_inverse_lqd_inputs(
 /// that it integrates to 1 over `target_argvals`.
 ///
 /// **Numeric chain** (matching `fdadensity::lqd2dens`):
-/// 1. Compute quantile function: `Q_raw = lb + cumtrapz(exp(ψ), t_grid)`.
+/// 1. Compute quantile function: `Q_raw = lb + cumtrapz(exp(ψ), t_grid)`. Where ψ changes by more than
+///    ln 2 over an interval, the density is taken as linear in t there, or, in the first and the last interval, as the
+///    tail of a normal density if one fits.
 /// 2. **Mandatory rescaling** (θ_ψ correction): map Q_raw to the target support
 ///    `[target_argvals[0], target_argvals.last()]` by linear scaling.
 /// 3. Compute density values at quantile-grid points: `dens_raw[i] = exp(−ψ[i])`.
 /// 4. Dedup adjacent equal Q values to keep the interpolation x-axis strictly monotone.
 /// 5. Interpolate `dens_raw` onto `target_argvals` via `linear_interp`.
 /// 6. Renormalize so that `trapz(result, target_argvals) = 1`.
+///
+/// # Accuracy
+///
+/// ψ says nothing about the shape of the density between two quantiles. This matters if a large part of
+/// the support holds little probability, because all of it lies in the first or the last interval of `t_grid`.
+/// Largest error after [`lqd_transform`] and this function, on [0, 1]:
+///
+/// | density | height | 201 points, 201 quantiles | 201, 2001 | 2001, 20001 |
+/// |---|---|---|---|---|
+/// | normal, sd 0.2 | 2.0 | 0.0035 | 0.0002 | 2e-6 |
+/// | normal, sd 0.1 | 4.0 | 0.08 | 0.010 | 0.010 |
+/// | normal, sd 0.05 | 8.0 | 0.67 | 0.20 | 0.008 |
+/// | normal, sd 0.02 | 19.9 | 8.5 | 19.9 | 0.10 |
+/// | normal, sd 0.05, plus 0.01 | 7.9 | 3.7 | 0.028 | 5e-5 |
+///
+/// In the last row, 0.3 % of the probability lies on each side in a flat part that covers a third of the
+/// support, less than one step of 201 quantiles. For such densities use more quantiles, or a grid that ends where the density
+/// becomes negligible: for sd 0.05 on mean ± 3 sd the first error is 0.04.
 ///
 /// # Arguments
 ///
@@ -353,10 +384,9 @@ pub fn inverse_lqd(
     validate_inverse_lqd_inputs(psi, t_grid, target_argvals)?;
 
     // Step 1: Q_raw(t) = lb + cumtrapz(exp(ψ), t_grid)
-    let exp_psi: Vec<f64> = psi.iter().map(|&p| p.exp()).collect();
-    let q_raw_cumtrapz = cumulative_integral_positive(&exp_psi, t_grid);
+    let q_increments = integrate_quantile_density(psi, t_grid);
     let lb = target_argvals[0];
-    let q_raw: Vec<f64> = q_raw_cumtrapz.iter().map(|&v| lb + v).collect();
+    let q_raw: Vec<f64> = q_increments.iter().map(|&v| lb + v).collect();
 
     // Step 2: mandatory θ_ψ rescaling — map Q_raw to the target support range
     let q_range = q_raw[q_raw.len() - 1] - q_raw[0]; // = θ_ψ = ∫exp(ψ) dt
@@ -456,10 +486,10 @@ fn compute_q_bar(
             });
         }
         let norm_row: Vec<f64> = row.iter().map(|&v| v / integral).collect();
-        let cdf_i = cumulative_integral_positive(&norm_row, argvals);
+        let q_i = quantile_function(&norm_row, argvals, t_grid);
         let wi = w_vec[i];
         for j in 0..n_q {
-            q_bar[j] += wi * linear_interp(&cdf_i, argvals, t_grid[j]);
+            q_bar[j] += wi * q_i[j];
         }
     }
     Ok(q_bar)
@@ -658,6 +688,98 @@ pub fn lqd_fpca(
 }
 
 // ─── Private helpers ─────────────────────────────────────────────────────────
+
+/// Running integral of the quantile density `exp(psi)`: the quantile function up to its start.
+///
+/// The density at the quantile `t` is `f = exp(-psi)`. Where it falls towards 0, `exp(psi)` has a pole
+/// close to the grid, and Simpson's rule can be too large by many orders of magnitude. Intervals over which
+/// `psi` changes by more than `ln 2` therefore use one of these rules:
+/// - for `f` linear in `t`, which is exact for an exponential density;
+/// - in the first and the last interval, for the tail of a normal density ([`normal_tail_width`]) if one
+///   fits.
+///
+/// Elsewhere the result is that of
+/// [`cumulative_integral_positive`](crate::helpers::cumulative_integral_positive).
+fn integrate_quantile_density(psi: &[f64], t: &[f64]) -> Vec<f64> {
+    let last = psi.len() - 1;
+    let y: Vec<f64> = psi.iter().map(|&p| p.exp()).collect();
+    let step = |k: usize| t[k] - t[k - 1];
+    let change = |k: usize| (psi[k] - psi[k - 1]).abs();
+    let steep = |k: usize| change(k) > std::f64::consts::LN_2;
+    let tail = |k: usize| match k {
+        1 if last > 1 => normal_tail_width([psi[0], psi[1], psi[2]], [step(1), step(2)]),
+        _ if k == last && k > 1 => {
+            normal_tail_width([psi[k], psi[k - 1], psi[k - 2]], [step(k), step(k - 1)])
+        }
+        _ => None,
+    };
+    let steep_width = |k: usize| {
+        let d = change(k);
+        step(k) * psi[k].min(psi[k - 1]).exp() * d / -(-d).exp_m1()
+    };
+    let max_ratio = positive_width_ratio(t);
+    cumulative_pairs(
+        &y,
+        t,
+        |k| !widths_differ(t, k, max_ratio) && !steep(k) && !steep(k + 1),
+        |k| match steep(k) {
+            true => tail(k).unwrap_or_else(|| steep_width(k)),
+            false => trapezoid(&y, t, k),
+        },
+    )
+}
+
+/// Width of the outermost interval if the tail of the density is that of a normal density.
+///
+/// `psi` holds minus the log density at the end of the support and at the next two quantiles, `mass` the
+/// probabilities between them. With `z` the distance of the middle point from the mean in standard
+/// deviations, the two ratios of the densities give the other two points, and the ratio of the masses gives
+/// `z`. `None` if the density does not rise from the end or falls more slowly than an exponential density
+/// (the limit of `z` to infinity).
+fn normal_tail_width(psi: [f64; 3], mass: [f64; 2]) -> Option<f64> {
+    let (outer, inner) = (psi[0] - psi[1], psi[1] - psi[2]);
+    if !(outer > 0.0 && inner > 0.0) {
+        return None;
+    }
+    let end = |z: f64| (z * z + 2.0 * outer).sqrt();
+    // Masses in units of the density at z.
+    let outer_mass = |z: f64| mills_ratio(z) - mills_ratio(end(z)) * (-outer).exp();
+    let inner_mass = |z: f64| {
+        let start = (z * z - 2.0 * inner).max(0.0).sqrt();
+        mills_ratio(start) * inner.exp() - mills_ratio(z)
+    };
+    let excess = |z: f64| outer_mass(z) * mass[1] - inner_mass(z) * mass[0];
+    let (mut lo, mut hi) = ((2.0 * inner).sqrt(), 1e4);
+    let sign = excess(lo).signum();
+    if !excess(lo).is_finite() || excess(hi).signum() == sign {
+        return None;
+    }
+    for _ in 0..100 {
+        let mid = (lo * hi).sqrt();
+        if excess(mid).signum() == sign {
+            lo = mid;
+        } else {
+            hi = mid;
+        }
+    }
+    let sd = mass[0] * psi[1].exp() / outer_mass(lo);
+    Some(sd * (end(lo) - lo))
+}
+
+/// Upper tail probability of the standard normal distribution divided by its density, for `z >= 0`.
+fn mills_ratio(z: f64) -> f64 {
+    if z > 3.0 {
+        // Laplace's continued fraction z + 1 / (z + 2 / (z + 3 / ...))
+        return 1.0 / (1..=80).rev().fold(z, |tail, k| z + f64::from(k) / tail);
+    }
+    // Sum of z^(2k+1) / (2k+1)!!
+    let (mut term, mut sum) = (z, z);
+    for k in 1..60 {
+        term *= z * z / f64::from(2 * k + 1);
+        sum += term;
+    }
+    std::f64::consts::FRAC_PI_2.sqrt() * (0.5 * z * z).exp() - sum
+}
 
 /// Remove adjacent duplicate x values (and any non-monotone values), keeping the
 /// first of each run.
@@ -1163,5 +1285,59 @@ mod tests {
             ),
             "ncomp=0 should return InvalidParameter, got {err:?}"
         );
+    }
+
+    // ── tail of the quantile function (GH #146) ──────────────────────────────
+
+    #[test]
+    fn mills_ratio_matches_reference_values() {
+        // sqrt(pi / 2) * scipy.special.erfcx(z / sqrt(2)), SciPy 1.17.0
+        for (z, expected) in [
+            (0.0, 1.2533141373155001),
+            (0.5, 0.8763644564536921),
+            (2.0, 0.4213692292880546),
+            (3.0, 0.3045902987101033),
+            (3.5, 0.26656776896822365),
+            (10.0, 0.09902859647173191),
+            (1000.0, 0.000999999000003),
+        ] {
+            let ratio: f64 = mills_ratio(z);
+            assert!((ratio / expected - 1.0).abs() < 1e-12, "{z}: {ratio}");
+        }
+    }
+
+    #[test]
+    fn normal_tail_width_is_exact_for_normal_densities() {
+        // Upper tail probabilities of the standard normal distribution at 2, 3 and 4.
+        let tail = [
+            0.022_750_131_948_179_21,
+            0.001_349_898_031_630_094_6,
+            3.167_124_183_311_992_4e-5,
+        ];
+        let mass = [tail[1] - tail[2], tail[0] - tail[1]];
+        for sd in [1e-3, 1.0, 50.0] {
+            let psi =
+                [4.0_f64, 3.0, 2.0].map(|z| 0.5 * z * z + (sd * std::f64::consts::TAU.sqrt()).ln());
+            let width = normal_tail_width(psi, mass).unwrap();
+            assert!((width / sd - 1.0).abs() < 1e-10, "sd {sd}: {width}");
+        }
+    }
+
+    #[test]
+    fn normal_tail_width_leaves_other_tails_to_the_linear_rule() {
+        // Exponential: the density at t is 0.01 + t, the same slope in both intervals.
+        let psi = [0.01_f64, 0.11, 0.21].map(|f| -f.ln());
+        if let Some(width) = normal_tail_width(psi, [0.1, 0.1]) {
+            assert!((width - 11.0_f64.ln()).abs() < 1e-4, "{width}");
+        }
+        // Heavier than exponential, falling inwards, flat.
+        assert!(normal_tail_width([9.0, 5.0, 4.9], [0.01, 0.01]).is_none());
+        assert!(normal_tail_width([1.0, 2.0, 3.0], [0.1, 0.1]).is_none());
+        assert!(normal_tail_width([1.0, 1.0, 1.0], [0.1, 0.1]).is_none());
+        // The integral of 1 / (0.01 + t), exact for the linear rule.
+        let t: Vec<f64> = (0..11).map(|k| f64::from(k) / 10.0).collect();
+        let psi: Vec<f64> = t.iter().map(|t| -(0.01 + t).ln()).collect();
+        let q = integrate_quantile_density(&psi, &t);
+        assert!((q[1] - 11.0_f64.ln()).abs() < 1e-3, "{}", q[1]);
     }
 }
