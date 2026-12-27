@@ -14,6 +14,24 @@ Changed below).
 ## [Unreleased]
 
 ### Fixed
+- **`smooth_monotone` with a large penalty, and NaN values that caused a panic or a wrong number** (GH #169).
+  - **Results change: `smooth_monotone` with a large `lambda`.** It failed as singular (from about 1e6 with 12 basis functions, at 1e9 with 6), or drifted away from the minimum in thousands of iterations. It now reaches the
+    limit `a + b exp(ct)` for every large `lambda`. Fits that converged before keep their bits. The exception is data without a trend, where some fits were
+    wrongly reported as converged.
+  - **Results change: `smooth_monotone` that does not converge** returns the best parameters it visited, not the last ones. The last ones could be worse than the start by many orders of magnitude. With a small
+    `lambda` a fit can still stay near a constant; `converged` is then `false`.
+  - NaN values made these functions panic. They now return `InvalidParameter`: `anchor_explanation`, `anchor_explanation_logistic`, `generic_anchor`, `fpc_ale`, `fpc_ale_logistic`, `generic_ale`, `conformal_prediction_residuals`,
+    `conformal_generic_regression` (calibration curves only; a test curve with a NaN still gets a NaN interval), and `spe_limit_robust` and `t2_limit_robust` except with `Parametric`.
+    `metric_lp_irreg` returns NaN for a curve with a NaN time. `jackknife_plus_regression` no longer panics if a model returns NaN for some curves; the interval gets wider or NaN.
+  - **Results change: NaN or infinite values gave a plausible but wrong result** in these functions, and are now an `InvalidParameter` error: `itp_one_pop`, `itp_two_pop` and `itp_flm` (NaN got the smallest possible
+    p-value), `wasserstein2_distance`, `wasserstein_barycenter` and the `frechet_*_reg` functions, and `elastic_conformal_anomaly` for calibration curves (every new curve was flagged).
+- **`predict_gmm` for curves with NaN and for coarse grids, and SPE with repeated points** (GH #170).
+  - **Results change: `predict_gmm` for a curve with a NaN or infinite value.** It got the label 0 and equal memberships. The label is now `usize::MAX` and the memberships are NaN, as in the elastic logistic
+    classifier. The other curves are unchanged.
+  - **Results change: `predict_gmm` on a grid with fewer points than needed for the basis.** Many curves moved to another cluster: with 12 B-splines and 4 points 69 of 200, now 0, with full covariances. The memberships now use
+    only what the points determine. With 3 points many curves can still be wrong. New field `GmmFitResult::coefficients_determined`: if the training grid was too coarse itself, nothing changes.
+  - **Results change: `spe_univariate`, `spe_multivariate`, `mf_spm_phase1` and `mf_spm_monitor` with a repeated grid point.** The SPE and its limit were NaN. The trapezoidal rule is now used for such a grid.
+  - Documentation: in the SPE of several variables, a variable with a longer domain counts more. Rescale the grids to the same length if this is not wanted.
 - **Period detectors: trends, the shortest period, periods between lags, and a false alarm probability for short series** (GH #166).
   - **Results change: `autoperiod` and `cfd_autoperiod` for series with a trend.** The trend raised the autocorrelation at short lags, so half the period often won if each cycle has two
     humps. Candidates are now checked without the linear trend. In simulated series with a trend the period is right in 87 % instead of 82 to 83 %. Confidence and scores change

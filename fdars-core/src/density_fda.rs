@@ -483,7 +483,7 @@ fn compute_q_bar(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] for empty matrix or argvals mismatch.
-/// Returns [`FdarError::InvalidParameter`] if any density row is non-positive or
+/// Returns [`FdarError::InvalidParameter`] if any density row is non-positive, NaN or infinite, or
 /// `argvals` is not strictly increasing; if `weights` length mismatches or sums to zero.
 /// Returns [`FdarError::ComputationFailed`] if the quantile average inversion fails.
 pub fn wasserstein_barycenter(
@@ -520,6 +520,7 @@ pub fn wasserstein_barycenter(
         });
     }
 
+    crate::linalg::check_finite_input(density_matrix.as_slice(), "density_matrix")?;
     let w_vec = resolve_barycenter_weights(weights, n)?;
 
     // Quantile grid (same resolution as input)

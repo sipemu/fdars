@@ -7,9 +7,10 @@ use crate::matrix::FdMatrix;
 use crate::new_data::{check_covariate_rows, check_covariates, check_grid_length};
 
 use super::{
-    argmax, build_classification_result, build_regression_result, check_finite_curves,
-    compute_cal_scores, conformal_split, not_binary, subset_vec_usize, validate_split_inputs,
-    ClassificationScore, ConformalClassificationResult, ConformalMethod, ConformalRegressionResult,
+    argmax, build_classification_result, build_regression_result, check_calibration_scores,
+    check_finite_curves, compute_cal_scores, conformal_split, not_binary, subset_vec_usize,
+    validate_split_inputs, ClassificationScore, ConformalClassificationResult, ConformalMethod,
+    ConformalRegressionResult,
 };
 
 /// Generic split-conformal prediction intervals for any [`FpcPredictor`] model.
@@ -44,7 +45,8 @@ use super::{
 /// or if `scalar_train` or `scalar_test` does not have one row per curve and the covariates the
 /// model was fitted with (missing covariates included).
 /// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1),
-/// or if `calibration_indices` contains fewer than 2 elements.
+/// or if `calibration_indices` contains fewer than 2 elements, or if a calibration curve or its response
+/// is NaN. The interval of a test curve with a NaN is NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn conformal_generic_regression(
     model: &dyn FpcPredictor,
@@ -92,6 +94,7 @@ pub fn conformal_generic_regression(
         .enumerate()
         .map(|(i, &orig)| (y[orig] - cal_preds[i]).abs())
         .collect();
+    check_calibration_scores(&cal_residuals, &cal_idx)?;
 
     // Predict on test
     let test_scores_mat = model.project(test_data);

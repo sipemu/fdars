@@ -42,7 +42,7 @@
 //! covariance Mahalanobis distance instead.
 
 use crate::error::FdarError;
-use crate::grid::fpca_weights;
+use crate::grid::{check_not_decreasing, fpca_weights};
 use crate::matrix::FdMatrix;
 
 /// Compute Hotelling T-squared statistic for each observation.
@@ -236,7 +236,7 @@ pub fn spe_univariate(
         });
     }
 
-    let weights = fpca_weights(argvals);
+    let weights = spe_weights(argvals);
 
     let spe: Vec<f64> = (0..n)
         .map(|i| {
@@ -252,13 +252,33 @@ pub fn spe_univariate(
     Ok(spe)
 }
 
+/// Integration weights of the SPE: Simpson's rule, or the trapezoidal rule where a repeated point gives
+/// Simpson's rule an infinite weight.
+fn spe_weights(argvals: &[f64]) -> Vec<f64> {
+    let weights = fpca_weights(argvals);
+    let m = argvals.len();
+    if weights.iter().all(|w| w.is_finite()) || check_not_decreasing(argvals, "argvals").is_err() {
+        return weights;
+    }
+    (0..m)
+        .map(|j| 0.5 * (argvals[(j + 1).min(m - 1)] - argvals[j.saturating_sub(1)]))
+        .collect()
+}
+
 /// Compute SPE for multivariate functional data.
 ///
 /// Sum of per-variable integrated squared differences, each variable using
 /// its own grid-specific integration weights. Each entry in `argvals_list`
 /// must be sorted in ascending order with at least 3 points for Simpson's
 /// rule integration. Non-uniform spacing is handled correctly by the
-/// quadrature weights.
+/// quadrature weights. A grid with repeated points uses the trapezoidal rule where Simpson's rule has no
+/// finite weights.
+///
+/// # Domains of different length
+///
+/// The integrals are not divided by the length of the domain, so a variable on `[0, 10]` counts ten times as
+/// much as one with the same errors on `[0, 1]`. If the lengths only reflect the units, rescale
+/// the grids to the same length: this makes all variables count alike.
 ///
 /// # Quadrature accuracy
 ///
@@ -295,7 +315,7 @@ pub fn spe_multivariate(
         let argvals = argvals_list[v];
 
         let m_v = spe_mv_var_check(std_v, rec_v, argvals, n, v)?;
-        let weights = fpca_weights(argvals);
+        let weights = spe_weights(argvals);
         let var_contributions = spe_mv_compute_var(std_v, rec_v, &weights, n, m_v);
         for i in 0..n {
             spe[i] += var_contributions[i];

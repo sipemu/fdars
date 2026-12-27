@@ -3,6 +3,7 @@ use crate::explain::{
     compute_kernel_mean, compute_witness, gaussian_kernel_matrix, greedy_prototype_selection,
     median_bandwidth, PrototypeCriticismResult,
 };
+use crate::helpers::nan_last;
 use crate::matrix::FdMatrix;
 
 use super::FpcPredictor;
@@ -71,7 +72,7 @@ pub fn generic_prototype_criticism(
         .filter(|i| !is_selected[*i])
         .map(|i| (i, witness[i].abs()))
         .collect();
-    criticism_candidates.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+    criticism_candidates.sort_by(|a, b| nan_last(&-a.1, &-b.1));
 
     let criticism_indices: Vec<usize> = criticism_candidates
         .iter()

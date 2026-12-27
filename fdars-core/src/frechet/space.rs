@@ -12,6 +12,7 @@
 use crate::density_fda::{dedup_adjacent, quantile_density_from_q, wasserstein_barycenter};
 use crate::error::FdarError;
 use crate::helpers::{cumulative_integral_positive, linear_interp, trapz};
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 
 /// A metric space: a distance function plus a weighted-Fréchet-mean solver over
@@ -129,7 +130,8 @@ impl MetricSpace for WassersteinDensitySpace {
 ///
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `a`, `b`, and `argvals` lengths
-/// differ or `argvals` has fewer than 2 points.
+/// differ or `argvals` has fewer than 2 points, and [`FdarError::InvalidParameter`] if a density has NaN or
+/// infinite values.
 #[must_use = "returns the 2-Wasserstein distance; result should be examined"]
 pub fn wasserstein2_distance(a: &[f64], b: &[f64], argvals: &[f64]) -> Result<f64, FdarError> {
     let m = argvals.len();
@@ -147,6 +149,8 @@ pub fn wasserstein2_distance(a: &[f64], b: &[f64], argvals: &[f64]) -> Result<f6
             actual: format!("a={}, b={}", a.len(), b.len()),
         });
     }
+    check_finite_input(a, "a")?;
+    check_finite_input(b, "b")?;
     let n_q = m.max(101);
     let t_grid: Vec<f64> = (0..n_q).map(|i| i as f64 / (n_q - 1) as f64).collect();
     let qa = density_to_quantile(a, argvals, &t_grid);

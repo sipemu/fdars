@@ -1,5 +1,6 @@
 //! Anchor beam search helpers.
 
+use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 
 use super::stability::quantile_sorted;
@@ -66,6 +67,20 @@ pub(crate) fn anchor_beam_search(
         n,
     );
     (rule, best_matching)
+}
+
+/// Reject scores that cannot be sorted into quantile bins. A curve with a NaN has only NaN scores.
+pub(crate) fn check_scores_for_bins(scores: &FdMatrix) -> Result<(), FdarError> {
+    match scores.as_slice().iter().position(|s| s.is_nan()) {
+        None => Ok(()),
+        Some(k) => Err(FdarError::InvalidParameter {
+            parameter: "data",
+            message: format!(
+                "curve {} has a NaN score, so there are no quantile bins",
+                k % scores.nrows()
+            ),
+        }),
+    }
 }
 
 /// Compute quantile bin edges for a column of scores.

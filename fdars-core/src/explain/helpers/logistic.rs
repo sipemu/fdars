@@ -180,7 +180,7 @@ pub(crate) fn conformal_quantile_and_coverage(
 ) -> (f64, f64) {
     let q_level = (((cal_n + 1) as f64 * (1.0 - alpha)).ceil() / cal_n as f64).min(1.0);
     let mut sorted_scores = calibration_scores.to_vec();
-    sorted_scores.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::helpers::sort_nan_safe(&mut sorted_scores);
     let residual_quantile = quantile_sorted(&sorted_scores, q_level);
 
     let coverage = calibration_scores

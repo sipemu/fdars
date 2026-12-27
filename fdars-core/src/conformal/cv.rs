@@ -664,7 +664,12 @@ pub fn jackknife_plus_regression(
         let mut lower_vals: Vec<f64> = (0..n)
             .map(|i| test_preds_all[j][i] - loo_residuals[i])
             .collect();
-        crate::helpers::sort_nan_safe(&mut lower_vals);
+        // A NaN counts as the smallest value here and as the largest one below, so that the interval gets
+        // wider or NaN, never narrower.
+        lower_vals.sort_by(|a, b| {
+            a.partial_cmp(b)
+                .unwrap_or_else(|| b.is_nan().cmp(&a.is_nan()))
+        });
         // Lower bound: floor((n+1)*q_lo) as rank (Barber et al. 2021, Corollary 2)
         let lo_k = ((n + 1) as f64 * q_lo).floor() as usize;
         if lo_k == 0 {

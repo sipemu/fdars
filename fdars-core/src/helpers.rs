@@ -38,9 +38,18 @@ fn check_order(
     })
 }
 
-/// Sort a slice using total ordering that treats NaN as equal.
+/// Order for sorting in which every NaN comes last. Without a NaN it is `partial_cmp`.
+///
+/// `partial_cmp(..).unwrap_or(Equal)` is not an order if there is a NaN: the sort functions of the standard
+/// library may then panic. `total_cmp` puts -0.0 before 0.0, which changes the order of ties.
+pub(crate) fn nan_last(a: &f64, b: &f64) -> std::cmp::Ordering {
+    a.partial_cmp(b)
+        .unwrap_or_else(|| a.is_nan().cmp(&b.is_nan()))
+}
+
+/// Sort ascending, every NaN last.
 pub(crate) fn sort_nan_safe(slice: &mut [f64]) {
-    slice.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    slice.sort_by(nan_last);
 }
 
 /// Per-thread deterministic RNG seeding — the single home for the parallel-loop

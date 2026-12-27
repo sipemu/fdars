@@ -12,7 +12,9 @@ use super::{FrechetGlobalRegResult, FrechetLocalRegResult};
 use crate::error::FdarError;
 use crate::frechet::space::{signed_quantile_average, MetricSpace};
 use crate::helpers::{gaussian_kernel, NUMERICAL_EPS};
-use crate::linalg::{cholesky_factor, cholesky_forward_back, cholesky_solve, small_unit};
+use crate::linalg::{
+    check_finite_input, cholesky_factor, cholesky_forward_back, cholesky_solve, small_unit,
+};
 use crate::matrix::FdMatrix;
 
 /// Compute the Petersen–Müller global-linear regression weights for each `xout`
@@ -44,6 +46,8 @@ pub(crate) fn compute_global_weights(
             actual: format!("{} columns", xout.ncols()),
         });
     }
+    check_finite_input(predictors.as_slice(), "predictors")?;
+    check_finite_input(xout.as_slice(), "xout")?;
     let n_out = xout.nrows();
 
     let (x_bar, chol) = compute_covariance_chol(predictors, n, p)?;
@@ -220,6 +224,9 @@ fn validate_reg_input(
             actual: format!("{} columns", xout.ncols()),
         });
     }
+    check_finite_input(predictors.as_slice(), "predictors")?;
+    check_finite_input(responses.as_slice(), "responses")?;
+    check_finite_input(xout.as_slice(), "xout")?;
     Ok((n, p, m))
 }
 
@@ -238,7 +245,7 @@ fn validate_reg_input(
 /// projection.
 ///
 /// # Errors
-/// Returns [`FdarError`] for mismatched predictor/response/xout dimensions,
+/// Returns [`FdarError`] for mismatched predictor/response/xout dimensions, NaN or infinite values,
 /// non-monotone `argvals`, a singular predictor covariance (after a 1e-6 ridge),
 /// or a degenerate (zero-range) predicted quantile at an extreme extrapolation
 /// point.
@@ -283,7 +290,8 @@ pub fn frechet_global_reg(
 ///
 /// # Errors
 /// [`FdarError::InvalidDimension`] if `responses.len()` differs from the predictor
-/// row count or `xout` columns mismatch; propagates the space's mean-solver errors.
+/// row count or `xout` columns mismatch; [`FdarError::InvalidParameter`] if `predictors` or `xout` is not
+/// finite; propagates the space's mean-solver errors.
 #[must_use = "expensive regression — store or use the returned predictions"]
 pub fn frechet_global_reg_space<S: MetricSpace>(
     space: &S,
@@ -367,7 +375,7 @@ pub fn frechet_local_reg(
 ///
 /// # Errors
 /// [`FdarError::InvalidDimension`] on response/predictor/xout shape mismatch;
-/// [`FdarError::InvalidParameter`] for a non-positive/non-finite `bandwidth`;
+/// [`FdarError::InvalidParameter`] for a non-positive/non-finite `bandwidth` or non-finite `predictors` or `xout`;
 /// propagates the local-weight and space mean-solver errors.
 #[must_use = "expensive regression — store or use the returned predictions"]
 pub fn frechet_local_reg_space<S: MetricSpace>(
@@ -405,6 +413,8 @@ pub fn frechet_local_reg_space<S: MetricSpace>(
             message: format!("bandwidth must be positive and finite, got {bandwidth}"),
         });
     }
+    check_finite_input(predictors.as_slice(), "predictors")?;
+    check_finite_input(xout.as_slice(), "xout")?;
     let mut out = Vec::with_capacity(xout.nrows());
     for r in 0..xout.nrows() {
         let x0: Vec<f64> = (0..p).map(|j| xout[(r, j)]).collect();

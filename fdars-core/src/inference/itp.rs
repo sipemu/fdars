@@ -17,6 +17,7 @@
 use crate::basis::projection::{basis_to_fdata, fdata_to_basis, ProjectionBasisType};
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::regions::{difference_regions, DifferenceRegion};
 use rand::rngs::StdRng;
@@ -276,7 +277,8 @@ fn center_one_pop(data: &FdMatrix, mu0: Option<&[f64]>) -> Result<FdMatrix, Fdar
 /// # Errors
 ///
 /// * `InvalidDimension` — if `n < 2`, `argvals.len() != m`, or `mu0.len() != m`.
-/// * `InvalidParameter` — if `nbasis < 2`, `n_perm == 0`, or basis projection fails.
+/// * `InvalidParameter` — if `nbasis < 2`, `n_perm == 0`, basis projection fails, or an input
+///   has NaN or infinite values (they have no p-value).
 #[must_use = "the ItpResult contains the adjusted p-values"]
 pub fn itp_one_pop(
     data: &FdMatrix,
@@ -314,6 +316,11 @@ pub fn itp_one_pop(
             parameter: "n_perm",
             message: "must be >= 1".to_string(),
         });
+    }
+
+    check_finite_input(data.as_slice(), "data")?;
+    if let Some(mu) = mu0 {
+        check_finite_input(mu, "mu0")?;
     }
 
     // 2. Subtract mu0 (if provided), then project to basis coefficients
@@ -500,7 +507,8 @@ fn shuffle_itp(v: &mut [usize], rng: &mut StdRng) {
 /// # Errors
 ///
 /// * `InvalidDimension` — if `n_a < 2 || n_b < 2`, `m_a != m_b`, or `argvals.len() != m`.
-/// * `InvalidParameter` — if `nbasis < 2`, `n_perm == 0`, or basis projection fails.
+/// * `InvalidParameter` — if `nbasis < 2`, `n_perm == 0`, basis projection fails, or an input
+///   has NaN or infinite values (they have no p-value).
 #[must_use = "the ItpResult contains the adjusted p-values"]
 pub fn itp_two_pop(
     data_a: &FdMatrix,
@@ -525,6 +533,9 @@ pub fn itp_two_pop(
             message: "must be >= 1".to_string(),
         });
     }
+
+    check_finite_input(data_a.as_slice(), "data_a")?;
+    check_finite_input(data_b.as_slice(), "data_b")?;
 
     // 2. Project each group to basis coefficients
     let proj_a = fdata_to_basis(data_a, argvals, nbasis, basis_type).ok_or_else(|| {
@@ -707,7 +718,8 @@ fn component_t_stat(y: &[f64], coeff: &FdMatrix, k: usize) -> f64 {
 /// # Errors
 ///
 /// * `InvalidDimension` — if `n < 2`, `y.len() != n`, or `argvals.len() != m`.
-/// * `InvalidParameter` — if `nbasis < 2`, `n_perm == 0`, or basis projection fails.
+/// * `InvalidParameter` — if `nbasis < 2`, `n_perm == 0`, basis projection fails, or an input
+///   has NaN or infinite values (they have no p-value).
 #[must_use = "the ItpResult contains the adjusted p-values"]
 pub fn itp_flm(
     data: &FdMatrix,
@@ -753,6 +765,9 @@ pub fn itp_flm(
             message: "must be >= 1".to_string(),
         });
     }
+
+    check_finite_input(data.as_slice(), "data")?;
+    check_finite_input(y, "y")?;
 
     // 2. Project X onto basis coefficients (once)
     let proj = fdata_to_basis(data, argvals, nbasis, basis_type).ok_or_else(|| {

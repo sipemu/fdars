@@ -38,7 +38,7 @@ pub(crate) fn median_bandwidth(scores: &FdMatrix, n: usize, ncomp: usize) -> f64
             dists.push(d2.sqrt());
         }
     }
-    dists.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+    crate::helpers::sort_nan_safe(&mut dists);
     if dists.is_empty() {
         1.0
     } else {

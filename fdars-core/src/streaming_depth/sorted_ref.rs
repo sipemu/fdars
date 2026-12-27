@@ -44,7 +44,7 @@ impl SortedReferenceState {
         let sorted_columns: Vec<Vec<f64>> = iter_maybe_parallel!(0..n_points)
             .map(|t| {
                 let mut col = data_ori.column(t).to_vec();
-                col.sort_unstable_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+                col.sort_unstable_by(crate::helpers::nan_last);
                 col
             })
             .collect();

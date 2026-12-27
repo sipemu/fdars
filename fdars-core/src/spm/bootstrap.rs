@@ -96,6 +96,7 @@ pub enum ControlLimitMethod {
 /// # Errors
 ///
 /// Returns errors from the underlying limit computation method.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN and the method is not `Parametric`.
 ///
 /// # Example
 /// ```
@@ -111,7 +112,7 @@ pub fn t2_limit_robust(
     alpha: f64,
     method: &ControlLimitMethod,
 ) -> Result<ControlLimit, FdarError> {
-    validate_inputs(t2_values, alpha)?;
+    validate_inputs(t2_values, alpha, method)?;
 
     match method {
         ControlLimitMethod::Parametric => t2_control_limit(ncomp, alpha),
@@ -160,6 +161,7 @@ pub fn t2_limit_robust(
 /// # Errors
 ///
 /// Returns errors from the underlying limit computation method.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN and the method is not `Parametric`.
 ///
 /// # Example
 /// ```
@@ -174,7 +176,7 @@ pub fn spe_limit_robust(
     alpha: f64,
     method: &ControlLimitMethod,
 ) -> Result<ControlLimit, FdarError> {
-    validate_inputs(spe_values, alpha)?;
+    validate_inputs(spe_values, alpha, method)?;
 
     match method {
         ControlLimitMethod::Parametric => spe_control_limit(spe_values, alpha),
@@ -205,7 +207,11 @@ pub fn spe_limit_robust(
     }
 }
 
-fn validate_inputs(values: &[f64], alpha: f64) -> Result<(), FdarError> {
+fn validate_inputs(
+    values: &[f64],
+    alpha: f64,
+    method: &ControlLimitMethod,
+) -> Result<(), FdarError> {
     if values.len() < 2 {
         return Err(FdarError::InvalidDimension {
             parameter: "values",
@@ -217,6 +223,12 @@ fn validate_inputs(values: &[f64], alpha: f64) -> Result<(), FdarError> {
         return Err(FdarError::InvalidParameter {
             parameter: "alpha",
             message: format!("alpha must be in (0, 1), got {alpha}"),
+        });
+    }
+    if *method != ControlLimitMethod::Parametric && values.iter().any(|v| v.is_nan()) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "values",
+            message: "must not contain NaN, which has no quantile".to_string(),
         });
     }
     Ok(())

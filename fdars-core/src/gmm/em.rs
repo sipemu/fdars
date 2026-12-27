@@ -288,6 +288,7 @@ pub(super) fn finalize_gmm(
         k,
         d,
         argvals_range: None,
+        coefficients_determined: false,
     }
 }
 

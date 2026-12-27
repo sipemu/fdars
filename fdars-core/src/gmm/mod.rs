@@ -67,6 +67,11 @@ pub struct GmmFitResult {
     /// gets features instead of curves: `predict_gmm` then places the basis on the range of the new grid.
     /// Set the field if the features are coefficients of a basis on a known range.
     pub argvals_range: Option<(f64, f64)>,
+    /// Whether the training grid had enough points to determine all basis coefficients.
+    ///
+    /// [`predict_gmm`] then also works on grids with fewer points. `false` for a fit of [`gmm_em`]: set
+    /// the field as well if you set `argvals_range`.
+    pub coefficients_determined: bool,
 }
 
 /// Result from automatic K selection.

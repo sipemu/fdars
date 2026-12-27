@@ -1,5 +1,5 @@
 use crate::error::FdarError;
-use crate::explain::{compute_ale, AleResult};
+use crate::explain::{check_scores_for_bins, compute_ale, AleResult};
 use crate::matrix::FdMatrix;
 
 use super::{check_prediction_covariates, FpcPredictor};
@@ -11,7 +11,7 @@ use super::{check_prediction_covariates, FpcPredictor};
 /// Returns [`FdarError::InvalidDimension`] if `data` has fewer than 2 rows
 /// or its column count does not match the model.
 /// Returns [`FdarError::InvalidParameter`] if `n_bins` is zero or
-/// `component >= ncomp`.
+/// `component >= ncomp`, or a curve in `data` has NaN values (the bins are quantiles of all curves).
 /// Returns [`FdarError::ComputationFailed`] if the internal ALE computation
 /// fails.
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given but does not have one
@@ -55,6 +55,7 @@ pub fn generic_ale(
     let p_scalar = scalar_covariates.map_or(0, crate::matrix::FdMatrix::ncols);
     check_prediction_covariates(model, scalar_covariates, n)?;
     let scores = model.project(data);
+    check_scores_for_bins(&scores)?;
 
     let predict = |obs_scores: &[f64], obs_scalar: Option<&[f64]>| -> f64 {
         model.predict_from_scores(obs_scores, obs_scalar)

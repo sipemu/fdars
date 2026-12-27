@@ -54,7 +54,7 @@ pub(crate) use saliency::{
 pub(crate) use ale_lime::{compute_ale, compute_lime};
 
 // --- anchor.rs ---
-pub(crate) use anchor::anchor_beam_search;
+pub(crate) use anchor::{anchor_beam_search, check_scores_for_bins};
 
 // --- training.rs ---
 pub(crate) use training::{

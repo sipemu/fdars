@@ -4,15 +4,17 @@ use super::em::{e_step, gmm_em, hard_assignments, resp_to_membership};
 use super::init::{build_features, coefficient_features};
 use super::{CovType, GmmClusterResult, GmmFitResult};
 use crate::basis::projection::{
-    fdata_to_basis, fdata_to_basis_with_range, grid_span, BasisProjectionResult,
-    ProjectionBasisType,
+    basis_to_fdata_with_range, fdata_to_basis, fdata_to_basis_with_range, grid_span,
+    BasisProjectionResult, ProjectionBasisType,
 };
 use crate::error::FdarError;
 use crate::fit_grid::tolerance;
 use crate::grid::validate_argvals;
 use crate::helpers::{fdata_interpolate, InterpolationMethod};
+use crate::linalg::symmetric_eigen_checked;
 use crate::matrix::FdMatrix;
-use crate::new_data::check_covariate_rows;
+use crate::new_data::{check_covariate_rows, NO_LABEL};
+use nalgebra::{DMatrix, DVector};
 
 /// Run multiple initializations for a single K and return the best by log-likelihood.
 pub(super) fn run_multiple_inits(
@@ -200,7 +202,10 @@ pub fn gmm_cluster(
 
     best_result
         .map(|mut best| {
-            best.argvals_range = Some(grid_span(argvals));
+            let span = grid_span(argvals);
+            best.argvals_range = Some(span);
+            best.coefficients_determined =
+                undetermined_projector(argvals, nbasis, basis_type, span).is_none();
             GmmClusterResult {
                 best,
                 bic_values,
@@ -213,7 +218,8 @@ pub fn gmm_cluster(
         })
 }
 
-/// Basis coefficients of new curves, with the basis on the `range` of the training grid.
+/// Basis coefficients of new curves, with the basis on the `range` of the training grid, and the points
+/// they come from.
 ///
 /// Curves on a longer grid are cut at the ends of `range`, where linear interpolation gives the values.
 /// Without `range` the basis is placed on the range of `argvals`.
@@ -223,10 +229,12 @@ fn project_new_curves(
     nbasis: usize,
     basis_type: ProjectionBasisType,
     range: Option<(f64, f64)>,
-) -> Result<BasisProjectionResult, FdarError> {
+) -> Result<(BasisProjectionResult, Vec<f64>), FdarError> {
     let span = grid_span(argvals);
     let Some((a, b)) = range.filter(|&r| r != span && argvals.len() == new_data.ncols()) else {
-        return fdata_to_basis(new_data, argvals, nbasis, basis_type).ok_or_else(projection_failed);
+        return fdata_to_basis(new_data, argvals, nbasis, basis_type)
+            .map(|p| (p, argvals.to_vec()))
+            .ok_or_else(projection_failed);
     };
     let tol = tolerance(&[a, b]);
     if span.0 > a + tol || span.1 < b - tol {
@@ -243,6 +251,7 @@ fn project_new_curves(
         // The same range up to rounding.
         let points: Vec<f64> = argvals.iter().map(|t| t.clamp(a, b)).collect();
         return fdata_to_basis_with_range(new_data, &points, nbasis, basis_type, Some((a, b)))
+            .map(|p| (p, points))
             .ok_or_else(projection_failed);
     }
     validate_argvals(argvals, new_data.ncols())?;
@@ -253,6 +262,7 @@ fn project_new_curves(
     let points: Vec<f64> = std::iter::once(a).chain(inside).chain([b]).collect();
     let cut = fdata_interpolate(new_data, argvals, &points, InterpolationMethod::Linear);
     fdata_to_basis_with_range(&cut, &points, nbasis, basis_type, Some((a, b)))
+        .map(|p| (p, points))
         .ok_or_else(projection_failed)
 }
 
@@ -263,6 +273,98 @@ fn projection_failed() -> FdarError {
                  point per column and nbasis >= 2"
             .to_string(),
     }
+}
+
+/// Projector onto the coefficients that values at `points` determine; the others are 0 in the least-squares
+/// solution of smallest norm. `None` if the basis cannot be evaluated there.
+fn coefficient_projector(
+    points: &[f64],
+    nbasis: usize,
+    basis_type: ProjectionBasisType,
+    range: (f64, f64),
+) -> Option<DMatrix<f64>> {
+    let project =
+        |x: &FdMatrix| fdata_to_basis_with_range(x, points, nbasis, basis_type, Some(range));
+    let size = project(&FdMatrix::zeros(1, points.len()))?.n_basis;
+    let mut identity = FdMatrix::zeros(size, size);
+    for j in 0..size {
+        identity[(j, j)] = 1.0;
+    }
+    // One basis function per row.
+    let basis = basis_to_fdata_with_range(&identity, points, nbasis, basis_type, Some(range));
+    let p = project(&basis)?;
+    let p = p.coefficients.to_dmatrix();
+    Some(0.5 * (&p + p.transpose()))
+}
+
+/// [`coefficient_projector`] if `points` determine fewer coefficients than a dense grid.
+fn undetermined_projector(
+    points: &[f64],
+    nbasis: usize,
+    basis_type: ProjectionBasisType,
+    (a, b): (f64, f64),
+) -> Option<DMatrix<f64>> {
+    let own = coefficient_projector(points, nbasis, basis_type, (a, b))?;
+    let last = 5 * own.nrows();
+    let dense: Vec<f64> = (0..=last)
+        .map(|j| (a + (b - a) * j as f64 / last as f64).clamp(a, b))
+        .collect();
+    let all = coefficient_projector(&dense, nbasis, basis_type, (a, b))?;
+    (own.trace().round() < all.trace().round()).then_some(own)
+}
+
+/// Orthonormal directions of the features that the grid of the new curves determines (one per column), or
+/// `None` if the coefficients can be compared with those of the fit as they are.
+fn determined_directions(
+    projection: &BasisProjectionResult,
+    points: &[f64],
+    nbasis: usize,
+    basis_type: ProjectionBasisType,
+    result: &GmmFitResult,
+) -> Option<DMatrix<f64>> {
+    let range = result
+        .argvals_range
+        .filter(|_| result.coefficients_determined)?;
+    let own = undetermined_projector(points, nbasis, basis_type, range)?;
+    let eigen = symmetric_eigen_checked(own, "directions of the coefficients").ok()?;
+    let size = projection.n_basis;
+    let kept: Vec<usize> = (0..size).filter(|&j| eigen.eigenvalues[j] > 0.5).collect();
+    let n_covariates = result.d - size;
+    Some(DMatrix::from_fn(
+        result.d,
+        kept.len() + n_covariates,
+        |i, j| match kept.get(j) {
+            Some(&column) if i < size => eigen.eigenvectors[(i, column)],
+            Some(_) => 0.0,
+            None => f64::from(u8::from(i >= size && i - size == j - kept.len())),
+        },
+    ))
+}
+
+/// Features, component means and full covariances in the directions `u`.
+fn reduce_mixture(
+    features: &[Vec<f64>],
+    result: &GmmFitResult,
+    cov_type: CovType,
+    u: &DMatrix<f64>,
+) -> (Vec<Vec<f64>>, Vec<Vec<f64>>, Vec<Vec<f64>>) {
+    let reduce = |rows: &[Vec<f64>]| -> Vec<Vec<f64>> {
+        rows.iter()
+            .map(|row| u.tr_mul(&DVector::from_column_slice(row)).data.into())
+            .collect()
+    };
+    let covariances = result
+        .covariances
+        .iter()
+        .map(|cov| {
+            let full = match cov_type {
+                CovType::Full => DMatrix::from_row_slice(result.d, result.d, cov),
+                CovType::Diagonal => DMatrix::from_diagonal(&DVector::from_column_slice(cov)),
+            };
+            (u.transpose() * full * u).data.into()
+        })
+        .collect();
+    (reduce(features), reduce(&result.means), covariances)
 }
 
 /// Predict cluster assignments for new observations.
@@ -285,9 +387,17 @@ fn projection_failed() -> FdarError {
 /// - A longer grid is cut to the training range; linear interpolation gives the values at its ends.
 /// - A grid that does not cover the training range is an error. There is no extrapolation.
 ///
-/// The part of the grid within the training range should have at least as many points as there are basis
-/// functions. A fit of [`gmm_em`] does not know the training range. The basis then covers the range of
+/// A grid with too few points within the training range, usually fewer than there are basis functions, does not
+/// determine all coefficients. The memberships are then those given the values at these points; they are
+/// less certain, the less the points tell. This needs a training grid that determines the coefficients
+/// ([`GmmFitResult::coefficients_determined`]). A fit of curves with too few points only suits new curves on the
+/// same grid; on another one they get wrong clusters without a sign.
+///
+/// A fit of [`gmm_em`] does not know the training range. The basis then covers the range of
 /// `argvals`, and curves on another range than the training curves give wrong clusters without a sign.
+///
+/// A curve with a NaN or infinite value within the training range, or with such a covariate, belongs to no
+/// cluster: its label is `usize::MAX` and its memberships are NaN. The other curves are not affected.
 ///
 /// # Errors
 ///
@@ -310,7 +420,7 @@ pub fn predict_gmm(
 ) -> Result<(Vec<usize>, FdMatrix), FdarError> {
     check_covariate_rows(new_covariates, new_data.nrows(), "new_covariates")?;
     let range = result.argvals_range;
-    let projection = project_new_curves(new_data, argvals, nbasis, basis_type, range)?;
+    let (projection, points) = project_new_curves(new_data, argvals, nbasis, basis_type, range)?;
     let (features, n_features) =
         coefficient_features(&projection.coefficients, new_covariates, cov_weight);
 
@@ -328,18 +438,42 @@ pub fn predict_gmm(
     }
     let n = features.len();
 
-    let (resp, _ll) = e_step(
-        &features,
-        &result.means,
-        &result.covariances,
-        &result.weights,
-        k,
-        d,
-        cov_type,
-    );
+    let directions = determined_directions(&projection, &points, nbasis, basis_type, result);
+    let (resp, _ll) = match directions {
+        None => e_step(
+            &features,
+            &result.means,
+            &result.covariances,
+            &result.weights,
+            k,
+            d,
+            cov_type,
+        ),
+        Some(u) => {
+            let reduced = reduce_mixture(&features, result, cov_type, &u);
+            let (features, means, covariances) = reduced;
+            let size = u.ncols();
+            let full = CovType::Full;
+            e_step(
+                &features,
+                &means,
+                &covariances,
+                &result.weights,
+                k,
+                size,
+                full,
+            )
+        }
+    };
 
-    let cluster = hard_assignments(&resp, n, k);
-    let membership = resp_to_membership(&resp, n, k);
+    let mut cluster = hard_assignments(&resp, n, k);
+    let mut membership = resp_to_membership(&resp, n, k);
+    for (i, row) in features.iter().enumerate() {
+        if row.iter().any(|v| !v.is_finite()) {
+            cluster[i] = NO_LABEL;
+            (0..k).for_each(|c| membership[(i, c)] = f64::NAN);
+        }
+    }
 
     Ok((cluster, membership))
 }

@@ -672,6 +672,9 @@ fn monitor_fields_recon(
 /// number of points this is [`mfpca`](super::mfpca::mfpca). The weights are scaled to have a mean of 1, so scores and
 /// eigenvalues have the scale of `mfpca`, not of [`mfpca_with_argvals`](super::mfpca::mfpca_with_argvals).
 ///
+/// The SPE is different: it is a sum of integrals, so a variable with a longer domain counts more (see
+/// [`spe_multivariate`]). Rescale the grids to the same length if this is not wanted.
+///
 /// # Arguments
 /// * `variables` - Slice of in-control functional matrices (each n x m_p)
 /// * `argvals_list` - Per-variable grid points

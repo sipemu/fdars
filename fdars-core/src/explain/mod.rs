@@ -116,12 +116,12 @@ pub use advanced::{
 // ===========================================================================
 
 pub(crate) use helpers::{
-    anchor_beam_search, build_stability_result, check_binary_labels, clone_scores_matrix,
-    compute_ale, compute_column_means, compute_conditioning_bins, compute_domain_selection,
-    compute_h_squared, compute_kernel_mean, compute_lime, compute_mean_scalar,
-    compute_sobol_component, compute_witness, exact_shapley, gaussian_kernel_matrix,
-    generate_sobol_matrices, greedy_prototype_selection, ice_to_pdp, make_grid,
-    mean_absolute_column, median_bandwidth, permute_component, project_scores,
+    anchor_beam_search, build_stability_result, check_binary_labels, check_scores_for_bins,
+    clone_scores_matrix, compute_ale, compute_column_means, compute_conditioning_bins,
+    compute_domain_selection, compute_h_squared, compute_kernel_mean, compute_lime,
+    compute_mean_scalar, compute_sobol_component, compute_witness, exact_shapley,
+    gaussian_kernel_matrix, generate_sobol_matrices, greedy_prototype_selection, ice_to_pdp,
+    make_grid, mean_absolute_column, median_bandwidth, permute_component, project_scores,
     reconstruct_delta_function, sampled_shapley, subsample_rows, MAX_EXACT_SHAP_COMPONENTS,
 };
 

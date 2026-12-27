@@ -17,6 +17,7 @@ use crate::helpers::simpsons_weights;
 use crate::linalg::{check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use crate::metric::checks::check_points;
+use crate::monotone_fit::{MonotoneParams, MonotoneProblem, MONOTONE_RIDGE};
 use crate::new_data::{check_finite_curve, nan_scalar};
 use crate::utility::{check_curves, check_not_negative, check_not_zero};
 use nalgebra::DMatrix;
@@ -788,12 +789,14 @@ pub struct SmoothMonotoneResult {
     pub beta1: f64,
     /// B-spline coefficients for the log-rate function `w(u)` (length = actual nbasis).
     pub w_coefficients: Vec<f64>,
-    /// Number of Gauss-Newton iterations executed.
+    /// Number of Gauss-Newton iterations executed. If damped steps were needed (see [`smooth_monotone`]), the
+    /// iterations that they replaced do not count.
     pub iterations: usize,
     /// Whether the fit is a minimum: the Gauss-Newton update norm (relative to the ranges of the
     /// data and the grid) fell below `1e-8` before `max_iter`, or the last update was not larger than the
-    /// rounding errors of the penalty and no longer lowered the penalised sum of squares. The second case
-    /// occurs with a large `lambda`; the iterations then still go on to `max_iter`.
+    /// rounding errors and no longer lowered the penalised sum of squares. The second case
+    /// occurs with a large `lambda`; the iterations then can still go on to `max_iter`. The minimum can be a
+    /// local one, above all for data without a trend. If `false`, the fit is the best one that was visited.
     pub converged: bool,
 }
 
@@ -916,9 +919,6 @@ fn response_range(data: &[f64]) -> f64 {
         .unwrap_or(1.0)
 }
 
-/// Levenberg ridge of `smooth_monotone`, relative to the squared Jacobian columns.
-const MONOTONE_RIDGE: f64 = 1e-6;
-
 /// Size of an update of `smooth_monotone` that the rounding errors of the penalty can cause.
 ///
 /// The data do not determine a constant in `w`, because `β₁` makes up for it. Only the ridge works against
@@ -944,35 +944,38 @@ fn smooth_monotone_rounding_step(
 /// One Gauss-Newton iteration for `smooth_monotone`.
 ///
 /// Builds normal equations, adds ridge + penalty, solves via Cholesky, applies
-/// update in-place, returns the norm of the update and whether the update consists of rounding errors: it
-/// is as small as they are and promises no decrease of the penalised sum of squares. `y_unit` and
-/// `t_unit` are the ranges of `data` and of the grid; the ridge, the norm and the decrease are relative to
-/// them (GH #160).
+/// update in-place, returns the norm of the update, the size of an update that consists of rounding errors,
+/// and whether this one does: it is as small as they are and promises no decrease of the penalised sum of
+/// squares. The ridge, the norm and the decrease are relative to the ranges of the data and of the grid
+/// (GH #160).
 fn smooth_monotone_gn_step(
-    data: &[f64],
+    problem: &MonotoneProblem,
     w_int: &[f64],
     iexp_psi: &[f64],
-    beta0: &mut f64,
-    beta1: &mut f64,
-    alpha: &mut [f64],
-    k: usize,
-    big_p: usize,
-    m: usize,
+    params: &mut MonotoneParams,
     penalty_col: &[f64],
-    actual_k_pm: usize,
-    lambda: f64,
-    y_unit: f64,
-    t_unit: f64,
-) -> Result<(f64, bool), crate::FdarError> {
+) -> Result<(f64, f64, bool), crate::FdarError> {
+    let (k, m, lambda) = (problem.k, problem.data.len(), problem.lambda);
+    let (y_unit, t_unit) = (problem.y_unit, problem.t_unit);
+    let big_p = 2 + k;
+    let actual_k_pm = (penalty_col.len() as f64).sqrt() as usize;
     let mut resid = vec![0.0_f64; m];
     for i in 0..m {
-        resid[i] = data[i] - (*beta0 + *beta1 * w_int[i]);
+        resid[i] = problem.data[i] - (params.beta0 + params.beta1 * w_int[i]);
     }
     let mut a_mat = vec![0.0_f64; big_p * big_p];
     let mut g_vec = vec![0.0_f64; big_p];
     for i in 0..m {
         smooth_monotone_accum_obs(
-            i, w_int, iexp_psi, &resid, *beta1, k, big_p, &mut a_mat, &mut g_vec,
+            i,
+            w_int,
+            iexp_psi,
+            &resid,
+            params.beta1,
+            k,
+            big_p,
+            &mut a_mat,
+            &mut g_vec,
         );
     }
     // Levenberg ridge on the diagonal, in the units of the squared Jacobian columns.
@@ -983,7 +986,7 @@ fn smooth_monotone_gn_step(
     smooth_monotone_add_penalty(
         &mut a_mat,
         &mut g_vec,
-        alpha,
+        &params.alpha,
         penalty_col,
         k,
         actual_k_pm,
@@ -991,12 +994,12 @@ fn smooth_monotone_gn_step(
         lambda,
     );
     let rounding_step =
-        smooth_monotone_rounding_step(alpha, penalty_col, actual_k_pm, lambda, y_unit);
+        smooth_monotone_rounding_step(&params.alpha, penalty_col, actual_k_pm, lambda, y_unit);
     let delta = crate::linalg::cholesky_solve(&a_mat, &g_vec, big_p)?;
-    *beta0 += delta[0];
-    *beta1 += delta[1];
+    params.beta0 += delta[0];
+    params.beta1 += delta[1];
     for j in 0..k {
-        alpha[j] += delta[2 + j];
+        params.alpha[j] += delta[2 + j];
     }
     // β₀ has the units of y, β₁ those of y / t, and α has none.
     let (d0, d1) = (delta[0] / y_unit, delta[1] * t_unit / y_unit);
@@ -1004,7 +1007,7 @@ fn smooth_monotone_gn_step(
     let norm = (d0 * d0 + d1 * d1 + alpha_ss).sqrt();
     let decrease = g_vec.iter().zip(&delta).map(|(g, d)| g * d).sum::<f64>();
     let is_rounding = norm <= rounding_step && decrease <= 1e-10 * y_unit * y_unit;
-    Ok((norm, is_rounding))
+    Ok((norm, rounding_step, is_rounding))
 }
 
 /// Monotone smoothing via Ramsay's integral-of-exponential representation.
@@ -1026,6 +1029,15 @@ fn smooth_monotone_gn_step(
 /// * `lambda` — Roughness penalty weight on `w(u)` (≥ 0; 0 = no penalty). It has the units of the squared
 ///   data times the cubed domain. A large λ gives a linear `w`, that is `f(t) = a + b·exp(ct)`.
 /// * `max_iter` — Maximum Gauss-Newton iterations (≥ 1; typically 50 suffices)
+///
+/// # Convergence
+/// The first iterations are plain Gauss-Newton steps, which can also raise the penalised sum of squares. If they
+/// do not converge, the best parameters visited are returned with `converged = false`. With a small λ and data
+/// that are flat at one end the steps can stay near a constant for thousands of iterations: check
+/// `converged`, and raise λ. If λ is so large that its rounding errors disturb the steps, damped steps that
+/// must lower the penalised sum of squares follow. They treat constant and linear `w`, which have no
+/// penalty, separately, so the limit for a large λ is reached. They go on from the best parameters, within
+/// `max_iter`.
 ///
 /// # Errors
 /// * [`crate::FdarError::InvalidDimension`] — `data.len() < 3`, `argvals.len() != data.len()`
@@ -1070,102 +1082,125 @@ pub fn smooth_monotone(
     let penalty_col = bspline_penalty_matrix(argvals, nbasis, order, 2);
     let actual_k_pm = (penalty_col.len() as f64).sqrt() as usize;
     let k = actual_k.min(actual_k_pm);
-
-    // Ψ_j(t_i) from column-major basis_flat.
-    let psi_at = |i: usize, j: usize| -> f64 {
-        if j < actual_k {
-            basis_flat[i + j * m]
-        } else {
-            0.0
-        }
-    };
+    let y_unit = response_range(data);
+    let penalty = (&penalty_col[..], actual_k_pm);
+    let problem = MonotoneProblem::new(data, argvals, &basis_flat, k, penalty, lambda, y_unit);
 
     // ── Initialisation ────────────────────────────────────────────────────────
-    let t_unit = argvals[m - 1] - argvals[0];
-    let y_unit = response_range(data);
     let beta1_init = {
-        let raw = (data[m - 1] - data[0]) / t_unit;
-        let rate = y_unit / t_unit;
+        let raw = (data[m - 1] - data[0]) / problem.t_unit;
+        let rate = y_unit / problem.t_unit;
         if raw.abs() < 1e-12 * rate {
             1e-6 * rate
         } else {
             raw
         }
     };
-    let mut beta0 = data[0];
-    let mut beta1 = beta1_init;
-    let mut alpha = vec![0.0_f64; k];
-    let big_p = 2 + k;
-
-    // Build W[i] and Iexp_psi[i*k+j] via cumulative trapezoid.
-    // W[i] = ∫_{argvals[0]}^{argvals[i]} exp(w(u)) du
-    // Iexp_psi[i*k+j] = ∫ exp(w(u))·Ψ_j(u) du
-    let build_integrals = |alpha: &[f64]| -> (Vec<f64>, Vec<f64>) {
-        let mut exp_w = vec![0.0_f64; m];
-        for i in 0..m {
-            let w_i: f64 = (0..k).map(|j| alpha[j] * psi_at(i, j)).sum();
-            exp_w[i] = w_i.clamp(-30.0, 30.0).exp();
-        }
-        let mut w_int = vec![0.0_f64; m];
-        for i in 1..m {
-            let dt = argvals[i] - argvals[i - 1];
-            w_int[i] = w_int[i - 1] + 0.5 * (exp_w[i - 1] + exp_w[i]) * dt;
-        }
-        let mut iexp_psi = vec![0.0_f64; m * k];
-        for i in 1..m {
-            let dt = argvals[i] - argvals[i - 1];
-            for j in 0..k {
-                let integrand_prev = exp_w[i - 1] * psi_at(i - 1, j);
-                let integrand_cur = exp_w[i] * psi_at(i, j);
-                iexp_psi[i * k + j] =
-                    iexp_psi[(i - 1) * k + j] + 0.5 * (integrand_prev + integrand_cur) * dt;
-            }
-        }
-        (w_int, iexp_psi)
+    let start = MonotoneParams {
+        beta0: data[0],
+        beta1: beta1_init,
+        alpha: vec![0.0_f64; k],
     };
 
-    // ── Gauss-Newton loop ─────────────────────────────────────────────────────
-    let mut iterations = 0_usize;
-    let mut converged = false;
-
-    for iter in 0..max_iter {
-        let (w_int, iexp_psi) = build_integrals(&alpha);
-        let (delta_norm, is_rounding) = smooth_monotone_gn_step(
-            data,
-            &w_int,
-            &iexp_psi,
-            &mut beta0,
-            &mut beta1,
-            &mut alpha,
-            k,
-            big_p,
-            m,
-            &penalty_col,
-            actual_k_pm,
-            lambda,
-            y_unit,
-            t_unit,
-        )?;
-        iterations = iter + 1;
-        if delta_norm < 1e-8 {
-            converged = true;
-            break;
+    let plain = smooth_monotone_plain_fit(&problem, start.clone(), &penalty_col, max_iter);
+    let (params, iterations, converged) = match plain {
+        Ok(fit) if fit.converged => (fit.last, fit.iterations, true),
+        // Only the damped steps are free of the rounding errors of the penalty.
+        Ok(fit) if fit.rounding => {
+            // The iterations after the last improvement do not count.
+            let damped = problem.damped_fit(fit.best, max_iter - fit.improved_at)?;
+            let iterations = fit.improved_at + damped.iterations;
+            (damped.params, iterations, damped.converged)
         }
-        converged = is_rounding;
-    }
+        Ok(fit) => (fit.best, fit.iterations, false),
+        Err(_) => {
+            let damped = problem.damped_fit(start, max_iter)?;
+            (damped.params, damped.iterations, damped.converged)
+        }
+    };
 
     // ── Final fit ─────────────────────────────────────────────────────────────
-    let (w_int_final, _) = build_integrals(&alpha);
-    let fitted: Vec<f64> = (0..m).map(|i| beta0 + beta1 * w_int_final[i]).collect();
+    let (w_int_final, _) = problem.integrals(&params.alpha);
+    let fitted: Vec<f64> = (0..m)
+        .map(|i| params.beta0 + params.beta1 * w_int_final[i])
+        .collect();
 
     Ok(SmoothMonotoneResult {
         fitted,
-        beta0,
-        beta1,
-        w_coefficients: alpha,
+        beta0: params.beta0,
+        beta1: params.beta1,
+        w_coefficients: params.alpha,
         iterations,
         converged,
     })
+}
+
+/// Result of the plain Gauss-Newton iterations of `smooth_monotone`.
+struct PlainFit {
+    last: MonotoneParams,
+    /// The visited parameters with the smallest criterion.
+    best: MonotoneParams,
+    best_criterion: f64,
+    /// Number of iterations up to the last notable decrease of the criterion.
+    improved_at: usize,
+    iterations: usize,
+    converged: bool,
+    /// Whether the rounding errors of the penalty exceed the limit for convergence.
+    rounding: bool,
+}
+
+/// Gauss-Newton iterations without a step control, so the criterion can also rise.
+fn smooth_monotone_plain_fit(
+    problem: &MonotoneProblem,
+    start: MonotoneParams,
+    penalty_col: &[f64],
+    max_iter: usize,
+) -> Result<PlainFit, FdarError> {
+    let mut fit = PlainFit {
+        last: start.clone(),
+        best: start,
+        best_criterion: f64::INFINITY,
+        improved_at: 0,
+        iterations: 0,
+        converged: false,
+        rounding: false,
+    };
+    let tolerance = 1e-8;
+    let mut by_rounding = false;
+    while fit.iterations < max_iter && !fit.converged {
+        let (w_int, iexp_psi) = problem.integrals(&fit.last.alpha);
+        fit.keep_best(problem, &w_int);
+        let (norm, rounding_step, is_rounding) =
+            smooth_monotone_gn_step(problem, &w_int, &iexp_psi, &mut fit.last, penalty_col)?;
+        fit.iterations += 1;
+        fit.converged = norm < tolerance;
+        fit.rounding |= rounding_step > tolerance;
+        by_rounding = is_rounding;
+    }
+    if !fit.converged {
+        let (w_int, _) = problem.integrals(&fit.last.alpha);
+        let last = fit.keep_best(problem, &w_int);
+        // The rounding errors can also move the fit away from a minimum to a constant.
+        let limit = 1e-6 * problem.y_unit * problem.y_unit;
+        fit.converged = by_rounding && last <= fit.best_criterion + limit;
+    }
+    Ok(fit)
+}
+
+impl PlainFit {
+    /// Criterion of the last parameters, which are kept if it is the smallest one or all overflow.
+    fn keep_best(&mut self, problem: &MonotoneProblem, w_int: &[f64]) -> f64 {
+        let criterion = problem.criterion(&self.last, w_int);
+        let notable = 1e-10 * problem.y_unit * problem.y_unit;
+        if criterion < self.best_criterion - notable {
+            self.improved_at = self.iterations;
+        }
+        if criterion < self.best_criterion || !self.best_criterion.is_finite() {
+            self.best_criterion = criterion;
+            self.best = self.last.clone();
+        }
+        criterion
+    }
 }
 
 // ─── Config Structs ─────────────────────────────────────────────────────────

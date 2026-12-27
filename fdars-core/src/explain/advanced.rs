@@ -2,10 +2,10 @@
 
 use super::helpers::{
     anchor_beam_search, beta_depth_from_bootstrap, build_stability_result,
-    calibration_gap_weighted, check_binary_labels, check_logistic_input, check_training_labels,
-    component_coefficients, compute_score_depths, conformal_quantile_and_coverage,
-    predict_from_scores, project_scores, subsample_rows, validate_conformal_inputs,
-    LinearPredictions, LogisticPredictions,
+    calibration_gap_weighted, check_binary_labels, check_logistic_input, check_scores_for_bins,
+    check_training_labels, component_coefficients, compute_score_depths,
+    conformal_quantile_and_coverage, predict_from_scores, project_scores, subsample_rows,
+    validate_conformal_inputs, LinearPredictions, LogisticPredictions,
 };
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
@@ -264,7 +264,8 @@ pub struct ConformalPredictionResult {
 ///
 /// Returns [`FdarError::InvalidParameter`] if input dimensions or parameters
 /// are invalid (e.g., mismatched columns between train and test, `cal_fraction`
-/// outside (0, 1), `alpha` outside (0, 1), or too few training observations).
+/// outside (0, 1), `alpha` outside (0, 1), or too few training observations), or if a training curve or
+/// response is NaN.
 /// Returns [`FdarError::InvalidDimension`] if the covariates are given for only one
 /// of the two data sets, have different columns, or do not have one row per curve.
 /// May also propagate errors from [`crate::scalar_on_function::fregre_lm`]
@@ -348,6 +349,7 @@ pub fn conformal_prediction_residuals(
         .enumerate()
         .map(|(i, &orig)| (train_y[orig] - cal_preds[i]).abs())
         .collect();
+    crate::conformal::check_calibration_scores(&calibration_scores, cal_idx)?;
 
     let (residual_quantile, coverage) =
         conformal_quantile_and_coverage(&calibration_scores, cal_n, alpha);
@@ -950,7 +952,8 @@ pub struct AnchorResult {
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero rows or its column
 /// count does not match `fit.fpca.mean`.
-/// Returns [`FdarError::InvalidParameter`] if `observation >= n` or `n_bins < 2`.
+/// Returns [`FdarError::InvalidParameter`] if `observation >= n` or `n_bins < 2`, or a curve in
+/// `data` has NaN values (the bins are quantiles of all curves).
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` does not have one row per curve
 /// and one column per covariate of the fit, or is `None` for a fit with covariates.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -998,6 +1001,7 @@ pub fn anchor_explanation(
         ncomp,
         &fit.fpca.weights,
     );
+    check_scores_for_bins(&scores)?;
     let obs_pred = LinearPredictions::new(fit, &scores, scalar_covariates).get(observation)?;
     let tol = fit.residual_se;
 
@@ -1090,6 +1094,7 @@ pub fn anchor_explanation_logistic(
         ncomp,
         &fit.fpca.weights,
     );
+    check_scores_for_bins(&scores)?;
     let obs_prob = LogisticPredictions::new(fit, &scores, scalar_covariates).get(observation);
     let obs_class = usize::from(obs_prob >= 0.5);
     let p_scalar = fit.gamma.len();

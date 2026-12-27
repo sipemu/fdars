@@ -163,11 +163,22 @@ pub(super) fn conformal_split(n: usize, cal_fraction: f64, seed: u64) -> (Vec<us
     (proper_idx, cal_idx)
 }
 
+/// Reject NaN calibration scores. `rows` are the rows of the data they belong to.
+pub(crate) fn check_calibration_scores(scores: &[f64], rows: &[usize]) -> Result<(), FdarError> {
+    match scores.iter().zip(rows).find(|(s, _)| s.is_nan()) {
+        None => Ok(()),
+        Some((_, row)) => Err(FdarError::InvalidParameter {
+            parameter: "data",
+            message: format!("the residual of calibration curve {row} is NaN"),
+        }),
+    }
+}
+
 /// Compute conformal quantile: the k-th smallest score where k = ceil((n+1)*(1-alpha)).
 ///
 /// Uses exact order statistic (no interpolation) to preserve the finite-sample
 /// coverage guarantee. Returns `f64::INFINITY` when k > n (conservative: infinite
-/// interval gives 100% coverage).
+/// interval gives 100% coverage). A NaN score counts as the largest, which is conservative too.
 pub(super) fn conformal_quantile(scores: &mut [f64], alpha: f64) -> f64 {
     let n = scores.len();
     if n == 0 {

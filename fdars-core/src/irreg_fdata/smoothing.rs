@@ -369,6 +369,9 @@ pub(crate) fn sym_cov_irreg(ifd: &IrregFdata, grid: &[f64], bandwidth: f64) -> F
 ///
 /// Uses the union of observation points and linear interpolation.
 fn lp_distance_pair(t1: &[f64], x1: &[f64], t2: &[f64], x2: &[f64], p: f64) -> f64 {
+    if t1.iter().chain(t2).any(|t| t.is_nan()) {
+        return f64::NAN;
+    }
     // Create union of time points
     let mut all_t: Vec<f64> = t1.iter().chain(t2.iter()).copied().collect();
     all_t.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
@@ -431,7 +434,7 @@ fn lp_distance_pair(t1: &[f64], x1: &[f64], t2: &[f64], x2: &[f64], p: f64) -> f
 /// Each pair is compared on the union of both observation grids restricted to the
 /// common observation range, with both curves linearly interpolated there and
 /// `|y1 − y2|^p` integrated by the trapezoidal rule. Pairs with fewer than two common
-/// points get NaN.
+/// points get NaN, and so do pairs with a NaN observation point.
 ///
 /// # The order `p`
 /// * `p ≥ 1` — the Lp distance; `0 < p < 1` is allowed but a quasi-metric (as in R

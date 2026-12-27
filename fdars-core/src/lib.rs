@@ -110,6 +110,7 @@ pub mod kernel_kmeans;
 pub mod kshape;
 pub mod landmark;
 pub mod metric;
+mod monotone_fit;
 pub mod optimal_design;
 pub mod outliers;
 pub mod peer;
