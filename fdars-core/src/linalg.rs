@@ -215,12 +215,12 @@ pub(crate) fn is_constant(centered: f64, raw: f64) -> bool {
     centered == 0.0 || (raw.is_finite() && centered <= 1e-24 * raw)
 }
 
-/// Like [`r_squared_or_zero`], but sums that overflow are not taken for those of constant values.
+/// Like [`r_squared_or_zero`], but NaN and sums that overflow are not taken for those of constant values.
 pub(crate) fn r_squared_unless_constant(ss_res: f64, ss_tot: f64, raw: f64) -> f64 {
-    if ss_tot > 0.0 && !is_constant(ss_tot, raw) {
-        1.0 - ss_res / ss_tot
-    } else {
+    if is_constant(ss_tot, raw) {
         0.0
+    } else {
+        1.0 - ss_res / ss_tot
     }
 }
 

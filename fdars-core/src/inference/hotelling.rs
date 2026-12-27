@@ -28,6 +28,21 @@ fn mean_scores(scores: &FdMatrix) -> Vec<f64> {
     mean
 }
 
+/// Smallest variance of a component that is not a rounding error. Components without variance get this
+/// one, so that the rounding errors of their scores do not count.
+///
+/// The errors of the scores grow with the largest component and with the level of the curves.
+fn eigenvalue_floor(singular_values: &[f64], pooled: &FdMatrix, weights: &[f64]) -> f64 {
+    let dof = pooled.nrows() as f64 - 1.0;
+    let largest = singular_values.iter().copied().fold(0.0, f64::max).powi(2) / dof;
+    let mut raw = 0.0;
+    for (j, w) in weights.iter().enumerate() {
+        raw += w * pooled.column(j).iter().map(|v| v * v).sum::<f64>();
+    }
+    let unit = small_unit(largest).max(largest);
+    (1e-15 * unit).max(1e-24 * raw / dof)
+}
+
 /// Functional two-sample mean-equality test via Hotelling-T² on a shared FPC
 /// basis (`fda.usc`-style mean equality).
 ///
@@ -134,8 +149,7 @@ pub fn two_sample_mean_test(
     let diff_row = FdMatrix::from_column_major(diff, 1, eff_ncomp)?;
 
     // Eigenvalues from pooled singular values (mfpca convention sv^2/(n-1)).
-    let largest = fpca.singular_values.iter().copied().fold(0.0, f64::max);
-    let floor = 1e-15 * small_unit(largest * largest / (n_pooled as f64 - 1.0));
+    let floor = eigenvalue_floor(&fpca.singular_values, &pooled, &fpca.weights);
     let eigenvalues: Vec<f64> = fpca
         .singular_values
         .iter()

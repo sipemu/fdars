@@ -174,6 +174,11 @@ pub enum PcaMethod {
 #[non_exhaustive]
 pub enum IndexMethod {
     /// Identity: h(z) = z (standard ScoSh).
+    ///
+    /// The index function `beta` has norm 1 and this link has no slope, so the shape effect has the size
+    /// of the SRSFs, whatever the units of the response are. The fit is therefore only useful if the
+    /// response has that size, and it changes with the units of the response. `Polynomial(1)` fits the
+    /// slope (and an intercept) and does not depend on the units.
     Identity,
     /// Polynomial single-index: h(z) = sum of a_k z^k (SI-ScoSh).
     Polynomial(usize),

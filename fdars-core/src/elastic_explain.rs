@@ -40,6 +40,9 @@ pub struct ElasticAttributionResult {
 /// For vertical-only or horizontal-only models, the missing component
 /// contributes zero.
 ///
+/// The importance of a component of the model is NaN if `y` has NaN or infinite values,
+/// or values whose squares overflow.
+///
 /// # Arguments
 /// * `result` — A fitted [`ElasticPcrResult`] (must have stored FPCA results)
 /// * `y` — Original scalar responses (length n)
@@ -228,8 +231,8 @@ fn attribution_joint(
     Ok(ElasticAttributionResult {
         amplitude_contribution,
         phase_contribution,
-        amplitude_importance: (r2_orig - amplitude_importance).max(0.0),
-        phase_importance: (r2_orig - phase_importance).max(0.0),
+        amplitude_importance: not_negative(r2_orig - amplitude_importance),
+        phase_importance: not_negative(r2_orig - phase_importance),
     })
 }
 
@@ -283,6 +286,15 @@ fn compute_contributions(
         }
     }
     (amplitude_contribution, phase_contribution)
+}
+
+/// 0 for negative values. Unlike `value.max(0.0)` it keeps NaN.
+fn not_negative(value: f64) -> f64 {
+    if value < 0.0 {
+        0.0
+    } else {
+        value
+    }
 }
 
 /// Compute R² statistic.
@@ -395,7 +407,7 @@ fn permutation_importance_single(
         total_r2 += compute_r2(y, &fitted_perm);
     }
     let avg_r2 = total_r2 / n_perm as f64;
-    (r2_orig - avg_r2).max(0.0)
+    not_negative(r2_orig - avg_r2)
 }
 
 #[cfg(test)]

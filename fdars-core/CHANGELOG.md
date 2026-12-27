@@ -35,6 +35,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     predictions around 1e-9. `funfem_cluster` was also off for grids shorter than about 1e-6.
   - `generate_gaussian_process` adds a jitter relative to small variances. With an absolute jitter of 1e-10, **samples with a variance of 1e-6 or less** were
     off by up to 50 %, with 1e-12 they were mostly jitter. For large variances the Gaussian kernel gave an error; it now gets a larger jitter then.
+- **`elastic_regression` does not depend on the units of the response; NaN stays visible in explanations and scores; rounding errors are not taken for data** (GH #168).
+  - **Results change: `elastic_regression`.** The search for the warp of each curve stopped at a fitted value within 1e-6 of the response, in any units. This limit is now 1e-6 of the range of the
+    response. Coefficients were off by 0.04 to 0.2 for responses in units of 1e-6, by about their own size for 1e-9, and by 3e-4 for 1e-3. For ordinary responses
+    they change by about 1e-5. Coefficients and fitted values are now also right for responses around 1e160.
+  - `conditional_permutation_importance` and `generic_conditional_permutation_importance` panicked for curves with a NaN. The importance is now NaN, as for
+    `fpc_permutation_importance`.
+  - `elastic_pcr_attribution` returned an importance of 0 for a response with NaN, infinite or overflowing values; it is now NaN.
+  - `functional_explained_variance` counted a true curve with a NaN or infinite value as 0, and gave 1 if the squares of all values overflow; the score is now NaN.
+  - `smooth_monotone` reported `converged = false` for most fits with a large `lambda`, although they had reached the minimum. The fits themselves are unchanged.
+  - `two_sample_mean_test` with more components than the curves support divided rounding errors by a fixed limit: the statistic was off by 3e-6 for curves with values
+    around 1e6, and by a factor of up to 10 around 1e9. A small variation around a high level had the same effect (0.1 at 1e9).
+  - `sequential_transform_outliers` with `T2` after `T1` normalised the rounding errors of constant curves with values above about 1000 and could report the curves as outliers. It
+    now returns the error for curves without a norm, as it did for smaller values. Curves with a norm below 1e-15 are normalised if all curves are that small.
+  - Documentation: `IndexMethod::Identity`, the default of `scalar_on_shape`, has no slope, so the fit depends on the units of the response. `IndexMethod::Polynomial(1)` does not.
 
 ## [0.51.0] - 2026-12-25
 

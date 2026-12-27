@@ -14,7 +14,7 @@
 
 use crate::grid::fpca_weights;
 use crate::helpers::NUMERICAL_EPS;
-use crate::linalg::varies;
+use crate::linalg::is_constant;
 use crate::matrix::FdMatrix;
 use crate::FdarError;
 
@@ -216,6 +216,8 @@ pub fn functional_msle(
 /// When `SS_tot_i ≈ 0` but `SS_res_i > 0`, returns 0.0 (prediction adds no value
 /// over a constant).
 ///
+/// The score is NaN if a curve has a NaN or infinite value, or values whose squares overflow.
+///
 /// # Errors
 ///
 /// - [`FdarError::InvalidDimension`] if shapes are inconsistent.
@@ -265,7 +267,8 @@ pub fn functional_explained_variance(
         // comparison that returned 1.0 even when ss_res > ss_tot (both below NUMERICAL_EPS).
         // Replace with a relative test: "perfect fit" only when the residual variance is
         // no larger than ss_tot up to a small relative tolerance.
-        let ev_i = if !varies(ss_tot, raw) {
+        // NaN is not constant, and stays visible in the score.
+        let ev_i = if is_constant(ss_tot, raw) && !ss_res.is_nan() {
             if ss_res <= ss_tot * (1.0 + 1e-6) {
                 1.0
             } else {

@@ -59,7 +59,8 @@ pub(crate) fn compute_conditioning_bins(
 
     let mut sorted_cond: Vec<(f64, usize)> =
         cond_var.iter().enumerate().map(|(i, &v)| (v, i)).collect();
-    sorted_cond.sort_by(|a, b| a.0.partial_cmp(&b.0).unwrap_or(std::cmp::Ordering::Equal));
+    // A total order: `sort_by` may panic if NaN counts as equal to everything.
+    sorted_cond.sort_by(|a, b| a.0.total_cmp(&b.0));
     let actual_bins = n_bins.min(n);
     let mut bin_assignment = vec![0usize; n];
     for (rank, &(_, idx)) in sorted_cond.iter().enumerate() {

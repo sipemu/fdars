@@ -790,8 +790,10 @@ pub struct SmoothMonotoneResult {
     pub w_coefficients: Vec<f64>,
     /// Number of Gauss-Newton iterations executed.
     pub iterations: usize,
-    /// Whether the Gauss-Newton update norm (relative to the ranges of the data and
-    /// the grid) fell below `1e-8` before `max_iter`.
+    /// Whether the fit is a minimum: the Gauss-Newton update norm (relative to the ranges of the
+    /// data and the grid) fell below `1e-8` before `max_iter`, or the last update was not larger than the
+    /// rounding errors of the penalty and no longer lowered the penalised sum of squares. The second case
+    /// occurs with a large `lambda`; the iterations then still go on to `max_iter`.
     pub converged: bool,
 }
 
@@ -914,11 +916,38 @@ fn response_range(data: &[f64]) -> f64 {
         .unwrap_or(1.0)
 }
 
+/// Levenberg ridge of `smooth_monotone`, relative to the squared Jacobian columns.
+const MONOTONE_RIDGE: f64 = 1e-6;
+
+/// Size of an update of `smooth_monotone` that the rounding errors of the penalty can cause.
+///
+/// The data do not determine a constant in `w`, because `β₁` makes up for it. Only the ridge works against
+/// the rounding errors of `λ·R·α` in this direction, so with a large λ no update is smaller.
+fn smooth_monotone_rounding_step(
+    alpha: &[f64],
+    penalty_col: &[f64],
+    actual_k_pm: usize,
+    lambda: f64,
+    y_unit: f64,
+) -> f64 {
+    let mut squares = 0.0_f64;
+    for a in 0..alpha.len() {
+        let mut size = 0.0_f64;
+        for (b, coefficient) in alpha.iter().enumerate() {
+            size += (lambda * penalty_col[a + b * actual_k_pm] * coefficient).abs();
+        }
+        squares += size * size;
+    }
+    f64::EPSILON * squares.sqrt() / (MONOTONE_RIDGE * y_unit * y_unit)
+}
+
 /// One Gauss-Newton iteration for `smooth_monotone`.
 ///
 /// Builds normal equations, adds ridge + penalty, solves via Cholesky, applies
-/// update in-place, returns the norm of the update. `y_unit` and `t_unit` are the ranges of `data` and
-/// of the grid; the ridge and the norm are relative to them (GH #160).
+/// update in-place, returns the norm of the update and whether the update consists of rounding errors: it
+/// is as small as they are and promises no decrease of the penalised sum of squares. `y_unit` and
+/// `t_unit` are the ranges of `data` and of the grid; the ridge, the norm and the decrease are relative to
+/// them (GH #160).
 fn smooth_monotone_gn_step(
     data: &[f64],
     w_int: &[f64],
@@ -934,7 +963,7 @@ fn smooth_monotone_gn_step(
     lambda: f64,
     y_unit: f64,
     t_unit: f64,
-) -> Result<f64, crate::FdarError> {
+) -> Result<(f64, bool), crate::FdarError> {
     let mut resid = vec![0.0_f64; m];
     for i in 0..m {
         resid[i] = data[i] - (*beta0 + *beta1 * w_int[i]);
@@ -949,7 +978,7 @@ fn smooth_monotone_gn_step(
     // Levenberg ridge on the diagonal, in the units of the squared Jacobian columns.
     let units = [1.0, t_unit * t_unit, y_unit * y_unit];
     for d in 0..big_p {
-        a_mat[d * big_p + d] += 1e-6 * (units[d.min(2)] + a_mat[d * big_p + d].abs());
+        a_mat[d * big_p + d] += MONOTONE_RIDGE * (units[d.min(2)] + a_mat[d * big_p + d].abs());
     }
     smooth_monotone_add_penalty(
         &mut a_mat,
@@ -961,6 +990,8 @@ fn smooth_monotone_gn_step(
         big_p,
         lambda,
     );
+    let rounding_step =
+        smooth_monotone_rounding_step(alpha, penalty_col, actual_k_pm, lambda, y_unit);
     let delta = crate::linalg::cholesky_solve(&a_mat, &g_vec, big_p)?;
     *beta0 += delta[0];
     *beta1 += delta[1];
@@ -970,7 +1001,10 @@ fn smooth_monotone_gn_step(
     // β₀ has the units of y, β₁ those of y / t, and α has none.
     let (d0, d1) = (delta[0] / y_unit, delta[1] * t_unit / y_unit);
     let alpha_ss = delta[2..].iter().map(|d| d * d).sum::<f64>();
-    Ok((d0 * d0 + d1 * d1 + alpha_ss).sqrt())
+    let norm = (d0 * d0 + d1 * d1 + alpha_ss).sqrt();
+    let decrease = g_vec.iter().zip(&delta).map(|(g, d)| g * d).sum::<f64>();
+    let is_rounding = norm <= rounding_step && decrease <= 1e-10 * y_unit * y_unit;
+    Ok((norm, is_rounding))
 }
 
 /// Monotone smoothing via Ramsay's integral-of-exponential representation.
@@ -1096,7 +1130,7 @@ pub fn smooth_monotone(
 
     for iter in 0..max_iter {
         let (w_int, iexp_psi) = build_integrals(&alpha);
-        let delta_norm = smooth_monotone_gn_step(
+        let (delta_norm, is_rounding) = smooth_monotone_gn_step(
             data,
             &w_int,
             &iexp_psi,
@@ -1117,6 +1151,7 @@ pub fn smooth_monotone(
             converged = true;
             break;
         }
+        converged = is_rounding;
     }
 
     // ── Final fit ─────────────────────────────────────────────────────────────

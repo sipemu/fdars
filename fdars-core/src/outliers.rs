@@ -1001,16 +1001,31 @@ fn apply_t1(current: &FdMatrix, n: usize, m: usize) -> Result<FdMatrix, FdarErro
     FdMatrix::from_column_major(cm, n, m)
 }
 
-/// Apply T2 (L2 normalization) transform.
-fn apply_t2(current: &FdMatrix, n: usize, m: usize) -> Result<FdMatrix, FdarError> {
+/// Sum of squares of each curve.
+fn curve_sums_of_squares(data: &FdMatrix) -> Vec<f64> {
+    let (n, m) = data.shape();
+    (0..n)
+        .map(|i| {
+            let mut sum = 0.0;
+            for j in 0..m {
+                sum += data[(i, j)].powi(2);
+            }
+            sum
+        })
+        .collect()
+}
+
+/// Apply T2 (L2 normalization) transform. `raw` has the sums of squares of the curves before they were
+/// centred or differenced: a curve that is 0 up to the rounding errors of that has no norm either.
+fn apply_t2(current: &FdMatrix, raw: &[f64]) -> Result<FdMatrix, FdarError> {
+    let (n, m) = current.shape();
     let mut cm = vec![0.0; n * m];
+    let squares = curve_sums_of_squares(current);
+    let largest = squares.iter().copied().fold(0.0, f64::max);
+    let smallest_norm = 1e-15 * small_unit(largest).sqrt();
     for i in 0..n {
-        let mut norm = 0.0;
-        for j in 0..m {
-            norm += current[(i, j)].powi(2);
-        }
-        let norm = norm.sqrt();
-        if norm < 1e-15 {
+        let norm = squares[i].sqrt();
+        if norm < smallest_norm || is_constant(squares[i], raw[i]) {
             return Err(FdarError::ComputationFailed {
                 operation: "T2 normalization",
                 detail: format!("zero-norm curve at row {i}"),
@@ -1042,13 +1057,17 @@ fn apply_diff(current: &FdMatrix, n: usize, m: usize) -> Result<FdMatrix, FdarEr
     FdMatrix::from_column_major(cm, n, m2)
 }
 
-/// Apply a single [`SeqTransform`] to a matrix, returning the transformed matrix.
-fn seq_transform_apply(current: &FdMatrix, t: SeqTransform) -> Result<FdMatrix, FdarError> {
+/// Apply a single [`SeqTransform`] to a matrix, returning the transformed matrix. `raw`: see [`apply_t2`].
+fn seq_transform_apply(
+    current: &FdMatrix,
+    t: SeqTransform,
+    raw: &[f64],
+) -> Result<FdMatrix, FdarError> {
     let (n, m) = current.shape();
     match t {
         SeqTransform::T0 => Ok(current.clone()),
         SeqTransform::T1 => apply_t1(current, n, m),
-        SeqTransform::T2 => apply_t2(current, n, m),
+        SeqTransform::T2 => apply_t2(current, raw),
         SeqTransform::D1 | SeqTransform::D2 => apply_diff(current, n, m),
     }
 }
@@ -1063,7 +1082,8 @@ fn seq_transform_apply(current: &FdMatrix, t: SeqTransform) -> Result<FdMatrix, 
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if the sample has fewer than 2 curves or if a `D1`/`D2`
 /// step is reached with fewer than 2 columns; returns [`FdarError::ComputationFailed`] if a `T2`
-/// step encounters a zero-norm curve.
+/// step encounters a zero-norm curve. A curve that is 0 up to rounding errors, such as a constant curve
+/// after `T1`, counts as one.
 #[must_use = "outlier detection results should not be discarded"]
 pub fn sequential_transform_outliers(
     data: &FdMatrix,
@@ -1081,9 +1101,13 @@ pub fn sequential_transform_outliers(
     check_finite_input(data.as_slice(), "data")?;
 
     let mut current = data.clone();
+    let mut raw = curve_sums_of_squares(data);
     let mut per_transform_outliers = Vec::with_capacity(sequence.len());
     for &t in sequence {
-        current = seq_transform_apply(&current, t)?;
+        current = seq_transform_apply(&current, t, &raw)?;
+        if t == SeqTransform::T2 {
+            raw = curve_sums_of_squares(&current);
+        }
         let fbp = functional_boxplot(&current, config.depth_method, config.emp_factor)?;
         per_transform_outliers.push((t, fbp.outliers));
     }

@@ -112,8 +112,15 @@ pub fn elastic_regression(
 
     let (b_mat, r_trimmed, actual_nbasis) = build_basis_and_penalty(argvals, ncomp_beta, m);
 
+    // The fit runs on y times a power of 2, which changes no bit of a result and makes the limits of
+    // this function and of the alignment relative to y. `unit` is then between 1 and 2.
+    let unit = response_unit(y);
+    let to_y = 2.0_f64.powi(unit.log2().floor() as i32);
+    let unit = unit / to_y;
+    let y_fit: Vec<f64> = y.iter().map(|v| v / to_y).collect();
+
     let mut gammas = init_identity_warps(n, argvals);
-    let y_mean: f64 = y.iter().sum::<f64>() / n as f64;
+    let y_mean: f64 = y_fit.iter().sum::<f64>() / n as f64;
     let mut beta = vec![0.0; m];
     let mut alpha = y_mean;
     let mut n_iter = 0;
@@ -128,7 +135,7 @@ pub fn elastic_regression(
             &b_mat,
             &r_trimmed,
             &weights,
-            y,
+            &y_fit,
             alpha,
             lambda,
             n,
@@ -152,13 +159,26 @@ pub fn elastic_regression(
         beta = beta_new;
         alpha = alpha_new;
 
-        update_regression_warps(&mut gammas, &q_all, &beta, argvals, alpha, y, lambda * 0.01);
+        update_regression_warps(
+            &mut gammas,
+            &q_all,
+            &beta,
+            argvals,
+            alpha,
+            &y_fit,
+            lambda * 0.01,
+            unit,
+        );
     }
+
+    alpha *= to_y;
+    beta.iter_mut().for_each(|b| *b *= to_y);
 
     // Final fitted values
     let aligned_srsfs = apply_warps_to_srsfs(&q_all, &gammas, argvals);
     let fitted_values = srsf_fitted_values(&aligned_srsfs, &beta, &weights, alpha);
-    let (residuals, sse, r_squared) = compute_regression_residuals(y, &fitted_values, y_mean);
+    let (residuals, sse, r_squared) =
+        compute_regression_residuals(y, &fitted_values, y_mean * to_y);
 
     Ok(ElasticRegressionResult {
         alpha,
@@ -298,10 +318,26 @@ impl ElasticRegressionResult {
 
 // ─── Internal helpers ───────────────────────────────────────────────────────
 
+/// Range of the responses; for responses that are equal up to rounding their size, and 1 if all are 0.
+fn response_unit(y: &[f64]) -> f64 {
+    let largest = y.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let smallest = y.iter().copied().fold(f64::INFINITY, f64::min);
+    let size = largest.abs().max(smallest.abs());
+    let range = (largest / 2.0 - smallest / 2.0) * 2.0;
+    if range > 1e-12 * size && range.is_finite() {
+        range
+    } else if size > 0.0 {
+        size
+    } else {
+        1.0
+    }
+}
+
 /// Find optimal warp for a single curve in elastic regression.
 ///
 /// Aligns q_i to both +β and -β via DP, then binary searches between the
-/// two extreme warps to find the one giving predicted y closest to actual.
+/// two extreme warps to find the one giving predicted y closest to actual. `unit` is the size that the
+/// tolerances for y are relative to.
 fn regression_warp(
     q_i: &[f64],
     beta: &[f64],
@@ -309,6 +345,7 @@ fn regression_warp(
     alpha: f64,
     y_i: f64,
     lambda: f64,
+    unit: f64,
 ) -> Vec<f64> {
     let weights = fpca_weights(argvals);
 
@@ -324,13 +361,15 @@ fn regression_warp(
     let y_neg = compute_predicted_y(q_i, beta, &gam_neg, argvals, alpha, &weights);
 
     // If already close enough, return the nearest extreme
-    if let Some(gam) = check_extreme_warps(&gam_pos, &gam_neg, y_pos, y_neg, y_i) {
+    if let Some(gam) = check_extreme_warps(&gam_pos, &gam_neg, y_pos, y_neg, y_i, unit) {
         return gam;
     }
 
     // Binary search between the two warps
     let (gam_lo, gam_hi) = order_warps_by_prediction(gam_pos, gam_neg, y_pos, y_neg);
-    binary_search_warps(gam_lo, gam_hi, q_i, beta, argvals, alpha, y_i, &weights)
+    binary_search_warps(
+        gam_lo, gam_hi, q_i, beta, argvals, alpha, y_i, &weights, unit,
+    )
 }
 
 /// Compute predicted y for a warped curve.
@@ -507,11 +546,12 @@ fn update_regression_warps(
     alpha: f64,
     y: &[f64],
     lambda: f64,
+    unit: f64,
 ) {
     let (n, m) = q_all.shape();
     for i in 0..n {
         let qi: Vec<f64> = (0..m).map(|j| q_all[(i, j)]).collect();
-        let new_gam = regression_warp(&qi, beta, argvals, alpha, y[i], lambda);
+        let new_gam = regression_warp(&qi, beta, argvals, alpha, y[i], lambda, unit);
         for j in 0..m {
             gammas[(i, j)] = new_gam[j];
         }
@@ -543,12 +583,13 @@ fn check_extreme_warps(
     y_pos: f64,
     y_neg: f64,
     y_i: f64,
+    unit: f64,
 ) -> Option<Vec<f64>> {
     if (y_pos - y_i).abs() <= (y_neg - y_i).abs() {
-        if (y_pos - y_i).abs() < 1e-10 {
+        if (y_pos - y_i).abs() < 1e-10 * unit {
             return Some(gam_pos.to_vec());
         }
-    } else if (y_neg - y_i).abs() < 1e-10 {
+    } else if (y_neg - y_i).abs() < 1e-10 * unit {
         return Some(gam_neg.to_vec());
     }
     None
@@ -578,6 +619,7 @@ fn binary_search_warps(
     alpha: f64,
     y_i: f64,
     weights: &[f64],
+    unit: f64,
 ) -> Vec<f64> {
     for _ in 0..15 {
         let gam_mid: Vec<f64> = gam_lo
@@ -586,7 +628,7 @@ fn binary_search_warps(
             .map(|(&lo, &hi)| 0.5 * (lo + hi))
             .collect();
         let y_mid = compute_predicted_y(q_i, beta, &gam_mid, argvals, alpha, weights);
-        if (y_mid - y_i).abs() < 1e-6 {
+        if (y_mid - y_i).abs() < 1e-6 * unit {
             return gam_mid;
         }
         if y_mid < y_i {
