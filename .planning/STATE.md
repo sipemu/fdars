@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-27T06:39:59.053Z"
+last_updated: "2026-12-27T08:55:59.937Z"
 last_activity: 2026-12-27
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 978d03a09c3f22a62c6a0c0026ab94aa977b237d
+state_head: ea756b4e7aebf422d5bc52a4dc0cbd09563077cc
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-27 - Completed quick task 261227-951: GH #166: period detectors: trends, periods of two steps, false alarm probability, limits documented
+Last activity: 2026-12-27 - Completed quick task 261227-bk9: GH #169, #170: smooth_monotone with large penalties, NaN in sorts, predict_gmm for NaN and coarse grids, SPE with repeated points
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -277,6 +277,7 @@ Decisions relevant to current work (v0.47.0):
 | 261227-02x | GH #168: elastic regression no longer depends on the units of y; NaN stays visible | 2026-12-27 | bd883fde | [261227-02x-gh-168-units-of-y-in-elastic-regression](./quick/261227-02x-gh-168-units-of-y-in-elastic-regression/) |
 | 261227-5zj | GH #165: predict_gmm, profile_monitor and MFPCA use the grids of the curves | 2026-12-27 | 66f38757 | [261227-5zj-gh-165-predict-gmm-profile-monitor-and-m](./quick/261227-5zj-gh-165-predict-gmm-profile-monitor-and-m/) |
 | 261227-951 | GH #166: period detectors: trends, periods of two steps, false alarm probability, limits documented | 2026-12-27 | 978d03a0 | [261227-951-gh-166-period-detectors-harmonics-white-](./quick/261227-951-gh-166-period-detectors-harmonics-white-/) |
+| 261227-bk9 | GH #169, #170: smooth_monotone with large penalties, NaN in sorts, predict_gmm for NaN and coarse grids, SPE with repeated points | 2026-12-27 | ea756b4e | [261227-bk9-gh-169-and-170-smooth-monotone-with-a-la](./quick/261227-bk9-gh-169-and-170-smooth-monotone-with-a-la/) |
 
 ## Deferred Items
 
