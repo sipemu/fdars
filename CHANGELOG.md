@@ -28,6 +28,21 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Flat-topped peaks, false inflections, the place of peaks, and warps from small ψ** (GH #144, GH #174). Landmarks found before keep their bits, except as described here.
+  - **Results change: `detect_landmarks` and `detect_and_register` for peaks and valleys with a flat top.** A peak was missed if its highest value occurs at two or more neighbouring points, as in
+    counts, rounded or cut-off data. It is now one peak, in the middle in time between the first and the last of these points. A flat part that rises further on one side, or that reaches
+    the start or the end, is still no peak. If rounding errors split a flat top into several peaks of the same height, all were dropped by a `min_prominence`. It is now found as one peak.
+  - **Results change: `detect_landmarks` with `Inflection` on straight parts.** The second derivative is only rounding error there and gave many false inflections (14 for a line with 101 points). It now counts as 0 if
+    it is not larger than the rounding errors of the curve and the grid. A straight part between a convex and a concave one is one inflection in its middle. Inflections of smooth and noisy curves
+    stay as they were. The exception is a curve so close to rounding errors that its second derivative cannot be computed: for a sine of height 1 the positions change slightly from a level of 1e6 with 10000 points or 1e8
+    with 1000. At 1e10 with 1000 points about 7 % of the true inflections are lost, but also 80 % of the false ones.
+  - **Results change: `detect_peaks`, and with it `analyze_peak_timing` and `classify_seasonality`.** In about half of the cases a peak was reported one point before its highest value. Its prominence was then 0, so **`min_prominence` removed
+    about half of all peaks**. Now the highest point is reported, with its prominence. Flat tops follow the rules above; the start of a flat part that rises further or reaches the end was reported as a peak before.
+  - **Results change: `estimate_period_acf`, `estimate_period_acf_refined` and `sazed` for some rounded data** with a period between two steps. The autocorrelation has two equal values there, and twice the period was
+    returned: 15 instead of 7 (refined 7.50) for a period of 7.5. `sazed` had the right period in these cases and moves by up to about 2 %.
+  - **Results change: `psi_to_gam`** if the integral of ψ² is below 1e-10. The warp ended below 1, at 0.01 for ψ = 1e-6. Values above about 1e154 gave NaN, also in `try_psi_to_gam`. The size of ψ no longer matters.
+  - `fosr`, `fosr_2d` and `variable_selection` return `InvalidParameter` for a NaN or infinite `lambda`. `fosr_2d` and `variable_selection` took NaN and minus infinity as a request to select it,
+    `variable_selection` accepted infinity and dropped all predictors, and `fosr` reported collinear predictors for NaN and infinity.
 - **Elastic methods on short and long domains, and derivatives on uneven grids** (GH #143). Elastic results on domains of length 1, such as [0, 1], and derivatives on even grids are unchanged.
   - **Results change: `fdata::deriv` and `try_deriv` on uneven grids**, in 1D and 2D, and with them `fpca_der` and `detect_peaks`. The wider of two neighbouring steps had more weight, so the error
     only halved with twice as many points. Inside the domain it now falls to a quarter: with steps in the ratio 7 to 3 and 321 points the largest error of a slope is 0.003 instead of 0.17. The first and the last

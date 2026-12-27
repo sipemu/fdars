@@ -561,7 +561,7 @@ fn apply_2d_smoothing(
 /// Returns [`FdarError::InvalidDimension`] if `data.ncols() != grid.total()`,
 /// `predictors.nrows() != data.nrows()`, or `n < p + 2`.
 /// Returns [`FdarError::InvalidParameter`] if the grid has zero size in
-/// either dimension.
+/// either dimension, or `lambda_s` or `lambda_t` is not finite.
 /// Returns [`FdarError::ComputationFailed`] if the Cholesky factorization
 /// fails during OLS or smoothing.
 ///
@@ -606,6 +606,8 @@ pub fn fosr_2d(
     lambda_t: f64,
 ) -> Result<Fosr2dResult, FdarError> {
     let (n, _, m_total) = validate_fosr_2d_inputs(data, predictors, grid)?;
+    check_lambda(lambda_s, "lambda_s")?;
+    check_lambda(lambda_t, "lambda_t")?;
     let m1 = grid.m1();
     let m2 = grid.m2();
 

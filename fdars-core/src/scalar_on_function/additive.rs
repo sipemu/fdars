@@ -58,6 +58,7 @@ use crate::matrix::FdMatrix;
 use crate::new_data::check_covariate_rows;
 use crate::regression::{fdata_to_pc, FpcaResult};
 use crate::smoothing::{nadaraya_watson, optim_bandwidth, try_optim_bandwidth, CvCriterion};
+use crate::utility::check_finite_value;
 
 // ---------------------------------------------------------------------------
 // Config types
@@ -1251,8 +1252,8 @@ pub struct HistoryIndexResult {
 /// - a predictor has no columns or does not match its grid, or
 /// - `scalar_covariates` does not have `y.len()` rows.
 ///
-/// Returns [`FdarError::InvalidParameter`] if a value is not finite, or a grid is not increasing or has
-/// no valid integration weights.
+/// Returns [`FdarError::InvalidParameter`] if a value or `config.lambda` (unless the penalty is `Ls`) is not
+/// finite, or a grid is not increasing or has no valid integration weights.
 ///
 /// Returns [`FdarError::ComputationFailed`] if the OLS sub-step encounters a
 /// singular group design matrix.
@@ -1358,6 +1359,8 @@ pub fn variable_selection(
     if config.penalty == VarSelectPenalty::Ls {
         return variable_selection_ls(y, n, mu_y, big_p, fpcas, score_groups, scalar_covariates);
     }
+
+    check_finite_value(config.lambda, "config.lambda")?;
 
     // Build flat design matrix columns per group (excluding intercept here)
     // group_starts[p] = column index of group p in the flat score matrix

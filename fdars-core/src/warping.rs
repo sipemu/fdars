@@ -229,15 +229,30 @@ pub fn try_gam_to_psi_smooth(gam: &[f64], h: f64) -> Result<Vec<f64>, FdarError>
 /// Different lengths, a NaN or infinite value and a ψ that is 0 everywhere give NaN;
 /// [`try_psi_to_gam`] returns an error instead.
 pub fn psi_to_gam(psi: &[f64], time: &[f64]) -> Vec<f64> {
-    let psi_sq: Vec<f64> = psi.iter().map(|&p| p * p).collect();
-    let gam = cumulative_trapz(&psi_sq, time);
+    let integral = |psi: &[f64]| {
+        let psi_sq: Vec<f64> = psi.iter().map(|&p| p * p).collect();
+        cumulative_trapz(&psi_sq, time)
+    };
+    let limits = |gam: &[f64]| {
+        let min_val = gam.iter().copied().fold(f64::INFINITY, f64::min);
+        let max_val = gam.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        (min_val, max_val)
+    };
     let unusable = |g: &f64| !g.is_finite();
-    if gam.iter().any(unusable) || (psi.len() > 1 && psi.iter().all(|&p| p == 0.0)) {
+    let mut gam = integral(psi);
+    let (mut min_val, mut max_val) = limits(&gam);
+    let largest = psi.iter().fold(0.0, |a: f64, p| a.max(p.abs()));
+    if largest > 0.0 && (gam.iter().any(unusable) || max_val - min_val < 1e-10) {
+        // The size of ψ does not matter, but the squares may overflow or lose digits.
+        let scaled: Vec<f64> = psi.iter().map(|&p| p / largest).collect();
+        gam = integral(&scaled);
+        (min_val, max_val) = limits(&gam);
+    }
+    if gam.iter().any(unusable) || (psi.len() > 1 && largest == 0.0) {
         return vec![f64::NAN; psi.len()];
     }
-    let min_val = gam.iter().copied().fold(f64::INFINITY, f64::min);
-    let max_val = gam.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let range = (max_val - min_val).max(1e-10);
+    let range = max_val - min_val;
+    let range = if range > 0.0 { range } else { 1.0 };
     let mut gam: Vec<f64> = gam.iter().map(|&v| (v - min_val) / range).collect();
     if let Some(first) = gam.first_mut() {
         // Already 0 unless the integral falls below its start.

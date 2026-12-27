@@ -17,16 +17,21 @@ use crate::helpers::linear_interp;
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::new_data::nan_matrix;
-use crate::seasonal::{compute_prominence, find_peaks_1d};
+use crate::seasonal::{find_peaks_1d, middle_time, prominent_peaks};
 use crate::utility::check_length;
 
 /// Kind of landmark feature to detect.
 #[derive(Debug, Clone, Copy, PartialEq)]
 #[non_exhaustive]
 pub enum LandmarkKind {
-    /// Local maximum.
+    /// Local maximum. If the highest value occurs at several neighbouring points, they are one peak in
+    /// the middle between the first and the last of them (in time). A flat part that rises further
+    /// on one side, or that reaches the start or the end of the curve, is no peak.
+    ///
+    /// Rounding errors can split such a flat top into several peaks with almost no prominence. With a
+    /// `min_prominence` above the rounding errors it is found as one peak.
     Peak,
-    /// Local minimum.
+    /// Local minimum, by the same rules as [`Peak`](Self::Peak).
     Valley,
     /// Sign change, interpolated linearly between two points. If the curve is exactly 0 between
     /// opposite signs, it is one crossing: at the point that is 0, or in the middle between the
@@ -37,8 +42,9 @@ pub enum LandmarkKind {
     /// [`ZeroCrossing`](Self::ZeroCrossing). A straight part between a convex and a concave one is
     /// one inflection in its middle.
     ///
-    /// On straight parts the second derivative is only rounding error, so false inflections can be
-    /// found there.
+    /// The second derivative counts as 0 where it is not larger than the rounding errors of the curve
+    /// and the grid, as on straight parts. If a curve is small compared with its distance from 0, or a
+    /// step compared with the time, this can hold everywhere, and no inflection is found.
     Inflection,
     /// User-specified landmark (not auto-detected).
     Custom,
@@ -186,21 +192,13 @@ fn detect_unchecked(
 }
 
 fn detect_peaks(curve: &[f64], argvals: &[f64], min_prominence: f64) -> Vec<Landmark> {
-    let peak_indices = find_peaks_1d(curve, 1);
-    peak_indices
+    prominent_peaks(curve, &find_peaks_1d(curve, 1), 1.0, Some(min_prominence))
         .into_iter()
-        .filter_map(|idx| {
-            let prom = compute_prominence(curve, idx);
-            if prom >= min_prominence {
-                Some(Landmark {
-                    position: argvals[idx],
-                    kind: LandmarkKind::Peak,
-                    value: curve[idx],
-                    prominence: prom,
-                })
-            } else {
-                None
-            }
+        .map(|top| Landmark {
+            position: middle_time(argvals, top.first, top.last),
+            kind: LandmarkKind::Peak,
+            value: curve[top.first],
+            prominence: top.prominence,
         })
         .collect()
 }
@@ -208,21 +206,12 @@ fn detect_peaks(curve: &[f64], argvals: &[f64], min_prominence: f64) -> Vec<Land
 fn detect_valleys(curve: &[f64], argvals: &[f64], min_prominence: f64) -> Vec<Landmark> {
     // Negate curve, detect peaks, then negate back
     let negated: Vec<f64> = curve.iter().map(|&v| -v).collect();
-    let peak_indices = find_peaks_1d(&negated, 1);
-    peak_indices
+    detect_peaks(&negated, argvals, min_prominence)
         .into_iter()
-        .filter_map(|idx| {
-            let prom = compute_prominence(&negated, idx);
-            if prom >= min_prominence {
-                Some(Landmark {
-                    position: argvals[idx],
-                    kind: LandmarkKind::Valley,
-                    value: curve[idx],
-                    prominence: prom,
-                })
-            } else {
-                None
-            }
+        .map(|peak| Landmark {
+            kind: LandmarkKind::Valley,
+            value: -peak.value,
+            ..peak
         })
         .collect()
 }
@@ -270,12 +259,9 @@ fn detect_zero_crossings(curve: &[f64], argvals: &[f64]) -> Vec<Landmark> {
         .collect()
 }
 
-fn detect_inflections(curve: &[f64], argvals: &[f64]) -> Vec<Landmark> {
+/// Second derivative by central differences, 0 at the two ends.
+fn second_derivative(curve: &[f64], argvals: &[f64]) -> Vec<f64> {
     let m = curve.len();
-    if m < 4 {
-        return Vec::new();
-    }
-    // Compute second derivative via central differences
     let mut d2 = vec![0.0; m];
     for i in 1..(m - 1) {
         let h1 = argvals[i] - argvals[i - 1];
@@ -284,10 +270,60 @@ fn detect_inflections(curve: &[f64], argvals: &[f64]) -> Vec<Landmark> {
             * (curve[i + 1] / (h2 * (h1 + h2)) - curve[i] / (h1 * h2)
                 + curve[i - 1] / (h1 * (h1 + h2)));
     }
+    d2
+}
+
+/// The second derivative `d2`, with 0 where it is not larger than its rounding error.
+///
+/// The error is that of the difference if the values of the curve and the points are known up to
+/// rounding: relative to the three values, and for the points relative to the largest time (a point moved
+/// by δ changes the curve by δ times its slope). In 147000 straight lines, computed in seven ways on seven
+/// kinds of grids, the second derivative was at most 1.75 times the error for one unit in the last place.
+fn without_rounding_errors(d2: &[f64], curve: &[f64], argvals: &[f64]) -> Vec<f64> {
+    const LAST_PLACES: f64 = 2.0;
+
+    let m = curve.len();
+    let largest_time = argvals[0].abs().max(argvals[m - 1].abs());
+    let mut known = d2.to_vec();
+    for i in 1..(m - 1) {
+        let h1 = argvals[i] - argvals[i - 1];
+        let h2 = argvals[i + 1] - argvals[i];
+        let from_values = curve[i + 1].abs() / (h2 * (h1 + h2))
+            + curve[i].abs() / (h1 * h2)
+            + curve[i - 1].abs() / (h1 * (h1 + h2));
+        let slope_before = ((curve[i] - curve[i - 1]) / h1).abs();
+        let slope_after = ((curve[i + 1] - curve[i]) / h2).abs();
+        let from_points = slope_before.max(slope_after) * (largest_time / (h1 * h2));
+        let error = 2.0 * LAST_PLACES * f64::EPSILON * (from_values + from_points);
+        // Without a finite error nothing can be said about the value.
+        if error.is_finite() && d2[i].abs() <= error {
+            known[i] = 0.0;
+        }
+    }
+    known
+}
+
+fn detect_inflections(curve: &[f64], argvals: &[f64]) -> Vec<Landmark> {
+    let m = curve.len();
+    if m < 4 {
+        return Vec::new();
+    }
+    let d2 = second_derivative(curve, argvals);
     // It is not known at the two ends.
     let interior = 1..m - 1;
-    sign_changes(&d2[interior.clone()], &argvals[interior])
+    let argvals_inside = &argvals[interior.clone()];
+    let known = without_rounding_errors(&d2, curve, argvals);
+    sign_changes(&known[interior.clone()], argvals_inside)
         .into_iter()
+        .map(|(middle, before, after)| {
+            if after != before + 2 {
+                return (middle, before, after);
+            }
+            // One value between them: the sign change is beside its point, whatever its sign.
+            let d2_inside = &d2[interior.clone()][before..=after];
+            let (position, i, next) = sign_changes(d2_inside, &argvals_inside[before..=after])[0];
+            (position, before + i, before + next)
+        })
         .map(|(t, before, after)| {
             let (i, next) = (before + 1, after + 1);
             let value = if next == i + 1 {

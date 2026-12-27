@@ -4,13 +4,16 @@
 //! half the period. Nor does the highest one: with a trend or few cycles it can be a multiple. The period is
 //! the first peak that stands out about as much as the most prominent one.
 
+use super::{find_peaks_1d, middle_index, peak_top};
+
 /// Smallest prominence of the peak at the period, relative to the most prominent peak.
 ///
 /// Later peaks of an autocorrelation are lower, so that the first one is the most prominent without noise.
 /// In simulations larger values give multiples of short periods in noise, smaller ones half periods.
 pub(super) const MIN_RELATIVE_PROMINENCE: f64 = 0.75;
 
-/// A local maximum of an autocorrelation.
+/// A local maximum of an autocorrelation. For two or more equal values it is their middle, by the rules of
+/// [`find_peaks_1d`](super::find_peaks_1d).
 #[derive(Clone, Copy)]
 pub(super) struct AcfPeak {
     pub(super) lag: usize,
@@ -28,12 +31,15 @@ pub(super) fn acf_peaks(acf: &[f64]) -> Vec<AcfPeak> {
     let last = acf.len() - 1;
     let left = running_valleys(acf.iter().copied());
     let right = running_valleys(acf.iter().rev().copied());
-    (1..last)
-        .filter(|&i| acf[i] > acf[i - 1] && acf[i] > acf[i + 1])
-        .map(|i| AcfPeak {
-            lag: i,
-            value: acf[i],
-            prominence: acf[i] - left[i].max(right[last - i]),
+    find_peaks_1d(acf, 1)
+        .into_iter()
+        .filter_map(|lag| {
+            let (start, end) = peak_top(acf, lag)?;
+            Some(AcfPeak {
+                lag,
+                value: acf[lag],
+                prominence: acf[lag] - left[start].max(right[last - end]),
+            })
         })
         .collect()
 }
@@ -99,11 +105,10 @@ pub(super) fn period_between_lags(acf: &[f64], lag: usize, n: usize) -> f64 {
         let highest = (first..=last)
             .max_by(|&a, &b| acf[a].total_cmp(&acf[b]))
             .unwrap_or(first);
-        let is_peak = acf[highest] > acf[highest - 1] && acf[highest] > acf[highest + 1];
-        if !is_peak || acf[highest] <= 0.0 {
+        let Some((start, end)) = peak_top(acf, highest).filter(|_| acf[highest] > 0.0) else {
             break;
-        }
-        products += k as f64 * place(highest);
+        };
+        products += k as f64 * place(middle_index(start, end));
         squares += (k * k) as f64;
         period = products / squares;
     }

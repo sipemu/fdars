@@ -7,7 +7,7 @@ use crate::utility::{check_curves, check_not_negative};
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
-use super::{compute_prominence, Peak, PeakDetectionResult};
+use super::{middle_index, middle_time, peak_top, prominent_peaks, Peak, PeakDetectionResult};
 
 /// Optionally smooth data using Fourier basis before peak detection.
 ///
@@ -35,6 +35,10 @@ fn smooth_for_peaks(
 }
 
 /// Detect peaks in a single curve using derivative zero-crossings.
+///
+/// Where the derivative changes from positive to negative between two points, the higher one is a local
+/// maximum. If both are equal, they belong to a flat top. A derivative that becomes 0 on a flat part
+/// which then rises again, or reaches the end, is no peak.
 fn detect_peaks_single_curve(
     curve: &[f64],
     d1: &[f64],
@@ -43,39 +47,32 @@ fn detect_peaks_single_curve(
     min_prominence: Option<f64>,
     data_range: f64,
 ) -> (Vec<Peak>, Vec<f64>) {
-    let m = curve.len();
-    let mut peak_indices = Vec::new();
-    for j in 1..m {
-        if d1[j - 1] > 0.0 && d1[j] <= 0.0 {
-            let idx = if (d1[j - 1] - d1[j]).abs() > 1e-15 {
-                j - 1
-            } else {
-                j
-            };
-
-            if peak_indices.is_empty()
-                || idx - peak_indices[peak_indices.len() - 1] >= min_dist_points
-            {
-                peak_indices.push(idx);
-            }
+    let mut peak_indices: Vec<usize> = Vec::new();
+    for j in 1..curve.len() {
+        if !(d1[j - 1] > 0.0 && d1[j] <= 0.0) {
+            continue;
+        }
+        let higher = if curve[j] > curve[j - 1] { j } else { j - 1 };
+        let Some((first, last)) = peak_top(curve, higher) else {
+            continue;
+        };
+        let index = middle_index(first, last);
+        if peak_indices
+            .last()
+            .map_or(true, |previous| index - previous >= min_dist_points)
+        {
+            peak_indices.push(index);
         }
     }
 
-    let mut peaks: Vec<Peak> = peak_indices
-        .iter()
-        .map(|&idx| {
-            let prominence = compute_prominence(curve, idx) / data_range;
-            Peak {
-                time: argvals[idx],
-                value: curve[idx],
-                prominence,
-            }
+    let peaks: Vec<Peak> = prominent_peaks(curve, &peak_indices, data_range, min_prominence)
+        .into_iter()
+        .map(|top| Peak {
+            time: middle_time(argvals, top.first, top.last),
+            value: curve[top.first],
+            prominence: top.prominence,
         })
         .collect();
-
-    if let Some(min_prom) = min_prominence {
-        peaks.retain(|p| p.prominence >= min_prom);
-    }
 
     let distances: Vec<f64> = peaks.windows(2).map(|w| w[1].time - w[0].time).collect();
 
@@ -86,6 +83,10 @@ fn detect_peaks_single_curve(
 ///
 /// Uses derivative zero-crossings to find local maxima, with optional
 /// Fourier basis smoothing and filtering by minimum distance and prominence.
+///
+/// Each peak is reported at its highest grid point. If the highest value occurs at several neighbouring points,
+/// they are one peak in the middle between the first and the last of them (in time). A flat part
+/// that rises further on one side, or that reaches the start or the end of the curve, is no peak.
 ///
 /// With `min_distance` the grid must be evenly spaced, because the distance is converted to a number
 /// of points; without it the grid may be uneven.

@@ -318,7 +318,7 @@ fn check_no_constant_predictor(predictors: &FdMatrix) -> Result<(), FdarError> {
 /// Returns [`FdarError::InvalidDimension`] if `data` has zero columns,
 /// `predictors` row count does not match `data`, or `n < p + 2`.
 /// Returns [`FdarError::InvalidParameter`] if a predictor column is constant
-/// (e.g. an explicit intercept column).
+/// (e.g. an explicit intercept column) or `lambda` is not finite.
 /// Returns [`FdarError::ComputationFailed`] if the design `[1, z]` is
 /// rank-deficient (collinear predictors).
 ///
@@ -347,6 +347,7 @@ pub fn fosr(data: &FdMatrix, predictors: &FdMatrix, lambda: f64) -> Result<FosrR
     let (n, m) = data.shape();
     let p = predictors.ncols();
     validate_fosr_inputs(data, predictors)?;
+    check_lambda(lambda, "lambda")?;
 
     let design = build_fosr_design(predictors, n);
     let xtx = compute_xtx(&design);

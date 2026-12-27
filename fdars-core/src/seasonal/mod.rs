@@ -131,7 +131,7 @@ mod types {
     #[derive(Debug, Clone)]
     #[non_exhaustive]
     pub struct Peak {
-        /// Time at which the peak occurs
+        /// Time at which the peak occurs: a grid point, or the middle in time of a flat top
         pub time: f64,
         /// Value at the peak
         pub value: f64,
@@ -447,31 +447,136 @@ pub(super) fn try_add_peak(
 }
 
 /// Find peaks in a 1D signal, returning indices.
+///
+/// A peak is a sample above both neighbours, or a run of equal samples (a flat top) above the samples on
+/// both sides. A flat top is one peak at its middle; with an even number of samples this is the
+/// earlier one of the two in the middle. A flat part that continues upwards on one side, or that
+/// reaches the start or the end, is no peak.
+///
+/// Samples that differ only by rounding errors are not equal here; see [`prominent_peaks`].
 pub(crate) fn find_peaks_1d(signal: &[f64], min_distance: usize) -> Vec<usize> {
-    let n = signal.len();
-    if n < 3 {
-        return Vec::new();
-    }
-
     let mut peaks = Vec::new();
-
-    for i in 1..(n - 1) {
-        if signal[i] > signal[i - 1] && signal[i] > signal[i + 1] {
-            try_add_peak(&mut peaks, i, signal, min_distance);
+    let mut i = 1;
+    while i + 1 < signal.len() {
+        let mut next = i + 1;
+        if signal[i] > signal[i - 1] {
+            if let Some((first, last)) = peak_top(signal, i) {
+                try_add_peak(&mut peaks, middle_index(first, last), signal, min_distance);
+                next = last + 1;
+            }
         }
+        i = next;
     }
-
     peaks
 }
 
-/// Compute prominence for a peak (height above surrounding valleys).
+/// First and last index of the peak that contains `idx`, if it is one.
+pub(crate) fn peak_top(signal: &[f64], idx: usize) -> Option<(usize, usize)> {
+    let height = signal[idx];
+    let run = run_around(signal, idx, |v| v == height);
+    is_above_neighbours(signal, height, run).then_some(run)
+}
+
+/// Whether the samples before and after the run exist and are lower than `height`.
+fn is_above_neighbours(signal: &[f64], height: f64, (first, last): (usize, usize)) -> bool {
+    first > 0 && last + 1 < signal.len() && signal[first - 1] < height && signal[last + 1] < height
+}
+
+/// First and last index of the neighbours of `idx` for which `belongs` holds.
+fn run_around(signal: &[f64], idx: usize, belongs: impl Fn(f64) -> bool) -> (usize, usize) {
+    let before = signal[..idx].iter().rev();
+    let after = signal[idx + 1..].iter();
+    (
+        idx - before.take_while(|&&v| belongs(v)).count(),
+        idx + after.take_while(|&&v| belongs(v)).count(),
+    )
+}
+
+/// Index in the middle of a run, the earlier one of two.
+pub(crate) fn middle_index(first: usize, last: usize) -> usize {
+    first + (last - first) / 2
+}
+
+/// Time in the middle between the first and the last point of a run.
+pub(crate) fn middle_time(argvals: &[f64], first: usize, last: usize) -> f64 {
+    if first == last {
+        return argvals[first];
+    }
+    argvals[first] + 0.5 * (argvals[last] - argvals[first])
+}
+
+/// First and last index of the top of a peak, with its prominence.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct PeakTop {
+    pub(crate) first: usize,
+    pub(crate) last: usize,
+    pub(crate) prominence: f64,
+}
+
+/// The tops of `peaks` (indices in order) with a prominence, divided by `unit`, of at least
+/// `min_prominence`.
+///
+/// Rounding errors can turn a flat top into several peaks of equal height with tiny dips between them.
+/// Each has only the depth of a dip as prominence, so none would be left. If the flat top as a
+/// whole is prominent enough, it is returned as one peak.
+pub(crate) fn prominent_peaks(
+    signal: &[f64],
+    peaks: &[usize],
+    unit: f64,
+    min_prominence: Option<f64>,
+) -> Vec<PeakTop> {
+    let size = signal.iter().fold(0.0, |a: f64, v| a.max(v.abs()));
+    let rounding = crate::linalg::rounding_level(signal.len()) * size;
+    let keep = |top: &PeakTop| min_prominence.map_or(true, |min| top.prominence / unit >= min);
+    let mut tops: Vec<PeakTop> = Vec::new();
+    // Height and last index of the widest top so far that is flat up to rounding errors: its other peaks
+    // of this height give the same top.
+    let mut seen = (f64::NAN, 0);
+    for &idx in peaks {
+        let height = signal[idx];
+        let (first, last) = run_around(signal, idx, |v| v == height);
+        let exact = PeakTop {
+            first,
+            last,
+            prominence: compute_prominence(signal, idx),
+        };
+        if keep(&exact) {
+            tops.push(exact);
+        } else if height != seen.0 || idx > seen.1 {
+            let run = run_around(signal, idx, |v| v <= height && v >= height - rounding);
+            if run.1 >= seen.1 {
+                seen = (height, run.1);
+            }
+            let whole = PeakTop {
+                first: run.0,
+                last: run.1,
+                prominence: prominence_of_run(signal, height, run),
+            };
+            if is_above_neighbours(signal, height, run) && keep(&whole) {
+                tops.push(whole);
+            }
+        }
+    }
+    for top in &mut tops {
+        top.prominence /= unit;
+    }
+    tops
+}
+
+/// Compute prominence for a peak (height above surrounding valleys). For a flat top, `peak_idx` can be
+/// any of its samples.
 pub(crate) fn compute_prominence(signal: &[f64], peak_idx: usize) -> f64 {
+    let height = signal[peak_idx];
+    let run = run_around(signal, peak_idx, |v| v == height);
+    prominence_of_run(signal, height, run)
+}
+
+fn prominence_of_run(signal: &[f64], peak_val: f64, (first, last): (usize, usize)) -> f64 {
     let n = signal.len();
-    let peak_val = signal[peak_idx];
 
     // Find lowest point between peak and boundaries/higher peaks
     let mut left_min = peak_val;
-    for i in (0..peak_idx).rev() {
+    for i in (0..first).rev() {
         if signal[i] >= peak_val {
             break;
         }
@@ -479,7 +584,7 @@ pub(crate) fn compute_prominence(signal: &[f64], peak_idx: usize) -> f64 {
     }
 
     let mut right_min = peak_val;
-    for i in (peak_idx + 1)..n {
+    for i in (last + 1)..n {
         if signal[i] >= peak_val {
             break;
         }
