@@ -164,7 +164,7 @@ pub fn arl0_ewma_t2(
     config: &ArlConfig,
 ) -> Result<ArlResult, FdarError> {
     validate_common(eigenvalues, ucl)?;
-    if lambda <= 0.0 || lambda > 1.0 {
+    if !(lambda > 0.0 && lambda <= 1.0) {
         return Err(FdarError::InvalidParameter {
             parameter: "lambda",
             message: format!("lambda must be in (0, 1], got {lambda}"),

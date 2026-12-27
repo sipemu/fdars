@@ -40,6 +40,14 @@ Changed below).
   - **Results change: `scalar_on_shape` if all values of the curves are below 0.1 in absolute value**, with any `lambda`. The polynomials for the level and the shape score used a fixed ridge, which was too large for small curves: the fit of
     curves times 0.001 had little to do with that of the original curves.
   - `elastic_pcr` with `lambda > 0` gives different results on different grids. This is the convention of fdasrvf, and is now documented: keep `lambda * (m - 1)` constant for the same effect on another grid.
+- **A penalty weight that is not finite is an error, and prominences of very small data** (GH #174).
+  - These functions now return `InvalidParameter` if `lambda` is NaN or infinite: `fem_smooth`, `fem_smooth_gcv` (its range), `boost_fosr`, `gamlss_fosr`, `stability_selection`, `karcher_mean_closed`, `elastic_regression`, `elastic_logistic`,
+    `elastic_multinomial`, `scalar_on_shape` (also `dp_lambda`), `conformal_elastic_regression`, `conformal_elastic_logistic`, `sobolev_least_squares_score`, `elastic_nonconformity`, `elastic_conformal_anomaly`, `peer`, `lpeer` and `fregre_basis_cv`
+    (its list). Before, some returned `Ok` with NaN, some an unrelated error, and `karcher_mean_closed` panicked.
+  - The weights of `ewma_scores`, `spm_ewma_monitor`, `spm_mewma_monitor`, `spm_amewma_monitor` and `arl0_ewma_t2` must be in (0, 1], but NaN was accepted. It is now an error.
+  - **Results change: `detect_peaks` if the range of the data is below 1e-15.** The prominences were too small, and `min_prominence` removed the peaks: 0.004 instead of 1 for a range of 4e-18. Curves that are constant up to rounding
+    errors keep their results.
+  - The documentation of `detect_peaks` now says that `min_distance` keeps the earlier of two close peaks, also if the later one is higher.
 - **Flat-topped peaks, false inflections, the place of peaks, and warps from small ψ** (GH #144, GH #174). Landmarks found before keep their bits, except as described here.
   - **Results change: `detect_landmarks` and `detect_and_register` for peaks and valleys with a flat top.** A peak was missed if its highest value occurs at two or more neighbouring points, as in
     counts, rounded or cut-off data. It is now one peak, in the middle in time between the first and the last of these points. A flat part that rises further on one side, or that reaches

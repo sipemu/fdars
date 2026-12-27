@@ -99,8 +99,9 @@ fn detect_peaks_single_curve(
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
-/// * `min_distance` - Minimum time between peaks (None = no constraint)
-/// * `min_prominence` - Minimum prominence (0-1 scale, None = no filter)
+/// * `min_distance` - Minimum time between peaks (None = no constraint). Peaks are taken in the order of
+///   time: of two that are closer, the earlier one is kept, even if the later one is higher
+/// * `min_prominence` - Minimum prominence (0-1 scale, None = no filter), applied after `min_distance`
 /// * `smooth_first` - Whether to smooth data before peak detection using Fourier basis
 /// * `smooth_nbasis` - Number of Fourier basis functions. If None and smooth_first=true,
 ///   uses GCV to automatically select optimal nbasis (range 5-25).
@@ -164,6 +165,20 @@ pub fn try_detect_peaks(
     )
 }
 
+/// The range of the data, which prominences are divided by.
+///
+/// A range that is only the rounding error of the values (constant curves after smoothing) counts as at
+/// least 1e-15, so that its ripples do not get prominences near 1.
+fn prominence_unit(smallest: f64, largest: f64, m: usize) -> f64 {
+    let range = largest - smallest;
+    let rounding = crate::linalg::rounding_level(m) * largest.abs().max(smallest.abs());
+    if range > rounding {
+        range
+    } else {
+        range.max(1e-15)
+    }
+}
+
 fn compute_detect_peaks(
     data: &FdMatrix,
     argvals: &[f64],
@@ -195,7 +210,7 @@ fn compute_detect_peaks(
             min_val = min_val.min(v);
             max_val = max_val.max(v);
         }
-        (max_val - min_val).max(1e-15)
+        prominence_unit(min_val, max_val, m)
     };
 
     // Find peaks for each sample

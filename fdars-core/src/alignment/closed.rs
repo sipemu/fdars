@@ -545,8 +545,8 @@ pub fn elastic_distance_closed_with_options(
 ///
 /// # Errors
 /// Returns `FdarError::InvalidDimension` if dimensions are inconsistent or m < 2.
-/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
-/// increasing.
+/// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not strictly
+/// increasing or `lambda` is negative.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn karcher_mean_closed(
     data: &FdMatrix,
@@ -556,6 +556,7 @@ pub fn karcher_mean_closed(
     lambda: f64,
 ) -> Result<ClosedKarcherMeanResult, FdarError> {
     check_closed_data(data, argvals)?;
+    check_not_negative(lambda, "lambda")?;
     let align = |mu: &[f64], fi: &[f64]| elastic_align_pair_closed(mu, fi, argvals, lambda);
     Ok(karcher_mean_closed_impl(
         data, argvals, max_iter, tol, &align,

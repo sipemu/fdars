@@ -257,13 +257,13 @@ fn amewma_validate(
 
 /// Validate lambda/eta/clip parameters for `spm_amewma_monitor`.
 fn amewma_validate_lambda_range(config: &AmewmaConfig) -> Result<(), FdarError> {
-    if config.lambda_min <= 0.0 || config.lambda_min > 1.0 {
+    if !(config.lambda_min > 0.0 && config.lambda_min <= 1.0) {
         return Err(FdarError::InvalidParameter {
             parameter: "lambda_min",
             message: format!("lambda_min must be in (0, 1], got {}", config.lambda_min),
         });
     }
-    if config.lambda_max <= 0.0 || config.lambda_max > 1.0 {
+    if !(config.lambda_max > 0.0 && config.lambda_max <= 1.0) {
         return Err(FdarError::InvalidParameter {
             parameter: "lambda_max",
             message: format!("lambda_max must be in (0, 1], got {}", config.lambda_max),
@@ -278,7 +278,7 @@ fn amewma_validate_lambda_range(config: &AmewmaConfig) -> Result<(), FdarError> 
             ),
         });
     }
-    if config.lambda_init < config.lambda_min || config.lambda_init > config.lambda_max {
+    if !(config.lambda_min..=config.lambda_max).contains(&config.lambda_init) {
         return Err(FdarError::InvalidParameter {
             parameter: "lambda_init",
             message: format!(

@@ -46,6 +46,7 @@ use crate::error::FdarError;
 use crate::linalg::varies;
 use crate::matrix::FdMatrix;
 use crate::smooth_basis::bspline_penalty_matrix;
+use crate::utility::check_positive;
 
 // ---------------------------------------------------------------------------
 // Gaussian negative-gradient helpers
@@ -241,12 +242,7 @@ fn gamlss_validate_config(config: &BoostingConfig, n: usize) -> Result<(), FdarE
             message: format!("must be >= 4, got {}", config.nbasis),
         });
     }
-    if config.lambda <= 0.0 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "lambda",
-            message: format!("must be > 0, got {}", config.lambda),
-        });
-    }
+    check_positive(config.lambda, "lambda")?;
     if config.order < 1 {
         return Err(FdarError::InvalidParameter {
             parameter: "order",

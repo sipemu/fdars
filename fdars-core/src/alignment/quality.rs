@@ -548,8 +548,8 @@ pub fn least_squares_score(registered: &FdMatrix, argvals: &[f64]) -> Result<f64
 /// # Errors
 /// * [`FdarError::InvalidDimension`] — if `registered` is empty or
 ///   `argvals.len() != m`
-/// * [`FdarError::InvalidParameter`] — if `argvals.len() < 2`, `lambda < 0.0`,
-///   or `lambda > 0` with a non-uniform `argvals` grid
+/// * [`FdarError::InvalidParameter`] — if `argvals.len() < 2`, `lambda` is negative or not
+///   finite, or `lambda > 0` with a non-uniform `argvals` grid
 pub fn sobolev_least_squares_score(
     registered: &FdMatrix,
     argvals: &[f64],
@@ -576,12 +576,7 @@ pub fn sobolev_least_squares_score(
             message: "must have at least 2 evaluation points".to_string(),
         });
     }
-    if lambda.is_nan() || lambda < 0.0 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "lambda",
-            message: "lambda must be non-negative".to_string(),
-        });
-    }
+    check_not_negative(lambda, "lambda")?;
 
     check_registered(registered, argvals)?;
     let weights = fpca_weights(argvals);

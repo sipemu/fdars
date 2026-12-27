@@ -141,7 +141,7 @@ pub struct EwmaMonitorResult {
 /// assert!((smoothed[(0, 0)] - 0.2).abs() < 1e-10);
 /// ```
 pub fn ewma_scores(scores: &FdMatrix, lambda: f64) -> Result<FdMatrix, FdarError> {
-    if lambda <= 0.0 || lambda > 1.0 {
+    if !(lambda > 0.0 && lambda <= 1.0) {
         return Err(FdarError::InvalidParameter {
             parameter: "lambda",
             message: format!("lambda must be in (0, 1], got {lambda}"),

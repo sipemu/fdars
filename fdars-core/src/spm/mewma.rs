@@ -218,7 +218,7 @@ fn mewma_validate(
             actual: format!("{} columns", sequential_data.ncols()),
         });
     }
-    if config.lambda <= 0.0 || config.lambda > 1.0 {
+    if !(config.lambda > 0.0 && config.lambda <= 1.0) {
         return Err(FdarError::InvalidParameter {
             parameter: "lambda",
             message: format!("lambda must be in (0, 1], got {}", config.lambda),

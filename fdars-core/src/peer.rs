@@ -64,6 +64,7 @@ use crate::linalg::{
     symmetric_eigen_checked, varies,
 };
 use crate::matrix::FdMatrix;
+use crate::utility::check_finite_value;
 use nalgebra::DMatrix;
 
 // ---------------------------------------------------------------------------
@@ -274,7 +275,7 @@ pub struct LocalPeerResult {
 ///
 /// Returns [`FdarError::InvalidDimension`] when dimensions are inconsistent
 /// or a Decree Q has wrong size, [`FdarError::InvalidParameter`] for
-/// unsupported `Difference` orders, and [`FdarError::ComputationFailed`]
+/// unsupported `Difference` orders or a fixed λ that is not finite, and [`FdarError::ComputationFailed`]
 /// when the penalized system is numerically singular.
 pub fn peer(
     data: &FdMatrix,
@@ -288,6 +289,7 @@ pub fn peer(
     // Non-finite inputs would propagate into finite-but-wrong normal equations,
     // bypassing the post-solve β NaN guard — reject them explicitly.
     peer_validate_dims(n, m, argvals, y)?;
+    check_fixed_lambda(&config.lambda)?;
 
     // 1–3. Integration weights, weighted design, centering
     let (wc, yc, w_bar, y_bar) = peer_build_centered_design(data, y, argvals, n, m);
@@ -373,8 +375,8 @@ pub fn peer(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] on dimension mismatches,
-/// [`FdarError::InvalidParameter`] when `n_subjects < 2` or argvals is
-/// non-monotone/non-finite, and [`FdarError::ComputationFailed`] when the
+/// [`FdarError::InvalidParameter`] when `n_subjects < 2`, argvals is
+/// non-monotone/non-finite or a fixed λ is not finite, and [`FdarError::ComputationFailed`] when the
 /// mixed-model produces non-finite coefficients.
 ///
 /// # Example
@@ -417,6 +419,7 @@ pub fn lpeer(
 
     // --- Entry validation (mirrors peer()) + subject_map check ---
     peer_validate_dims(n, m, argvals, y)?;
+    check_fixed_lambda(&config.lambda)?;
     let (sm_dense, n_subjects) = lpeer_validate_subject_map(subject_map, n)?;
 
     // 1. Integration weights + weighted design + centering (identical to peer())
@@ -761,6 +764,14 @@ fn peer_validate_dims(n: usize, m: usize, argvals: &[f64], y: &[f64]) -> Result<
         });
     }
     Ok(())
+}
+
+/// A given smoothing parameter must be finite.
+fn check_fixed_lambda(lambda: &LambdaChoice) -> Result<(), FdarError> {
+    match lambda {
+        LambdaChoice::Fixed(value) => check_finite_value(*value, "config.lambda"),
+        _ => Ok(()),
+    }
 }
 
 /// Validate argvals: finite values and strictly increasing order.

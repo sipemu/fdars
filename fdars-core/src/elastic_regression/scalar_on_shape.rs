@@ -23,7 +23,7 @@ use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use crate::smooth_basis::fourier_penalty_matrix;
 use crate::smoothing::nadaraya_watson;
-use crate::utility::{check_not_zero, check_positive};
+use crate::utility::{check_finite_value, check_not_zero, check_positive};
 use crate::FdarError;
 use nalgebra::{DMatrix, DVector};
 
@@ -108,7 +108,7 @@ fn subtract_fitted(y: &[f64], fitted: &[f64]) -> Vec<f64> {
 /// Returns [`FdarError::InvalidDimension`] if dimensions are inconsistent
 /// (`n < 2`, `m < 2`, length mismatches, or `nbasis < 3`).
 /// Returns [`FdarError::InvalidParameter`] if `data`, `y` or `argvals` have NaN or
-/// infinite values or `argvals` is not strictly increasing.
+/// infinite values, `argvals` is not strictly increasing or a penalty weight is not finite.
 /// Returns [`FdarError::ComputationFailed`] if the penalized regression
 /// system is singular.
 /// Returns [`FdarError::InvalidParameter`] if the bandwidth of [`IndexMethod::NadarayaWatson`] is not
@@ -388,7 +388,8 @@ fn validate_inputs(
             message: format!("must be >= 3, got {}", config.nbasis),
         });
     }
-    Ok(())
+    check_finite_value(config.lambda, "config.lambda")?;
+    check_finite_value(config.dp_lambda, "config.dp_lambda")
 }
 
 /// Integral of each curve, the amplitude covariate f0.

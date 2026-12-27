@@ -31,6 +31,8 @@
 //! Wave-2 plans add `fem_smooth`, `fem_smooth_gcv`, and `fem_predict` to the same module.
 
 use crate::error::FdarError;
+use crate::linalg::check_finite_input;
+use crate::utility::check_not_negative;
 
 // ──────────────────────────────────────────────────────────────────────────────
 // Public result type
@@ -543,7 +545,7 @@ fn compute_a_inv_edf(l: &[f64], phi_t_phi: &[f64], big_n: usize) -> (Vec<f64>, f
 ///
 /// - [`FdarError::InvalidDimension`]: empty `nodes`, `triangles`, or `y`; or
 ///   `obs_xy.len() != y.len()`.
-/// - [`FdarError::InvalidParameter`]: `lambda < 0.0`; degenerate/out-of-range mesh; or any
+/// - [`FdarError::InvalidParameter`]: `lambda` negative or not finite; degenerate/out-of-range mesh; or any
 ///   `obs_xy` point outside the mesh domain (surfaced by [`fem_basis_eval`]).
 /// - [`FdarError::ComputationFailed`]: the Cholesky factorisation of `A` fails (matrix is
 ///   singular even after ridge); check that observations are not all collinear on a single node.
@@ -570,12 +572,7 @@ pub fn fem_smooth(
             actual: obs_xy.len().to_string(),
         });
     }
-    if lambda < 0.0 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "lambda",
-            message: "smoothing parameter must be >= 0.0".to_string(),
-        });
-    }
+    check_not_negative(lambda, "lambda")?;
 
     let n_obs = obs_xy.len();
     let big_n = nodes.len(); // number of mesh nodes
@@ -665,7 +662,7 @@ pub fn fem_smooth(
 ///
 /// # Errors
 ///
-/// - [`FdarError::InvalidParameter`]: `n_grid < 2`.
+/// - [`FdarError::InvalidParameter`]: `n_grid < 2`, or a value of `log_lambda_range` is not finite.
 /// - [`FdarError::ComputationFailed`]: all grid points produced non-finite GCV scores (e.g., mesh
 ///   is too coarse relative to the observations — try widening `log_lambda_range` or adding
 ///   more observations).
@@ -687,6 +684,7 @@ pub fn fem_smooth_gcv(
     }
 
     let (lo, hi) = log_lambda_range;
+    check_finite_input(&[lo, hi], "log_lambda_range")?;
     let mut best_gcv = f64::INFINITY;
     let mut best_result: Option<FemSmoothResult> = None;
     let mut last_err: Option<FdarError> = None;

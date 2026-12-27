@@ -6,6 +6,7 @@ use crate::grid::{fpca_weights, validate_argvals};
 use crate::linalg::{check_finite, check_finite_input, svd_checked};
 use crate::matrix::FdMatrix;
 use crate::smooth_basis::bspline_penalty_matrix;
+use crate::utility::check_finite_value;
 use nalgebra::{DMatrix, DVector};
 
 use super::{
@@ -74,7 +75,7 @@ pub struct ElasticRegressionResult {
 /// Returns [`crate::FdarError::InvalidDimension`] if `n < 2`, `m < 2`,
 /// `y.len() != n`, `argvals.len() != m`, or `ncomp_beta < 2`.
 /// Returns [`crate::FdarError::InvalidParameter`] if `data`, `y` or `argvals` have NaN
-/// or infinite values or `argvals` is not strictly increasing.
+/// or infinite values, `argvals` is not strictly increasing or `lambda` is not finite.
 /// Returns [`crate::FdarError::ComputationFailed`] if a regression iteration fails
 /// to converge (e.g., singular penalized system).
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -107,6 +108,7 @@ pub fn elastic_regression(
     check_finite_input(data.as_slice(), "data")?;
     check_finite_input(y, "y")?;
     validate_argvals(argvals, m)?;
+    check_finite_value(lambda, "lambda")?;
 
     let weights = fpca_weights(argvals);
     let q_all = srsf_transform(data, argvals);

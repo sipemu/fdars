@@ -53,6 +53,7 @@ use super::NonConformityScore;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
+use crate::utility::check_finite_value;
 
 // ─── Configuration ────────────────────────────────────────────────────────────
 
@@ -150,7 +151,7 @@ pub struct ConformalAnomalyResult {
 ///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidParameter`] if `variant` is [`SupNorm`] or [`L2`].
+/// Returns [`FdarError::InvalidParameter`] if `variant` is [`SupNorm`] or [`L2`], or `lambda` is not finite.
 ///
 /// [`AmplitudeElastic`]: NonConformityScore::AmplitudeElastic
 /// [`PhaseElastic`]: NonConformityScore::PhaseElastic
@@ -165,6 +166,7 @@ pub fn elastic_nonconformity(
     lambda: f64,
     variant: NonConformityScore,
 ) -> Result<f64, FdarError> {
+    check_finite_value(lambda, "lambda")?;
     match variant {
         NonConformityScore::AmplitudeElastic => Ok(crate::alignment::amplitude_distance(
             curve, template, argvals, lambda,
@@ -231,6 +233,7 @@ pub fn elastic_nonconformity(
 /// Returns [`FdarError::InvalidParameter`] if:
 /// - `n_calib < 1`
 /// - `alpha` is not in `(0.0, 1.0)` exclusive
+/// - `config.lambda` is not finite
 /// - `config.variant` is not an elastic variant
 /// - the score of a calibration curve is NaN, because the curves or the template are not finite
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -503,6 +506,7 @@ fn validate_anomaly_input(
             ),
         });
     }
+    check_finite_value(config.lambda, "config.lambda")?;
     // Validate variant is elastic
     match config.variant {
         NonConformityScore::AmplitudeElastic

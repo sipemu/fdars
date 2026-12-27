@@ -34,6 +34,7 @@ use crate::function_on_scalar::pointwise_r_squared;
 use crate::linalg::{cholesky_factor, cholesky_forward_back};
 use crate::matrix::FdMatrix;
 use crate::smooth_basis::bspline_penalty_matrix;
+use crate::utility::check_positive;
 
 use super::{BoostFosrResult, BoostingConfig};
 
@@ -226,12 +227,7 @@ fn boost_fosr_validate_config(config: &BoostingConfig, n: usize) -> Result<(), F
             message: format!("must be >= 4, got {}", config.nbasis),
         });
     }
-    if config.lambda <= 0.0 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "lambda",
-            message: format!("must be > 0, got {}", config.lambda),
-        });
-    }
+    check_positive(config.lambda, "lambda")?;
     if config.order < 1 {
         return Err(FdarError::InvalidParameter {
             parameter: "order",
@@ -445,7 +441,7 @@ fn boost_fosr_loop(
 /// - `mstop == 0`
 /// - `nu <= 0` or `nu > 1`
 /// - `nbasis < 4`
-/// - `lambda <= 0`
+/// - `lambda` is not finite and positive
 /// - `order < 1`
 /// - `nbasis > n` (prevents over-fitting / degenerate Cholesky)
 ///

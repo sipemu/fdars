@@ -5,7 +5,7 @@ use super::nonparametric::{
 use super::{FregreBasisCvResult, FregreNpCvResult};
 use crate::error::FdarError;
 use crate::grid::{validate_norm_grid, validate_weight_grid};
-use crate::linalg::check_finite_regression;
+use crate::linalg::{check_finite_input, check_finite_regression};
 use crate::matrix::FdMatrix;
 use crate::new_data::check_covariate_rows;
 
@@ -130,6 +130,7 @@ fn validate_basis_cv_inputs(
                 message: "must not be empty".to_string(),
             });
         }
+        check_finite_input(lr, "lambda_range")?;
         lr.to_vec()
     } else {
         (0..20)
@@ -153,7 +154,7 @@ fn validate_basis_cv_inputs(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if there are fewer curves than folds or `y` or `argvals`
-/// does not match `data`, and [`FdarError::InvalidParameter`] if a value is not finite, `argvals` is not
+/// does not match `data`, and [`FdarError::InvalidParameter`] if a value or a `lambda` is not finite, `argvals` is not
 /// increasing, `nbasis < 2` or `lambda_range` is empty.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fregre_basis_cv(
