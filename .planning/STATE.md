@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-27T13:01:11.583Z"
+last_updated: "2026-12-27T21:06:00.575Z"
 last_activity: 2026-12-27
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 4611c5b63d6ce9c24803f4bd5239d5c09760f6ea
+state_head: 17c7f2e2b5c2eabac38e349cd0de5809b97ed94f
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-27 - Completed quick task 261227-gj2: GH #143 and #173: derivatives on uneven grids, elastic methods in any unit of time, penalty axes and GCV of fosr_2d
+Last activity: 2026-12-27 - Completed quick task 261227-tlq: GH #144 and two items of #174: flat-topped peaks, false inflections, place and prominence of peaks, warps from small psi, lambda that is not finite
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -280,6 +280,7 @@ Decisions relevant to current work (v0.47.0):
 | 261227-bk9 | GH #169, #170: smooth_monotone with large penalties, NaN in sorts, predict_gmm for NaN and coarse grids, SPE with repeated points | 2026-12-27 | ea756b4e | [261227-bk9-gh-169-and-170-smooth-monotone-with-a-la](./quick/261227-bk9-gh-169-and-170-smooth-monotone-with-a-la/) |
 | 261227-e6j | GH #125: variance components, FPC coefficients and roughness penalties that do not depend on the grid | 2026-12-27 | 17b10432 | [261227-e6j-gh-125-grid-free-variance-components-and](./quick/261227-e6j-gh-125-grid-free-variance-components-and/) |
 | 261227-gj2 | GH #143 and #173: derivatives on uneven grids, elastic methods in any unit of time, penalty axes and GCV of fosr_2d | 2026-12-27 | 4611c5b6 | [261227-gj2-gh-143-elastic-accuracy-and-gh-173-fosr-](./quick/261227-gj2-gh-143-elastic-accuracy-and-gh-173-fosr-/) |
+| 261227-tlq | GH #144 and two items of #174: flat-topped peaks, false inflections, place and prominence of peaks in detect_peaks, warps from small psi, lambda that is not finite | 2026-12-27 | 17c7f2e2 | [261227-tlq-gh-144-flat-topped-peaks-and-false-infle](./quick/261227-tlq-gh-144-flat-topped-peaks-and-false-infle/) |
 
 ## Deferred Items
 
