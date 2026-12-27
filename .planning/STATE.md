@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-27T21:06:00.575Z"
+last_updated: "2026-12-27T22:25:52.604Z"
 last_activity: 2026-12-27
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 17c7f2e2b5c2eabac38e349cd0de5809b97ed94f
+state_head: 512c91746e80c022086638adcfe6f5ba69271042
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-27 - Completed quick task 261227-tlq: GH #144 and two items of #174: flat-topped peaks, false inflections, place and prominence of peaks, warps from small psi, lambda that is not finite
+Last activity: 2026-12-27 - Completed quick task 261227-vkm: GH #174: elastic_logistic reaches its minimum on any grid and unit, small curves keep their beta, lambda that is not finite is an error, prominences below a range of 1e-15
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -281,6 +281,7 @@ Decisions relevant to current work (v0.47.0):
 | 261227-e6j | GH #125: variance components, FPC coefficients and roughness penalties that do not depend on the grid | 2026-12-27 | 17b10432 | [261227-e6j-gh-125-grid-free-variance-components-and](./quick/261227-e6j-gh-125-grid-free-variance-components-and/) |
 | 261227-gj2 | GH #143 and #173: derivatives on uneven grids, elastic methods in any unit of time, penalty axes and GCV of fosr_2d | 2026-12-27 | 4611c5b6 | [261227-gj2-gh-143-elastic-accuracy-and-gh-173-fosr-](./quick/261227-gj2-gh-143-elastic-accuracy-and-gh-173-fosr-/) |
 | 261227-tlq | GH #144 and two items of #174: flat-topped peaks, false inflections, place and prominence of peaks in detect_peaks, warps from small psi, lambda that is not finite | 2026-12-27 | 17c7f2e2 | [261227-tlq-gh-144-flat-topped-peaks-and-false-infle](./quick/261227-tlq-gh-144-flat-topped-peaks-and-false-infle/) |
+| 261227-vkm | GH #174: elastic_logistic reaches its minimum on any grid and unit, small curves keep their beta, lambda that is not finite is an error, prominences below a range of 1e-15 | 2026-12-27 | 512c9174 | [261227-vkm-gh-174-elastic-logistic-criterion-small-](./quick/261227-vkm-gh-174-elastic-logistic-criterion-small-/) |
 
 ## Deferred Items
 
