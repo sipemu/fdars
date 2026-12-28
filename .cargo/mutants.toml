@@ -1,0 +1,6 @@
+# Settings of cargo-mutants. Results and method: documentation/MUTATION_TESTING.md
+
+# Output for people, not results
+exclude_re = ["impl (std::fmt::)?(Debug|Display) for"]
+# The documentation examples take longer than all other tests together.
+additional_cargo_args = ["--features", "linalg", "--lib", "--tests"]

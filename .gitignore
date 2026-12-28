@@ -2,6 +2,9 @@
 target/
 Cargo.lock
 
+# Results of cargo-mutants
+mutants.out*/
+
 # R package build artifacts
 *.tar.gz
 *.Rcheck/

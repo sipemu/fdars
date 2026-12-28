@@ -1,0 +1,82 @@
+# Mutation testing of a few files, started by hand (#134). Not part of the regular CI.
+# Method and results: documentation/MUTATION_TESTING.md
+name: Mutation testing
+
+on:
+  workflow_dispatch:
+    inputs:
+      files:
+        description: 'File or pattern in fdars-core/src, for example conformal/cv.rs or alignment/shift*.rs'
+        required: true
+        type: string
+      shard:
+        description: 'Part of the mutants as k/n with k from 0, for example 0/8. Empty: all'
+        required: false
+        default: ''
+        type: string
+      tests:
+        description: 'Filter for the names of the tests, for example conformal. Empty: all library and integration tests'
+        required: false
+        default: ''
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: mutation-testing-${{ github.ref }}-${{ inputs.files }}-${{ inputs.shard }}
+  cancel-in-progress: true
+
+jobs:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    env:
+      CARGO_TERM_COLOR: always
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_TEST_OPT_LEVEL: 2
+      CARGO_PROFILE_DEV_OPT_LEVEL: 2
+      CARGO_PROFILE_TEST_DEBUG: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Install cargo-mutants
+        run: cargo install cargo-mutants --version 27.1.0 --locked
+      - name: Test the mutants
+        env:
+          FILES: ${{ inputs.files }}
+          SHARD: ${{ inputs.shard }}
+          TESTS: ${{ inputs.tests }}
+        run: |
+          args=(--file "fdars-core/src/$FILES" --jobs 1 --timeout-multiplier 5 --no-shuffle)
+          if [[ -n "$SHARD" ]]; then
+            [[ "$SHARD" =~ ^[0-9]+/[0-9]+$ ]] || { echo "shard must be k/n"; exit 1; }
+            args+=(--shard "$SHARD")
+          fi
+          if [[ -n "$TESTS" ]]; then
+            [[ "$TESTS" =~ ^[A-Za-z0-9_:]+$ ]] || { echo "tests must be a name"; exit 1; }
+            args+=(-- "$TESTS")
+          fi
+          # 2 = mutants were missed, 3 = tests ran out of time: a result, not a failure of the job
+          code=0
+          cargo mutants "${args[@]}" || code=$?
+          [[ "$code" -eq 0 || "$code" -eq 2 || "$code" -eq 3 ]] || exit "$code"
+      - name: Summary
+        if: always()
+        run: |
+          for name in caught missed timeout unviable; do
+            file="mutants.out/$name.txt"
+            if [[ -f "$file" ]]; then
+              echo "- $name: $(wc -l < "$file")" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+          if [[ -s mutants.out/missed.txt ]]; then
+            { echo; echo '```'; head -n 200 mutants.out/missed.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mutants-out
+          path: mutants.out
+          retention-days: 30

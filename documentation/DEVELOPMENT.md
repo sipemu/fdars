@@ -164,6 +164,10 @@ cargo bench --features linalg,parallel --bench depth_benchmarks
 # HTML reports written to target/criterion/
 ```
 
+### 8. Mutation testing (optional — do the tests notice wrong code?)
+
+See [MUTATION_TESTING.md](MUTATION_TESTING.md) for the commands, the results so far and the workflow that is started by hand.
+
 ---
 
 ## CI Matrix
