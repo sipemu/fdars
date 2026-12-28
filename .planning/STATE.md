@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-28T19:34:07.810Z"
+last_updated: "2026-12-28T21:05:33.129Z"
 last_activity: 2026-12-28
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 379f6642a6d25129b9659cd025478c068940deea
+state_head: cb873b933c631997e9ef83607c7b8e1d6c41ed91
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-28 - Completed quick task 261228-sk9: changed defaults before 0.52.0, batch 1 (GH #174, #175, #134)
+Last activity: 2026-12-28 - Completed quick task 261228-uoh: changed defaults before 0.52.0, batch 2 (GH #172, #174, #175, #177)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -293,6 +293,7 @@ Decisions relevant to current work (v0.47.0):
 | 261228-gdn | beta_se of fregre_lm, functional_logistic and functional_glm with the covariances of the coefficients (GH #176); fclassif_naive_bayes and fclassif_svm with an SMO solver in the crate (GH #133) | 2026-12-28 | 0f2a67e4 | [261228-gdn-standard-errors-of-beta-t-with-the-full-](./quick/261228-gdn-standard-errors-of-beta-t-with-the-full-/) |
 | 261228-jh2 | mutation testing on conformal, alignment and the FPCA path (GH #134): tests with values from definitions and hand calculations, workflow started by hand; ranks of conformal scores, distances of warp_statistics, slopes on uneven points in the differentiable distance fixed; prominence of peaks in peak_persistence held back | 2026-12-28 | 9c0e71b8 | [261228-jh2-mutation-testing-on-conformal-alignment-](./quick/261228-jh2-mutation-testing-on-conformal-alignment-/) |
 | 261228-sk9 | changed defaults before 0.52.0, batch 1 (GH #174, #175, #134): closed curves with a repeated point, two-sample bands with all curves, naive Bayes in conformal_classif, prominence in peak_persistence, limits in alignment scores; detect_peaks with min_distance held back | 2026-12-28 | 8b9feebf | [261228-sk9-changed-defaults-before-0-52-0-closed-cu](./quick/261228-sk9-changed-defaults-before-0-52-0-closed-cu/) |
+| 261228-uoh | changed defaults before 0.52.0, batch 2 (GH #172, #174, #175, #177): highest peaks first in detect_peaks, ranks of conformal scores, bands for means in small units, damped steps in smooth_monotone, REML with difference penalties in peer and lpeer, size of beta in scalar_on_shape with the identity link | 2026-12-28 | b2ed397b | [261228-uoh-changed-defaults-before-0-52-0-batch-2-1](./quick/261228-uoh-changed-defaults-before-0-52-0-batch-2-1/) |
 
 ## Deferred Items
 
