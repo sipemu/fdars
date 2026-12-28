@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-28T12:52:25.995Z"
+last_updated: "2026-12-28T17:13:22.473Z"
 last_activity: 2026-12-28
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 0f2a67e4ea05835a73c763554e73bcb3718f5bdf
+state_head: 9c0e71b811c7d3960c6b17317f5a26cbc616b75d
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-28 - Completed quick task 261228-gdn: standard errors of beta(t) with the full covariance (GH #176), naive Bayes and SVM classifiers (GH #133)
+Last activity: 2026-12-28 - Completed quick task 261228-jh2: mutation testing on conformal, alignment and the FPCA path (GH #134)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -291,6 +291,7 @@ Decisions relevant to current work (v0.47.0):
 | 261228-czj | limits relative to the data in cluster scores, seasonal strength and ALE bins (GH #175); fregre_plm, partially linear regression (GH #131); fregre_quantile, quantile regression with the exact minimum (GH #129); rotation of closed curves across the start and two-sample bands with all curves held back | 2026-12-28 | 7880c1b8 | [261228-czj-closed-rotation-absolute-limits-scb-two-](./quick/261228-czj-closed-rotation-absolute-limits-scb-two-/) |
 | 261228-elw | rotation of closed curves across the start, three pinned means recorded again (GH #175); fregre_cox, functional Cox regression with survival curves (GH #130); penalised form left out, beta_se of fregre_lm and functional_logistic open | 2026-12-28 | a954b186 | [261228-elw-closed-rotation-across-the-start-gh-175-](./quick/261228-elw-closed-rotation-across-the-start-gh-175-/) |
 | 261228-gdn | beta_se of fregre_lm, functional_logistic and functional_glm with the covariances of the coefficients (GH #176); fclassif_naive_bayes and fclassif_svm with an SMO solver in the crate (GH #133) | 2026-12-28 | 0f2a67e4 | [261228-gdn-standard-errors-of-beta-t-with-the-full-](./quick/261228-gdn-standard-errors-of-beta-t-with-the-full-/) |
+| 261228-jh2 | mutation testing on conformal, alignment and the FPCA path (GH #134): tests with values from definitions and hand calculations, workflow started by hand; ranks of conformal scores, distances of warp_statistics, slopes on uneven points in the differentiable distance fixed; prominence of peaks in peak_persistence held back | 2026-12-28 | 9c0e71b8 | [261228-jh2-mutation-testing-on-conformal-alignment-](./quick/261228-jh2-mutation-testing-on-conformal-alignment-/) |
 
 ## Deferred Items
 
