@@ -26,7 +26,8 @@ pub struct PersistenceDiagramResult {
 ///
 /// A local maximum at index j (1 <= j < m-1) is counted when
 /// `mean[j-1] < mean[j] && mean[j] > mean[j+1]` and the prominence
-/// (relative to the curve's range) exceeds a small threshold.
+/// (relative to the curve's range) exceeds a small threshold. The prominence is the height over
+/// the higher of the two lowest points between the peak and the next higher value (or the end).
 pub(super) fn count_peaks(mean: &[f64], prominence_frac: f64) -> usize {
     let m = mean.len();
     if m < 3 {
@@ -41,8 +42,15 @@ pub(super) fn count_peaks(mean: &[f64], prominence_frac: f64) -> usize {
     let mut count = 0;
     for j in 1..m - 1 {
         if mean[j] > mean[j - 1] && mean[j] > mean[j + 1] {
-            // Check prominence: min height above the two neighbors
-            let prom = (mean[j] - mean[j - 1]).min(mean[j] - mean[j + 1]);
+            let lowest = |low: f64, v: &f64| low.min(*v);
+            let lower = |v: &&f64| **v <= mean[j];
+            let left = mean[..j]
+                .iter()
+                .rev()
+                .take_while(lower)
+                .fold(mean[j], lowest);
+            let right = mean[j + 1..].iter().take_while(lower).fold(mean[j], lowest);
+            let prom = mean[j] - left.max(right);
             if prom > threshold {
                 count += 1;
             }
@@ -75,6 +83,10 @@ pub(super) fn build_persistence_pairs(peak_counts: &[usize]) -> Vec<(usize, usiz
 /// counted. The longest interval of constant peak count is identified as the
 /// most stable configuration, and the midpoint lambda of that interval is
 /// returned as the optimal choice.
+///
+/// A peak counts if it is higher than its neighbours and its prominence is more than 0.1 % of the range of the mean.
+/// The prominence is the height over the higher of the two lowest points between the peak and the next higher value
+/// on each side, or the end of the curve. A flat top of two or more equal highest points does not count.
 ///
 /// # Arguments
 /// * `data`     - Functional data matrix (n x m).
@@ -234,6 +246,47 @@ mod tests {
 
         let result = peak_persistence(&data, &t, &lambdas, 3, 1e-2).unwrap();
         assert_eq!(result.peak_counts.len(), lambdas.len());
+    }
+
+    /// Two Gaussian peaks of width 0.1. On fine grids the neighbours of a peak are almost as high as the peak.
+    #[test]
+    fn peaks_are_counted_on_fine_grids() {
+        for m in [51, 301, 501, 1001, 5001] {
+            let bump = |t: f64, c: f64| (-((t - c) / 0.1).powi(2)).exp();
+            let mean: Vec<f64> = uniform_grid(m)
+                .iter()
+                .map(|&t| bump(t, 0.3) + 0.8 * bump(t, 0.7))
+                .collect();
+            assert_eq!(count_peaks(&mean, 0.001), 2, "{m}");
+            // The second peak has a prominence of a little less than 0.8.
+            assert_eq!(count_peaks(&mean, 0.79), 1, "{m}");
+        }
+    }
+
+    /// Prominences by hand: 3 over 1 is 2 (up to the higher 5), 5 over 0 on the right is 5, 2 over 1.9 is 0.1.
+    #[test]
+    fn prominence_is_the_height_over_the_higher_saddle() {
+        let mean = [0.0, 2.0, 3.0, 2.0, 1.0, 4.0, 5.0, 4.0, 1.9, 2.0, 1.0, 0.0];
+        for (fraction, count) in [(0.01, 3), (0.03, 2), (0.39, 2), (0.41, 1), (0.99, 1)] {
+            assert_eq!(count_peaks(&mean, fraction), count, "{fraction}");
+        }
+    }
+
+    /// A single wide peak on 101 points, at the same place in all curves or shifted.
+    #[test]
+    fn wide_peak_of_a_karcher_mean_is_counted() {
+        for shift in [0.0, 0.05] {
+            let t = uniform_grid(101);
+            let mut data = FdMatrix::zeros(3, 101);
+            for i in 0..3 {
+                for j in 0..101 {
+                    let x = t[j] + shift * (i as f64 - 1.0);
+                    data[(i, j)] = (std::f64::consts::PI * x).sin();
+                }
+            }
+            let result = peak_persistence(&data, &t, &[0.0, 1.0], 2, 1e-2).unwrap();
+            assert_eq!(result.peak_counts, [1, 1], "{shift}");
+        }
     }
 
     #[test]
