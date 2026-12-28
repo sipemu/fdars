@@ -487,3 +487,64 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+
+    /// (GH #134)
+    #[test]
+    fn likelihood_and_tangent_space_by_hand() {
+        // Slopes of the warp: 2, 1 and 0.5, and the second curve has the value 2.
+        let (t, gamma, w) = ([10.0, 11.0, 13.0], [10.0, 12.0, 13.0], [0.5, 1.5, 1.0]);
+        let ll = log_likelihood(&[1.0; 3], &[2.0; 3], &t, &gamma, &w);
+        let root = 2.0f64.sqrt();
+        let sum = 0.5 * (1.0 - 2.0 * root).powi(2) + 1.5 + (1.0 - root).powi(2);
+        assert!((ll + 0.5 * sum).abs() < 1e-12, "{ll}");
+        // The mean over [0, 1] is 2.
+        let v = project_to_tangent(&[0.0, 2.0, 4.0], &[1.0; 3], &[0.0, 0.5, 1.0]);
+        assert_eq!(v, [-2.0, 0.0, 2.0]);
+    }
+
+    /// The numbers 0, ..., 39 in the middle: the 2.5 % and 97.5 % limits are number 1 and 39 from 0.
+    #[test]
+    fn limits_of_the_samples_by_hand() {
+        let samples: Vec<Vec<f64>> = (0..40)
+            .map(|i| vec![0.0, ((i * 7) % 40) as f64, 40.0])
+            .collect();
+        let (_, mean, lower, upper) = compute_posterior_stats(&samples, &[0.0, 20.0, 40.0], 3);
+        assert_eq!((lower[1], mean[1], upper[1]), (1.0, 19.5, 39.0));
+    }
+
+    /// Two flat curves say nothing about the warp, so the samples have the distribution of the prior:
+    /// `gamma(t) - t` is twice the integral of white noise without its mean, with the variance
+    /// `4 s^2 h t (1 - t)` on [0, 1], where `s^2` is the variance at each point and `h` the mean step.
+    #[test]
+    fn samples_without_information_follow_the_prior() {
+        let mut config = BayesianAlignConfig {
+            n_samples: 6000,
+            burn_in: 20,
+            step_size: 0.9,
+            proposal_variance: 0.01,
+            seed: 3,
+        };
+        let m = 41;
+        let even = |j: usize| j as f64 / 40.0;
+        // Steps from 0.4 to 1.6 times the mean one
+        let uneven = |j: usize| even(j) + 0.3 * even(j) * (even(j) - 1.0) * 2.0;
+        for (place, variance) in [(&even as &dyn Fn(usize) -> f64, 0.01), (&uneven, 0.0025)] {
+            config.proposal_variance = variance;
+            let t: Vec<f64> = (0..m).map(|j| 10.0 + 5.0 * place(j)).collect();
+            let res = bayesian_align_pair(&[1.0; 41], &[1.0; 41], &t, &config).unwrap();
+            assert_eq!(res.acceptance_rate, 1.0);
+            for j in [10, 20, 30] {
+                let u = place(j);
+                let column = res.posterior_gammas.column(j);
+                let mean_square = column.iter().map(|g| (g - t[j]).powi(2)).sum::<f64>() / 6000.0;
+                let expected = 25.0 * 4.0 * variance / 40.0 * u * (1.0 - u);
+                let ratio = mean_square / expected;
+                assert!((ratio - 1.0).abs() < 0.15, "{j}: {ratio}");
+            }
+        }
+    }
+}

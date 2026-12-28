@@ -483,3 +483,24 @@ fn penalty_of_the_box_plots() {
     let (free, stiff) = (r50(0.0), r50(1e6));
     assert!(free > 0.02 && stiff < 1e-6, "{free} {stiff}");
 }
+
+/// The common interface gives the fields of the results, and `aligned_mean` the means of the columns.
+#[test]
+fn common_interface_of_the_means() {
+    let (t, x) = (grid(21), bumps(3, 21));
+    let mut karcher = karcher_mean(&x, &t, 2, 1e-3, 0.0);
+    let mut median = karcher_median(&x, &t, &RobustKarcherConfig::default()).unwrap();
+    for (converged, n_iter) in [(true, 7), (false, 9)] {
+        (karcher.converged, karcher.n_iter) = (converged, n_iter);
+        (median.converged, median.n_iter) = (converged, n_iter);
+        for res in [&karcher as &dyn AlignmentOutput, &median] {
+            assert_eq!((res.converged(), res.n_iter()), (converged, n_iter));
+        }
+    }
+    let mean = karcher.aligned_mean();
+    assert_eq!(mean.len(), 21);
+    for (j, value) in mean.iter().enumerate() {
+        let sum: f64 = karcher.aligned_data.column(j).iter().sum();
+        assert!((value - sum / 3.0).abs() < 1e-12);
+    }
+}
