@@ -284,12 +284,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     fit divides the sum of squares by the variances. So the penalty was too weak or too strong by the residual variance, and beta(t)
     depended on the units of the response. It is now selected for the criterion of the fit, without the differences between subjects. In simulations (90 curves,
     15 subjects) the integrated squared error of beta(t) with GCV fell from 0.19 to 0.40 to 0.11 with the difference penalty, and from 0.22 to 0.54
-    to 0.18 with the ridge penalty. With REML it is 0.19 instead of 0.22 to 0.89 for the ridge penalty; for the difference penalty it is 0.20
-    instead of 0.10 to 0.24, so some fits get worse there. `lambda` in the result is the value used; it gives the same fit with
+    to 0.18 with the ridge penalty. With REML it is 0.19 instead of 0.22 to 0.89 for the ridge penalty; for the difference penalty see
+    the entry on GH #172. `lambda` in the result is the value used; it gives the same fit with
     `LambdaChoice::Fixed`. Fits with a fixed penalty are unchanged.
   - **Results change: `peer` with `LambdaChoice::Reml`, for all data.** The iterations stopped after 100 steps, before the maximum, and small or large curves
     or grids gave another fit or an error. The REML criterion is now maximised directly; the penalty agrees with mgcv. In one example it was 2 % off
-    with the ridge penalty and 63 % too large with the difference penalty.
+    with the ridge penalty. For the difference penalty see the entry on GH #172.
   - **Results change: `smooth_monotone` with `lambda > 0`.** The penalty only slowed the iterations and was not part of what they solved, so fits
     that converged were unpenalised, and others depended on `max_iter`. The fit now minimises the penalised sum of squares, as
     `smooth.monotone` in the R package fda does (there `lambda` is divided by the number of points). Existing fits get smoother, and a `lambda` chosen by eye should be chosen
