@@ -28,7 +28,7 @@ pub enum ShapeQuotient {
     Reparameterization,
     /// Quotient by reparameterization and vertical translation.
     ReparameterizationTranslation,
-    /// Quotient by reparameterization, translation, and scale.
+    /// Quotient by reparameterization, translation, and scale. The SRSF of the scaled curve has norm 1.
     ReparameterizationTranslationScale,
 }
 
@@ -44,7 +44,8 @@ pub struct OrbitRepresentative {
     pub gamma: Vec<f64>,
     /// Vertical translation removed.
     pub translation: f64,
-    /// Scale factor removed.
+    /// Scale factor removed: the squared L2 norm of the SRSF on the domain rescaled to \[0, 1\], that is the
+    /// total variation of the curve.
     pub scale: f64,
 }
 
@@ -130,23 +131,23 @@ fn preprocess_curve(f: &[f64], argvals: &[f64], quotient: ShapeQuotient) -> (Vec
             }
         }
         ShapeQuotient::ReparameterizationTranslationScale => {
-            // Subtract integral mean, then scale by SRSF L2 norm.
+            // Subtract integral mean, then divide by the squared L2 norm of the SRSF (the total variation).
             let mean_val = integral_mean(&curve, argvals);
             translation = mean_val;
             for v in &mut curve {
                 *v -= mean_val;
             }
 
-            // Compute L2 norm of the SRSF for scale normalization.
+            // The SRSF of c f is sqrt(c) times that of f, so f / norm^2 has an SRSF of norm 1.
             let q = srsf_single(&curve, argvals);
             // The norm on the domain rescaled to [0, 1].
             let time = WarpGrid::new(argvals).time;
             let norm = l2_norm_l2(&q, &time);
 
             if norm > 1e-10 {
-                scale = norm;
+                scale = norm * norm;
                 for v in &mut curve {
-                    *v /= norm;
+                    *v /= scale;
                 }
             }
         }
@@ -233,6 +234,21 @@ pub fn orbit_representative(
 /// Returns [`FdarError::InvalidDimension`] if lengths do not match or `m < 2`.
 /// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
 /// increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{shape_distance, ShapeQuotient};
+///
+/// let t: Vec<f64> = (0..101).map(|j| j as f64 / 100.0).collect();
+/// let f: Vec<f64> = t.iter().map(|t| (6.0 * t).sin()).collect();
+/// let moved: Vec<f64> = f.iter().map(|f| 3.0 * f + 2.0).collect();
+/// // The same shape if level and scale do not count.
+/// let scale = ShapeQuotient::ReparameterizationTranslationScale;
+/// assert!(shape_distance(&f, &moved, &t, scale, 0.0).unwrap().distance < 1e-6);
+/// let level = ShapeQuotient::ReparameterizationTranslation;
+/// assert!(shape_distance(&f, &moved, &t, level, 0.0).unwrap().distance > 0.5);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn shape_distance(
     f1: &[f64],
