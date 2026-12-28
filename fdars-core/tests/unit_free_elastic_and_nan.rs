@@ -246,7 +246,8 @@ fn smooth_monotone_reports_convergence_for_a_large_penalty() {
     }
 }
 
-/// Fits that are stuck near a constant are not minima, although each update gains almost nothing.
+/// The plain steps stay near a constant for these data. Damped steps reach the minimum (GH #172), and a fit that has
+/// not reached it is not reported as converged.
 #[test]
 fn smooth_monotone_reports_no_convergence_for_a_fit_that_is_stuck() {
     let t = grid(41);
@@ -263,8 +264,10 @@ fn smooth_monotone_reports_no_convergence_for_a_fit_that_is_stuck() {
                 .sum();
             (s, fit.converged)
         };
-        let (early, converged) = sse(100);
-        assert!(early > 10.0 * sse(5000).0);
+        let minimum = sse(5000).0;
+        assert!(sse(100).0 < 1.001 * minimum);
+        let (early, converged) = sse(10);
+        assert!(early > 5.0 * minimum);
         assert!(!converged);
     }
 }

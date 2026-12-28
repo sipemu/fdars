@@ -68,6 +68,8 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Results change: `smooth_monotone` for fits that did not converge** (GH #172), above all with a small `lambda` or none. The iterations could stay near a constant: a noisy step had a sum of squares of 0.69 instead of 0.023 after 1000 iterations. Now steps that must lower the penalised sum of squares start again from the straight line, for up to `max_iter` iterations, and the better fit is returned.
+  In 6000 random fits with 200 iterations, 258 instead of 871 are more than 1 % of the variation off the best minimum found from several starts, and none is worse than before. The rest are other local minima, data without a trend, or fits that need more iterations. All fits with `converged = true` keep their bits. A fit that did not converge takes up to twice as long. There is no option for the old behaviour.
 - **Results change: `scb_mean_degras`, `mean_scb`, `scb_two_sample_test`, `scb_two_sample_band` and the equivalence tests with `EquivalenceBootstrap::Multiplier` for very small units** (GH #175), and with them `elastic_local_difference_test` with `LocalTestMethod::Scb`. Standard deviations below 1e-15 were raised to this value. Curves in units of about 1e-14 or less got a band of nearly constant width, on average 5 to 9 % too wide,
   and that of `equivalence_test_one_sample` was up to `sqrt(n)` times too wide. The limit is now relative to the largest standard deviation if that is at most 1e-5, so the bands follow the units. 4000 random data sets in units of 1e-4 to 1e6 keep their bits, also with a point where all curves have the same value.
 - **Conformal intervals and bands use the score of the documented rank** (GH #177), `ceil((n + 1) * coverage)` for n calibration curves. They were too wide, never too narrow.
@@ -243,8 +245,8 @@ Changed below).
   - **Results change: `smooth_monotone` with a large `lambda`.** It failed as singular (from about 1e6 with 12 basis functions, at 1e9 with 6), or drifted away from the minimum in thousands of iterations. It now reaches the
     limit `a + b exp(ct)` for every large `lambda`. Fits that converged before keep their bits. The exception is data without a trend, where some fits were
     wrongly reported as converged.
-  - **Results change: `smooth_monotone` that does not converge** returns the best parameters it visited, not the last ones. The last ones could be worse than the start by many orders of magnitude. With a small
-    `lambda` a fit can still stay near a constant; `converged` is then `false`.
+  - **Results change: `smooth_monotone` that does not converge** returns the best parameters it visited, not the last ones. The last ones could be worse than the start by many orders of magnitude. For fits
+    near a constant see the entry for GH #172.
   - NaN values made these functions panic. They now return `InvalidParameter`: `anchor_explanation`, `anchor_explanation_logistic`, `generic_anchor`, `fpc_ale`, `fpc_ale_logistic`, `generic_ale`, `conformal_prediction_residuals`,
     `conformal_generic_regression` (calibration curves only; a test curve with a NaN still gets a NaN interval), and `spe_limit_robust` and `t2_limit_robust` except with `Parametric`.
     `metric_lp_irreg` returns NaN for a curve with a NaN time. `jackknife_plus_regression` no longer panics if a model returns NaN for some curves; the interval gets wider or NaN.

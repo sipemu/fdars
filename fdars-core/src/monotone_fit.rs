@@ -47,6 +47,13 @@ pub(crate) struct DampedFit {
     pub converged: bool,
 }
 
+impl DampedFit {
+    /// Parameters, number of iterations and whether they converged.
+    pub(crate) fn into_parts(self) -> (MonotoneParams, usize, bool) {
+        (self.params, self.iterations, self.converged)
+    }
+}
+
 /// Normal equations of one step; the directions are in reverse order, so that those with a penalty come
 /// first, then `β₀` and `β₁`.
 struct NormalEquations {

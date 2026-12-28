@@ -807,8 +807,8 @@ pub struct SmoothMonotoneResult {
     pub beta1: f64,
     /// B-spline coefficients for the log-rate function `w(u)` (length = actual nbasis).
     pub w_coefficients: Vec<f64>,
-    /// Number of Gauss-Newton iterations executed. If damped steps were needed (see [`smooth_monotone`]), the
-    /// iterations that they replaced do not count.
+    /// Number of Gauss-Newton iterations that led to the fit, at most `max_iter`. If damped steps were needed (see
+    /// [`smooth_monotone`]), the iterations that they replaced do not count.
     pub iterations: usize,
     /// Whether the fit is a minimum: the Gauss-Newton update norm (relative to the ranges of the
     /// data and the grid) fell below `1e-8` before `max_iter`, or the last update was not larger than the
@@ -1058,13 +1058,16 @@ fn smooth_monotone_gn_step(
 /// * `max_iter` — Maximum Gauss-Newton iterations (≥ 1; typically 50 suffices)
 ///
 /// # Convergence
-/// The first iterations are plain Gauss-Newton steps, which can also raise the penalised sum of squares. If they
-/// do not converge, the best parameters visited are returned with `converged = false`. With a small λ and data
-/// that are flat at one end the steps can stay near a constant for thousands of iterations: check
-/// `converged`, and raise λ. If λ is so large that its rounding errors disturb the steps, damped steps that
-/// must lower the penalised sum of squares follow. They treat constant and linear `w`, which have no
-/// penalty, separately, so the limit for a large λ is reached. They go on from the best parameters, within
-/// `max_iter`.
+/// The first iterations are plain Gauss-Newton steps, which can also raise the penalised sum of squares, or stay near
+/// a constant for thousands of iterations. If they do not converge within `max_iter`, damped steps that must lower the
+/// penalised sum of squares start again from the straight line between the first and the last value, also for up to
+/// `max_iter` iterations. The better of the two fits is returned. If λ is so large that its rounding errors disturb
+/// the plain steps, the damped ones go on from the best parameters first. They treat constant and linear `w`, which
+/// have no penalty, separately, so the limit for a large λ is reached.
+///
+/// If `converged` is `false`, no minimum was reached. The fit is then usually close to it, but with λ = 0 or a very
+/// small λ and data that are flat at one end the best `w` can go to minus infinity there, and more iterations go on
+/// lowering the sum of squares. A larger λ avoids this. A minimum can also be a local one.
 ///
 /// # Errors
 /// * [`crate::FdarError::InvalidDimension`] — `data.len() < 3`, `argvals.len() != data.len()`
@@ -1131,19 +1134,8 @@ pub fn smooth_monotone(
 
     let plain = smooth_monotone_plain_fit(&problem, start.clone(), &penalty_col, max_iter);
     let (params, iterations, converged) = match plain {
-        Ok(fit) if fit.converged => (fit.last, fit.iterations, true),
-        // Only the damped steps are free of the rounding errors of the penalty.
-        Ok(fit) if fit.rounding => {
-            // The iterations after the last improvement do not count.
-            let damped = problem.damped_fit(fit.best, max_iter - fit.improved_at)?;
-            let iterations = fit.improved_at + damped.iterations;
-            (damped.params, iterations, damped.converged)
-        }
-        Ok(fit) => (fit.best, fit.iterations, false),
-        Err(_) => {
-            let damped = problem.damped_fit(start, max_iter)?;
-            (damped.params, damped.iterations, damped.converged)
-        }
+        Ok(fit) => smooth_monotone_damped_if_needed(&problem, start, fit, max_iter)?,
+        Err(_) => problem.damped_fit(start, max_iter)?.into_parts(),
     };
 
     // ── Final fit ─────────────────────────────────────────────────────────────
@@ -1160,6 +1152,39 @@ pub fn smooth_monotone(
         iterations,
         converged,
     })
+}
+
+/// Parameters, iterations and convergence of `smooth_monotone` after the plain iterations.
+///
+/// If these did not converge, damped steps start again from the straight line. They do not get stuck near a constant,
+/// where the best plain step can be: from there they would hardly leave it.
+fn smooth_monotone_damped_if_needed(
+    problem: &MonotoneProblem,
+    start: MonotoneParams,
+    plain: PlainFit,
+    max_iter: usize,
+) -> Result<(MonotoneParams, usize, bool), FdarError> {
+    if plain.converged {
+        return Ok((plain.last, plain.iterations, true));
+    }
+    let mut result = (plain.best, plain.iterations, false);
+    let mut criterion = plain.best_criterion;
+    if plain.rounding {
+        // Only the damped steps are free of the rounding errors of the penalty. The iterations after the last
+        // improvement do not count.
+        let damped = problem.damped_fit(result.0, max_iter - plain.improved_at)?;
+        criterion = damped.criterion;
+        let iterations = plain.improved_at + damped.iterations;
+        result = (damped.params, iterations, damped.converged);
+    }
+    if !result.2 {
+        let damped = problem.damped_fit(start, max_iter)?;
+        // `criterion` is infinite or NaN if the plain steps overflowed.
+        if damped.criterion <= criterion || !criterion.is_finite() {
+            result = damped.into_parts();
+        }
+    }
+    Ok(result)
 }
 
 /// Result of the plain Gauss-Newton iterations of `smooth_monotone`.
