@@ -12,7 +12,8 @@
 //! where `q_i` is the SRSF of curve `f_i`, `gamma_i` is the warping function that aligns `q_i` to
 //! `beta`, which makes the inner product (the shape score) as large as possible,
 //! `beta` is the shape index function, `h` is a link function, `g` captures
-//! the amplitude (mean-level) effect, and `f0_i` is the mean of curve `i`.
+//! the amplitude (mean-level) effect, and `f0_i` is the mean of curve `i`. Neither has an intercept if `h` is
+//! the identity. `beta` has the size of the effect then; otherwise it has norm 1, and `h` has the size.
 
 use crate::alignment::{dp_alignment_core, srsf_transform};
 use crate::basis::fourier_basis;
@@ -35,7 +36,8 @@ use super::{apply_warps_to_srsfs, beta_converged, IndexMethod, ScalarOnShapeConf
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
 pub struct ScalarOnShapeResult {
-    /// Estimated index function beta(t), length m.
+    /// Estimated index function beta(t), length m. Its norm is 1, except for [`IndexMethod::Identity`], where it is
+    /// the size of the effect.
     pub beta: Vec<f64>,
     /// Fourier coefficients for beta, length nbasis.
     pub beta_coefficients: Vec<f64>,
@@ -155,6 +157,8 @@ pub fn scalar_on_shape(
     let mut beta: Vec<f64> = (0..m).map(|j| b_mat[(j, 0)]).collect();
     normalize_beta(&mut beta, &weights, 1e-15);
     let floor = beta_floor(y, &q_all, domain);
+    let has_size = matches!(config.index_method, IndexMethod::Identity);
+    let mut size = 1.0;
 
     let mut g_coefs: Vec<f64> = vec![0.0; config.g_degree];
     let mut h_coefs: Vec<f64> = vec![1.0]; // identity initial
@@ -168,6 +172,7 @@ pub fn scalar_on_shape(
     for outer in 0..config.max_iter_outer {
         n_iter_outer = outer + 1;
         let beta_old_outer = beta.clone();
+        let size_old_outer = size;
 
         // Compute g values: g(f0_i) from current g_coefs.
         let g_vals = eval_polynomial_no_intercept(&f0, &g_coefs);
@@ -195,10 +200,15 @@ pub fn scalar_on_shape(
         aligned = Some(align_and_score(
             &q_all,
             &beta,
+            1.0,
             argvals,
             &weights,
             config.dp_lambda,
         ));
+        if let (true, Some((_, scores))) = (has_size, &mut aligned) {
+            size = size_of_effect(scores, &adjusted_y);
+            scores.iter_mut().for_each(|s| *s *= size);
+        }
         let shape_scores = aligned.as_ref().map_or(&[][..], |(_, s)| s);
 
         // ── Estimate h and g ────────────────────────────────────────────
@@ -235,14 +245,19 @@ pub fn scalar_on_shape(
         }
 
         // Check outer convergence.
-        if beta_converged(&beta, &beta_old_outer, config.tol) && outer > 0 {
+        let size_converged = (size - size_old_outer).abs() <= config.tol * size_old_outer;
+        if beta_converged(&beta, &beta_old_outer, config.tol) && size_converged && outer > 0 {
             break;
         }
     }
 
     // ── Final results ───────────────────────────────────────────────────
-    let (gammas, shape_scores) = aligned
-        .unwrap_or_else(|| align_and_score(&q_all, &beta, argvals, &weights, config.dp_lambda));
+    let (gammas, shape_scores) = aligned.unwrap_or_else(|| {
+        align_and_score(&q_all, &beta, size, argvals, &weights, config.dp_lambda)
+    });
+    if has_size {
+        beta.iter_mut().for_each(|b| *b *= size);
+    }
     let fitted_values =
         compute_fitted_values(&shape_scores, &f0, &h_coefs, &g_coefs, &config.index_method);
     let (residuals, sse, r_squared) = compute_residuals(y, &fitted_values, y_mean);
@@ -320,7 +335,12 @@ pub fn predict_scalar_on_shape(
     let weights = fpca_weights(argvals);
     let q_new = srsf_transform(new_data, argvals);
 
-    let (_, shape_scores) = align_and_score(&q_new, &fit.beta, argvals, &weights, fit.dp_lambda);
+    let mut beta = fit.beta.clone();
+    let size = match fit.index_method {
+        IndexMethod::Identity => normalize_beta(&mut beta, &weights, 0.0),
+        _ => 1.0,
+    };
+    let (_, shape_scores) = align_and_score(&q_new, &beta, size, argvals, &weights, fit.dp_lambda);
     let f0 = mean_levels(new_data, &weights);
 
     if let IndexMethod::NadarayaWatson(bw) = fit.index_method {
@@ -421,11 +441,13 @@ fn align_to_beta(q_all: &FdMatrix, beta: &[f64], argvals: &[f64], dp_lambda: f64
     gammas
 }
 
-/// Warps that align each SRSF to `beta`, and the shape scores. The fit and the prediction both use
-/// this function, so that they agree.
+/// Warps that align each SRSF to `beta`, and the shape scores for `size * beta`. The fit and the prediction
+/// both use this function, so that they agree. The warps do not depend on the size, but the alignment has a
+/// fixed limit for tiny functions, so `beta` should have norm 1.
 fn align_and_score(
     q_all: &FdMatrix,
     beta: &[f64],
+    size: f64,
     argvals: &[f64],
     weights: &[f64],
     dp_lambda: f64,
@@ -433,7 +455,8 @@ fn align_and_score(
     let (n, m) = q_all.shape();
     let gammas = align_to_beta(q_all, beta, argvals, dp_lambda);
     let q_aligned = apply_warps_to_srsfs(q_all, &gammas, argvals);
-    let scores = compute_shape_scores(&q_aligned, beta, weights, n, m);
+    let mut scores = compute_shape_scores(&q_aligned, beta, weights, n, m);
+    scores.iter_mut().for_each(|s| *s *= size);
     (gammas, scores)
 }
 
@@ -502,6 +525,26 @@ fn inner_loop(
     Ok(n_inner)
 }
 
+/// Size of beta for the identity link: least squares of `y` on the shape scores for the beta with norm 1.
+///
+/// The norm of the regression in [`inner_loop`] is not used, because it belongs to the warps for the previous
+/// beta. If the aligned curves are nearly the same, it can be a hundred times too large for the new warps.
+/// Without warps both are the same if there is no penalty. A negative size is not possible: the score is the
+/// largest inner product over the warps, which is another one for `-beta`.
+fn size_of_effect(scores: &[f64], y: &[f64]) -> f64 {
+    let largest = scores.iter().fold(0.0_f64, |a, s| a.max(s.abs()));
+    if largest == 0.0 || !largest.is_finite() {
+        return 0.0;
+    }
+    let (mut product, mut square) = (0.0, 0.0);
+    for (s, y) in scores.iter().zip(y) {
+        let s = s / largest;
+        product += s * y;
+        square += s * s;
+    }
+    (product / square / largest).max(0.0)
+}
+
 /// Smallest norm of a coefficient function that is not a rounding error.
 ///
 /// Before it is normalised, beta has the size of y divided by that of the SRSFs. A y that the level of the
@@ -517,21 +560,23 @@ fn beta_floor(y: &[f64], q_all: &FdMatrix, domain: f64) -> f64 {
 }
 
 /// Normalize beta to unit L2 norm under the integration weights, or divide it by `floor` if its norm is
-/// smaller. Zero stays zero.
-fn normalize_beta(beta: &mut [f64], weights: &[f64], floor: f64) {
+/// smaller. Zero stays zero. Returns what beta was divided by.
+fn normalize_beta(beta: &mut [f64], weights: &[f64], floor: f64) -> f64 {
     let norm_of = |beta: &[f64]| {
         let squares = beta.iter().zip(weights).map(|(&b, &w)| b * b * w);
         squares.sum::<f64>().sqrt()
     };
     let mut floor = floor;
+    let mut unit = 1.0;
     let mut norm = norm_of(beta);
     if !(1e-140..=1e140).contains(&norm) {
         // The squares may be out of range.
         let largest = beta.iter().fold(0.0_f64, |a, b| a.max(b.abs()));
         if largest == 0.0 || !largest.is_finite() {
-            return;
+            return 1.0;
         }
         beta.iter_mut().for_each(|b| *b /= largest);
+        unit = largest;
         floor /= largest;
         norm = norm_of(beta);
     }
@@ -539,6 +584,7 @@ fn normalize_beta(beta: &mut [f64], weights: &[f64], floor: f64) {
     for b in beta.iter_mut() {
         *b /= norm;
     }
+    unit * norm
 }
 
 /// Build design matrix Phi[i,k] = sum_j q_aligned[i,j] * B[j,k] * w[j].
@@ -1035,6 +1081,7 @@ mod tests {
         let config = ScalarOnShapeConfig {
             nbasis: 7,
             lambda: 1e-2,
+            index_method: IndexMethod::Polynomial(1),
             max_iter_inner: 5,
             max_iter_outer: 3,
             ..ScalarOnShapeConfig::default()

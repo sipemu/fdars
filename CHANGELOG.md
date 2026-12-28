@@ -68,6 +68,12 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Results change: `scalar_on_shape` with `IndexMethod::Identity`, the default** (GH #172). β had norm 1 and this link has no slope, so the fit was only useful if the response happened to have the size of the SRSFs: R² was -1e10 for responses around 1e-5. Now `beta` has the size of the effect, as in `elastic.regression` of fdasrvf, and the fit does not depend on the units of the response.
+  In simulations the error for new curves fell from 1.18 to 0.70 standard deviations of the response, and from 1.98 to 0.70 for the same response times 1000.
+  - `beta`, `beta_coefficients` and `shape_scores` have the units of the model now: `fitted_values` are `shape_scores` plus the effect of the level, as before, and `h_coefficients` stays `[1.0]`. Divide `beta` by its norm if you need a function with norm 1.
+  - The size is the least-squares slope of the response on the scores of the aligned curves, and it is not negative.
+  - The model still has no intercept. If the mean of the response is far from 0 compared with its variation, centre it or use `IndexMethod::Polynomial(1)`.
+  - `Polynomial` and `NadarayaWatson` keep their bits. There is no option for the old fit.
 - **Results change: `peer` and `lpeer` with `LambdaChoice::Reml` and `PeerPenalty::Difference` or `PeerPenalty::Decree`** (GH #172). REML gave all directions of β with a penalty the same variance, but the variance belongs to the inverse of the eigenvalue of the penalty. So β was much too rough, and more so on finer grids: in one example β(0.5) was 2.19 with 51 points and 2.54 with 201, now it is 0.53 with both, and the true value is 0.5.
   The `lambda` of `peer` and `lpeer` now agrees with `mgcv::gam(method = "REML")` with `paraPen`. In simulations with rough curves the mean squared error of β(t) for `peer` fell from 0.30 to 0.006 with little and from 4.8 to 0.27 with much noise; with GCV it is 0.02 and 1.9.
   - For `lpeer` with these penalties REML now also takes into account that β lies in the space of the principal components. The error fell from 0.61 to 0.22 in the noisy example, and from 0.42 to 0.06 if β is a straight line. For a rough β and little noise it is up to 3 % larger.
@@ -127,7 +133,7 @@ Changed below).
 - **Results change: `calinski_harabasz` and `calinski_harabasz_from_distances`, also with `try_`, for labels with unused numbers** (GH #128). Every number up to the largest label counted as a cluster, so the index depended on the numbering: for 7 curves in 3 clusters it was 59.5 with the labels 0, 1 and 2, but 0 with 1, 3 and 6.
   Now it is 59.5 for both, as in scikit-learn. Labels without gaps keep their bits.
 - **Results change: `scalar_on_shape` with responses that are very small compared with the curves** (GH #174), below about 1e-15 times the square root of the size of the curves. β was not normalised to 1 there: its norm was 2e-5 for responses of 1e-20, and 0 for responses of 1e-200 or 1e160. Now β and the fit are the same in all units, for
-  the index methods `Polynomial` and `NadarayaWatson`. Results for other data keep their bits.
+  the index methods `Polynomial` and `NadarayaWatson`. Their results for other data keep their bits. For `Identity` see the entry on GH #172.
 - **`fosr` with a very large penalty** (GH #173). **Results change if `lambda` is more than 1e6 times an eigenvalue of `Z'Z`** (Z are the centred predictors). There, rounding errors grew with `lambda`: straight lines were off by 7e-5 for 1e12 and by 1 % for 1e15, and for 1e20 the fit failed with a wrong message. Now they are exact up to about 1e-13.
   Up to 1e9 the change is below 1e-7 relative. Smaller values of `lambda` keep their bits, and so did the selection by GCV, except for constant curves, whose coefficients are rounding errors.
 - **New error: `fast_fmm` with too few or too many rows of covariates** (GH #173). Too few panicked, and additional ones were ignored.
@@ -318,7 +324,6 @@ Changed below).
     around 1e6, and by a factor of up to 10 around 1e9. A small variation around a high level had the same effect (0.1 at 1e9).
   - `sequential_transform_outliers` with `T2` after `T1` normalised the rounding errors of constant curves with values above about 1000 and could report the curves as outliers. It
     now returns the error for curves without a norm, as it did for smaller values. Curves with a norm below 1e-15 are normalised if all curves are that small.
-  - Documentation: `IndexMethod::Identity`, the default of `scalar_on_shape`, has no slope, so the fit depends on the units of the response. `IndexMethod::Polynomial(1)` does not.
 - **GMM prediction, SPM charts of several variables and multivariate FPCA use the grids of the curves** (GH #165).
   - **Results change: `predict_gmm` for curves on another range than the training curves.** The basis was stretched to the range of the new grid, and curves changed cluster
     without a sign: in one example 114 of 200 for a grid from -0.21 to 1.23 instead of 0 to 1. The basis now stays on the training range. A longer grid is cut to it. **A grid that does not cover

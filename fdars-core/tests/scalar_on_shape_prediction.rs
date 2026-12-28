@@ -115,17 +115,22 @@ fn shape_scores_are_the_largest_inner_products() {
             .map(|j| warped[j] * slope[j].max(0.0).sqrt() * fit.beta[j] * weights[j])
             .sum::<f64>()
     };
+    // beta has the size of the effect.
+    let size = (0..m)
+        .map(|j| fit.beta[j].powi(2) * weights[j])
+        .sum::<f64>()
+        .sqrt();
     let mut mean_gain = 0.0;
     for i in 0..n {
         let own = score(i, i);
         assert!((own - fit.shape_scores[i]).abs() < 1e-10);
-        // By the Cauchy-Schwarz inequality no score is larger than the norm of q.
+        // By the Cauchy-Schwarz inequality no score is larger than the norm of q times that of beta.
         let norm = (0..m)
             .map(|j| q[(i, j)].powi(2) * weights[j])
             .sum::<f64>()
             .sqrt();
         let best = (0..n).map(|k| score(i, k)).fold(own, f64::max);
-        mean_gain += (best - own) / norm / n as f64;
+        mean_gain += (best - own) / (norm * size) / n as f64;
     }
     // The alignment runs on a grid.
     assert!(mean_gain < 0.02, "{mean_gain}");
