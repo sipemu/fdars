@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-28T05:31:20.151Z"
+last_updated: "2026-12-28T07:41:52.106Z"
 last_activity: 2026-12-28
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 8930d97f1d7325382ad32938ef211f65c7b5e30f
+state_head: 8cc4963645e487a4bbbd359e578a87eab99674a4
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-28 - Completed quick task 261228-8y7: conventions of other packages (GH #128) with strict variants, unused labels in calinski_harabasz, two small findings, 87 doc examples (GH #119), scale in the shape quotient
+Last activity: 2026-12-28 - Completed quick task 261228-9zc: bugs of GH #175 (two_sample_mean_test, small units, large labels, closed curves), standard errors of fast_fmm (GH #173), varimax rotation (GH #132); two changes held back as patches
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -287,6 +287,7 @@ Decisions relevant to current work (v0.47.0):
 | 261228-5tm | ties of #150 and GH #154: nearest class for equal depths, errors for NaN in Gaussian mixtures; STL as in R as an option, trend of second differences; default of STL and peak timing of several curves open | 2026-12-28 | 5d904b43 | [261228-5tm-dd-ties-and-gh-154-stl-as-in-r](./quick/261228-5tm-dd-ties-and-gh-154-stl-as-in-r/) |
 | 261228-72h | open items of GH #171 to #174: periods with a linear trend, clusters on coarse grids, curvature penalty for peer and lpeer, exact straight lines in fosr, smoother width for fast_fmm, beta of scalar_on_shape; alignment penalty of elastic_regression and REML of peer open | 2026-12-28 | 37af6674 | [261228-72h-open-items-of-gh-171-to-174](./quick/261228-72h-open-items-of-gh-171-to-174/) |
 | 261228-8y7 | conventions of other packages (GH #128): strict conformal variants, silhouette option, self-depth checks, unused labels in calinski_harabasz; small units and NaN in two functions; 87 doc examples (GH #119) and the scale in the shape quotient | 2026-12-28 | 8930d97f | [261228-8y7-conventions-of-other-packages-and-doc-ex](./quick/261228-8y7-conventions-of-other-packages-and-doc-ex/) |
+| 261228-9zc | bugs of GH #175: Hotelling's two-sample test with the variance within the groups and the F distribution, relative limits for small units, large labels, option for closed curves with a repeated point; jackknife standard errors for fast_fmm (GH #173); varimax_fpca (GH #132); ALE positions and the default for closed curves held back | 2026-12-28 | 8cc49636 | [261228-9zc-bugs-of-gh-175-ses-of-fast-fmm-gh-173-va](./quick/261228-9zc-bugs-of-gh-175-ses-of-fast-fmm-gh-173-va/) |
 
 ## Deferred Items
 
