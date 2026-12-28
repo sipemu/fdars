@@ -1,4 +1,4 @@
-use super::degras::{generate_multiplier_weights, residual_sigma};
+use super::degras::{generate_multiplier_weights, raise_zeros, residual_sigma};
 use super::helpers::{build_band, percentile_sorted};
 use super::{EquivalenceBootstrap, EquivalenceTestResult, MultiplierDistribution};
 use crate::error::FdarError;
@@ -265,13 +265,10 @@ pub fn try_equivalence_test(
             let c2 = crate::fdata::center_1d(data2);
             let sig1 = residual_sigma(data1, &mean1, n1, m);
             let sig2 = residual_sigma(data2, &mean2, n2, m);
-            let pse: Vec<f64> = (0..m)
-                .map(|j| {
-                    (sig1[j] * sig1[j] / n1 as f64 + sig2[j] * sig2[j] / n2 as f64)
-                        .sqrt()
-                        .max(1e-15)
-                })
+            let pse = (0..m)
+                .map(|j| (sig1[j] * sig1[j] / n1 as f64 + sig2[j] * sig2[j] / n2 as f64).sqrt())
                 .collect();
+            let pse = raise_zeros(pse);
             let stats = equivalence_multiplier_sup_stats(&c1, &c2, &pse, n1, n2, m, nb, mult, seed);
             (stats, pse)
         }
@@ -346,10 +343,7 @@ pub fn try_equivalence_test_one_sample(
         EquivalenceBootstrap::Multiplier(mult) => {
             let centered = crate::fdata::center_1d(data);
             let sigma = residual_sigma(data, &mean, n, m);
-            let se: Vec<f64> = sigma
-                .iter()
-                .map(|&s| (s / (n as f64).sqrt()).max(1e-15))
-                .collect();
+            let se = raise_zeros(sigma.iter().map(|&s| s / (n as f64).sqrt()).collect());
             let stats =
                 equivalence_one_sample_multiplier_stats(&centered, &sigma, n, m, nb, mult, seed);
             (stats, se)

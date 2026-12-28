@@ -12,15 +12,32 @@ use rayon::iter::ParallelIterator;
 
 // ─── SCB for the Mean (Degras) ──────────────────────────────────────────────
 
-/// Compute pointwise residual standard deviation (using n-1 divisor to match R's sd()).
+/// Raise standard deviations or errors that are 0 (points where all curves are equal), so that they can be divided by.
+///
+/// The limit is 1e-15, or 1e-15 times the largest of them if they are small, because the curves have small units.
+pub(super) fn raise_zeros(mut sigma: Vec<f64>) -> Vec<f64> {
+    let largest = sigma.iter().copied().fold(0.0, f64::max);
+    let limit = if largest > 0.0 && largest <= 1e-5 {
+        (1e-15 * largest).max(f64::MIN_POSITIVE)
+    } else {
+        1e-15
+    };
+    for s in &mut sigma {
+        *s = s.max(limit);
+    }
+    sigma
+}
+
+/// Compute pointwise residual standard deviation (using n-1 divisor to match R's sd()), see [`raise_zeros`].
 pub(super) fn residual_sigma(data: &FdMatrix, center: &[f64], n: usize, m: usize) -> Vec<f64> {
     let nf_minus1 = (n as f64 - 1.0).max(1.0);
-    (0..m)
+    let sigma = (0..m)
         .map(|j| {
             let var: f64 = (0..n).map(|i| (data[(i, j)] - center[j]).powi(2)).sum();
-            (var / nf_minus1).sqrt().max(1e-15)
+            (var / nf_minus1).sqrt()
         })
-        .collect()
+        .collect();
+    raise_zeros(sigma)
 }
 
 /// Generate n multiplier weights for Degras bootstrap.
