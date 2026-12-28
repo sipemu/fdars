@@ -10,7 +10,7 @@ use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::warp_grid::WarpGrid;
 use crate::warping::{
-    exp_map_sphere, inv_exp_map_sphere, l2_norm_l2, phase_distance_unchecked, psi_to_gam,
+    exp_map_sphere, inner_product_l2, inv_exp_map_sphere, l2_norm_l2, psi_to_gam,
 };
 
 /// Statistics computed on a set of warping functions.
@@ -29,7 +29,8 @@ pub struct WarpStatistics {
     pub upper_band: Vec<f64>,
     /// Karcher mean warp on the Hilbert sphere (length m).
     pub karcher_mean_warp: Vec<f64>,
-    /// Per-warp geodesic distances from Karcher mean (length n).
+    /// Per-warp geodesic distances from the Karcher mean (length n). For the distances from the identity see
+    /// [`warp_complexity`](super::warp_complexity).
     pub geodesic_distances: Vec<f64>,
 }
 
@@ -160,15 +161,14 @@ pub fn warp_statistics(
         .map(|i| grid.psi(&grid.to_unit(&gammas.row(i))))
         .collect();
 
-    let karcher_mean_warp = karcher_mean_psi_to_warp(&psis, &grid.time, nf, t0, domain, argvals);
+    let psi_mean = karcher_mean_psi(&psis, &grid.time, nf);
+    let karcher_mean_warp = psi_to_warp(&psi_mean, &grid.time, t0, domain, argvals);
 
     // ── Step 4: Geodesic distances ──
 
-    let geodesic_distances: Vec<f64> = (0..n)
-        .map(|i| {
-            let row = gammas.row(i);
-            phase_distance_unchecked(&row, argvals)
-        })
+    let geodesic_distances: Vec<f64> = psis
+        .iter()
+        .map(|psi| sphere_angle(psi, &psi_mean, &grid.time))
         .collect();
 
     Ok(WarpStatistics {
@@ -182,21 +182,24 @@ pub fn warp_statistics(
     })
 }
 
-/// Compute the Karcher mean on the psi (Hilbert sphere) representation and
-/// convert it back to a warping function on the original domain.
+/// Angle between two functions, which need not have the norm 1. 0 if one of them is 0.
+fn sphere_angle(a: &[f64], b: &[f64], time: &[f64]) -> f64 {
+    let norms = l2_norm_l2(a, time) * l2_norm_l2(b, time);
+    if norms < 1e-10 {
+        return 0.0;
+    }
+    (inner_product_l2(a, b, time) / norms)
+        .clamp(-1.0, 1.0)
+        .acos()
+}
+
+/// Compute the Karcher mean on the psi (Hilbert sphere) representation.
 ///
 /// Runs up to 20 gradient-descent iterations with step size 0.5; stops early
 /// when the mean tangent norm falls below 1e-10. Sphere re-normalization is
 /// applied after each step. The sequence of `inv_exp_map_sphere` / `exp_map_sphere`
 /// calls is lifted verbatim — FP accumulation order preserved.
-fn karcher_mean_psi_to_warp(
-    psis: &[Vec<f64>],
-    time_01: &[f64],
-    nf: f64,
-    t0: f64,
-    domain: f64,
-    argvals: &[f64],
-) -> Vec<f64> {
+fn karcher_mean_psi(psis: &[Vec<f64>], time_01: &[f64], nf: f64) -> Vec<f64> {
     let m = time_01.len();
     let mut psi_mean = psis[0].clone();
     let max_iter = 20;
@@ -227,7 +230,12 @@ fn karcher_mean_psi_to_warp(
         }
     }
 
-    let karcher_gam_01 = psi_to_gam(&psi_mean, time_01);
+    psi_mean
+}
+
+/// The warping function on the original domain that belongs to a square root slope.
+fn psi_to_warp(psi: &[f64], time_01: &[f64], t0: f64, domain: f64, argvals: &[f64]) -> Vec<f64> {
+    let karcher_gam_01 = psi_to_gam(psi, time_01);
     let mut karcher_mean_warp: Vec<f64> = karcher_gam_01.iter().map(|&g| t0 + g * domain).collect();
     crate::warping::normalize_warp(&mut karcher_mean_warp, argvals);
     karcher_mean_warp
