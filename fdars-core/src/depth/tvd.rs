@@ -5,7 +5,7 @@
 //! component scores how central its first-difference (derivative) ranks are,
 //! weighted by each interval's contribution to the curve's total variation.
 
-use super::checks::check_finite_pair;
+use super::checks::{check_finite_pair, check_self_depth};
 use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
@@ -215,6 +215,35 @@ pub(crate) fn total_variation_depth_1d(
 ///
 /// The 2D path never diverged from the 1D one, so both [`Dim`] arms forward to
 /// `total_variation_depth_1d`. The `dim` argument makes caller intent explicit.
+///
+/// # Only `data_ori` counts
+///
+/// The result has one depth for each curve of `data_ori` within its own sample. `data_obj` only has to be on the
+/// same grid without NaN and infinite values; **other curves in `data_obj` do not change the result, and their depths are not computed**.
+/// Pass the same matrix twice, or use [`functional_depth`](crate::depth::functional_depth), which takes it once (it gives the field `tvd`).
+/// [`try_total_variation_depth`] returns an error if the two differ. The R functions in fdaoutlier take a single matrix.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if a matrix is empty, the grids differ or there are too few curves, and
+/// [`FdarError::InvalidParameter`] for NaN and infinite values.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::total_variation_depth;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // Constant curves 0, 1, 2 and 3: the shares of curves below or equal are p = 1/4, 1/2, 3/4 and 1, and the
+/// // depth is p (1 - p). Constant curves have no shape component.
+/// let x = [0.0, 1.0, 2.0, 3.0];
+/// let data = FdMatrix::from_column_major(x.repeat(5), 4, 5).unwrap();
+/// let depth = total_variation_depth(&data, &data, Dim::One).unwrap();
+/// for (a, b) in depth.tvd.iter().zip([0.1875, 0.25, 0.1875, 0.0]) {
+///     assert!((a - b).abs() < 1e-12);
+/// }
+/// assert_eq!(depth.mss, [0.0; 4]);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn total_variation_depth(
     data_obj: &FdMatrix,
@@ -224,6 +253,37 @@ pub fn total_variation_depth(
     match dim {
         Dim::One | Dim::Two => total_variation_depth_1d(data_obj, data_ori),
     }
+}
+
+/// [`total_variation_depth`] that notices other curves in `data_obj`: same result if both matrices are the same, an error if not.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] or [`FdarError::InvalidParameter`] if `data_obj` differs from `data_ori`, and
+/// the errors of [`total_variation_depth`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{total_variation_depth, try_total_variation_depth};
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// let data = FdMatrix::from_column_major([0.0, 1.0, 2.0, 3.0].repeat(5), 4, 5).unwrap();
+/// let depth = try_total_variation_depth(&data, &data, Dim::One).unwrap();
+/// assert_eq!(depth, total_variation_depth(&data, &data, Dim::One).unwrap());
+///
+/// // The depth of a new curve within the sample is not what this depth computes.
+/// let new_curve = FdMatrix::from_column_major(vec![1.5; 5], 1, 5).unwrap();
+/// assert!(try_total_variation_depth(&new_curve, &data, Dim::One).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_total_variation_depth(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    dim: Dim,
+) -> Result<TvdMssResult, FdarError> {
+    check_self_depth(data_obj, data_ori)?;
+    total_variation_depth(data_obj, data_ori, dim)
 }
 
 #[cfg(test)]

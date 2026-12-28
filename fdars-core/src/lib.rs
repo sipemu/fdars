@@ -435,13 +435,14 @@ pub use irreg_fdata::{face_covariance, face_trajectory, mface_covariance, MfaceC
 
 // Re-export tolerance band types
 pub use tolerance::{
-    band_exceedance_regions, conformal_prediction_band, elastic_conformal_anomaly,
-    elastic_conformal_anomaly_full, elastic_nonconformity, elastic_pca_tolerance_region,
-    elastic_pca_tolerance_region_from_karcher, elastic_tolerance_band,
-    elastic_tolerance_band_with_config, equivalence_test, equivalence_test_one_sample,
-    exponential_family_tolerance_band, exponential_family_tolerance_band_with_argvals,
-    fpca_tolerance_band, fpca_tolerance_band_with_argvals, mvnorm_tolerance_factor,
-    phase_tolerance_band, scb_mean_degras, try_conformal_prediction_band, try_equivalence_test,
+    band_exceedance_regions, conformal_prediction_band, conformal_prediction_band_strict,
+    elastic_conformal_anomaly, elastic_conformal_anomaly_full, elastic_nonconformity,
+    elastic_pca_tolerance_region, elastic_pca_tolerance_region_from_karcher,
+    elastic_tolerance_band, elastic_tolerance_band_with_config, equivalence_test,
+    equivalence_test_one_sample, exponential_family_tolerance_band,
+    exponential_family_tolerance_band_with_argvals, fpca_tolerance_band,
+    fpca_tolerance_band_with_argvals, mvnorm_tolerance_factor, phase_tolerance_band,
+    scb_mean_degras, try_conformal_prediction_band, try_equivalence_test,
     try_equivalence_test_one_sample, BandType, ConformalAnomalyConfig, ConformalAnomalyResult,
     ElasticPcaToleranceConfig, ElasticPcaToleranceRegion, ElasticToleranceBandResult,
     ElasticToleranceConfig, EquivalenceBootstrap, EquivalenceTestResult, ExponentialFamily,
@@ -541,11 +542,12 @@ pub use explain::{
     anchor_explanation, anchor_explanation_logistic, beta_decomposition,
     beta_decomposition_logistic, calibration_diagnostics, conditional_permutation_importance,
     conditional_permutation_importance_logistic, conformal_prediction_residuals,
-    counterfactual_logistic, counterfactual_regression, dfbetas_dffits, domain_selection,
-    domain_selection_logistic, expected_calibration_error, explanation_stability,
-    explanation_stability_logistic, explanation_stability_logistic_with_argvals,
-    explanation_stability_with_argvals, fpc_ale, fpc_ale_logistic, fpc_permutation_importance,
-    fpc_permutation_importance_logistic, fpc_permutation_importance_logistic_with_covariates,
+    conformal_prediction_residuals_strict, counterfactual_logistic, counterfactual_regression,
+    dfbetas_dffits, domain_selection, domain_selection_logistic, expected_calibration_error,
+    explanation_stability, explanation_stability_logistic,
+    explanation_stability_logistic_with_argvals, explanation_stability_with_argvals, fpc_ale,
+    fpc_ale_logistic, fpc_permutation_importance, fpc_permutation_importance_logistic,
+    fpc_permutation_importance_logistic_with_covariates,
     fpc_permutation_importance_with_covariates, fpc_shap_values, fpc_shap_values_logistic, fpc_vif,
     fpc_vif_logistic, friedman_h_statistic, friedman_h_statistic_logistic, functional_pdp,
     functional_pdp_logistic, functional_saliency, functional_saliency_logistic,
@@ -587,8 +589,9 @@ pub use conformal::{
     conformal_elastic_regression_with_config, conformal_fregre_lm,
     conformal_fregre_lm_with_argvals, conformal_fregre_np, conformal_generic_classification,
     conformal_generic_regression, conformal_logistic, conformal_logistic_with_argvals,
-    cv_conformal_classification, cv_conformal_regression, jackknife_plus_regression,
-    partial_conformal_fit, partial_conformal_fit_with_template, partial_conformal_predict,
+    conformal_rank, cv_conformal_classification, cv_conformal_regression,
+    jackknife_plus_regression, jackknife_plus_regression_strict, partial_conformal_fit,
+    partial_conformal_fit_with_template, partial_conformal_predict,
     partial_conformal_predict_observed, partial_conformal_select_bandwidth, ClassificationScore,
     ConformalClassificationResult, ConformalConfig, ConformalMethod, ConformalRegressionResult,
     PartialAmplitudeBand, PartialBandScale, PartialBandwidthSelection, PartialConformalConfig,
@@ -733,9 +736,10 @@ pub use coclustering::{
 // Re-export clustering types
 pub use clustering::{
     calinski_harabasz, calinski_harabasz_from_distances, fuzzy_cmeans_fd, kmeans_fd,
-    silhouette_score, silhouette_score_from_distances, try_calinski_harabasz,
-    try_calinski_harabasz_from_distances, try_silhouette_score,
-    try_silhouette_score_from_distances, FuzzyCmeansResult, KmeansResult,
+    silhouette_score, silhouette_score_from_distances, silhouette_score_from_distances_with,
+    silhouette_score_with, try_calinski_harabasz, try_calinski_harabasz_from_distances,
+    try_silhouette_score, try_silhouette_score_from_distances, FuzzyCmeansResult, KmeansResult,
+    SingletonSilhouette,
 };
 
 // Re-export DTW k-means with DBA centroids (GH #45)
@@ -842,11 +846,12 @@ pub use depth::{
     kernel_functional_spatial, linfinity_depth, modal, modal_depth_generic, modified_band,
     modified_epigraph_index, modified_half_region_depth, modified_hypograph_index,
     random_projection, random_projection_1d_seeded, random_tukey, random_tukey_1d_seeded,
-    rpd_depth, rpd_depth_1d_seeded, total_variation_depth, try_band, try_fraiman_muniz,
-    try_functional_spatial, try_kernel_functional_spatial, try_modal, try_modal_depth_generic,
-    try_modified_band, try_modified_epigraph_index, try_random_projection,
-    try_random_projection_1d_seeded, try_random_tukey, try_random_tukey_1d_seeded, try_rpd_depth,
-    try_rpd_depth_1d_seeded, DepthMethod, FunctionalBoxplotResult, TvdMssResult,
+    rpd_depth, rpd_depth_1d_seeded, total_variation_depth, try_band, try_extremal_depth,
+    try_extreme_rank_length_depth, try_fraiman_muniz, try_functional_spatial,
+    try_kernel_functional_spatial, try_modal, try_modal_depth_generic, try_modified_band,
+    try_modified_epigraph_index, try_random_projection, try_random_projection_1d_seeded,
+    try_random_tukey, try_random_tukey_1d_seeded, try_rpd_depth, try_rpd_depth_1d_seeded,
+    try_total_variation_depth, DepthMethod, FunctionalBoxplotResult, TvdMssResult,
 };
 
 // Re-export outlier detection functions

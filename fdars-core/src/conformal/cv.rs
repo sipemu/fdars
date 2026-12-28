@@ -7,8 +7,8 @@ use crate::new_data::check_grid_length;
 
 use super::{
     argmax, build_classification_result, build_regression_result, check_scalar_covariates,
-    compute_cal_scores, conformal_quantile, empirical_coverage, subset_vec_usize, vstack,
-    vstack_opt, ClassificationScore, ConformalClassificationResult, ConformalMethod,
+    compute_cal_scores, conformal_quantile, conformal_rank, empirical_coverage, subset_vec_usize,
+    vstack, vstack_opt, ClassificationScore, ConformalClassificationResult, ConformalMethod,
     ConformalRegressionResult,
 };
 
@@ -534,6 +534,10 @@ pub fn cv_conformal_classification(
 /// computes LOO residual and test predictions. Constructs intervals from the
 /// distribution of signed residuals.
 ///
+/// Each bound needs at least `2 / alpha - 1` curves, 19 for `alpha = 0.1`. With fewer, the lower bound is `-∞` and
+/// the upper bound is the largest value, for which the coverage is not guaranteed.
+/// [`jackknife_plus_regression_strict`] returns an error then.
+///
 /// Requires n refits, so this is the most sample-efficient but most expensive method.
 ///
 /// The `fit_predict` closure takes `(train_data, train_y, train_sc, predict_data, predict_sc)`
@@ -708,4 +712,71 @@ pub fn jackknife_plus_regression(
         calibration_scores: loo_residuals,
         method: ConformalMethod::JackknifePlus,
     })
+}
+
+/// [`jackknife_plus_regression`] with an error if there are too few curves for the coverage. Otherwise the results
+/// are the same.
+///
+/// The interval leaves out `alpha / 2` on each side, so at least `2 / alpha - 1` curves are needed, for example 19
+/// for `alpha = 0.1`. The check comes before the first fit.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are too few curves, and the errors of [`jackknife_plus_regression`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::conformal::{jackknife_plus_regression, jackknife_plus_regression_strict};
+/// use fdars_core::FdMatrix;
+///
+/// // The model predicts the mean response of the training curves.
+/// let mean = |_: &FdMatrix, y: &[f64], _: Option<&FdMatrix>, new: &FdMatrix, _: Option<&FdMatrix>| {
+///     let mean = y.iter().sum::<f64>() / y.len() as f64;
+///     Some((vec![mean; new.nrows()], vec![]))
+/// };
+/// let y: Vec<f64> = (0..10).map(|i| i as f64).collect();
+/// let data = FdMatrix::zeros(10, 5);
+/// let test = FdMatrix::zeros(1, 5);
+///
+/// // Ten curves are enough for 80 %, not for 90 %.
+/// let fit = jackknife_plus_regression_strict(&data, &y, &test, None, None, mean, 0.2).unwrap();
+/// assert!(fit.lower[0].is_finite() && fit.lower[0] < 4.5 && fit.upper[0] > 4.5);
+/// assert!(jackknife_plus_regression_strict(&data, &y, &test, None, None, mean, 0.1).is_err());
+/// let fit = jackknife_plus_regression(&data, &y, &test, None, None, mean, 0.1).unwrap();
+/// assert!(fit.lower[0].is_infinite() && fit.upper[0].is_finite());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn jackknife_plus_regression_strict(
+    data: &FdMatrix,
+    y: &[f64],
+    test_data: &FdMatrix,
+    scalar_train: Option<&FdMatrix>,
+    scalar_test: Option<&FdMatrix>,
+    fit_predict: impl Fn(
+        &FdMatrix,
+        &[f64],
+        Option<&FdMatrix>,
+        &FdMatrix,
+        Option<&FdMatrix>,
+    ) -> Option<(Vec<f64>, Vec<f64>)>,
+    alpha: f64,
+) -> Result<ConformalRegressionResult, FdarError> {
+    let n = data.nrows();
+    if alpha > 0.0 && alpha < 1.0 && conformal_rank(n, alpha / 2.0).is_err() {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data",
+            expected: format!("at least 2 / alpha - 1 curves for alpha = {alpha}"),
+            actual: format!("{n} curves"),
+        });
+    }
+    jackknife_plus_regression(
+        data,
+        y,
+        test_data,
+        scalar_train,
+        scalar_test,
+        fit_predict,
+        alpha,
+    )
 }

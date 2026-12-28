@@ -45,7 +45,9 @@ mod phase_band_tests;
 mod tests;
 
 // Re-export all public items so lib.rs doesn't change
-pub use conformal::{conformal_prediction_band, try_conformal_prediction_band};
+pub use conformal::{
+    conformal_prediction_band, conformal_prediction_band_strict, try_conformal_prediction_band,
+};
 pub use conformal_anomaly::{
     elastic_conformal_anomaly, elastic_conformal_anomaly_full, elastic_nonconformity,
     ConformalAnomalyConfig, ConformalAnomalyResult, FullConformalAnomalyResult,

@@ -249,6 +249,12 @@ pub struct ConformalPredictionResult {
 /// Randomly splits training data into proper-train and calibration subsets,
 /// refits the model, and constructs distribution-free prediction intervals.
 ///
+/// The intervals cover a new response with probability `1 - alpha` if there are at least `1 / alpha - 1`
+/// calibration curves, 9 for `alpha = 0.1` (`n * cal_fraction` rounded, at least 2). **With fewer they use the
+/// largest residual, and the coverage is only `n_cal / (n_cal + 1)`**, unlike
+/// [`conformal_fregre_lm`](crate::conformal::conformal_fregre_lm), whose intervals are infinite then.
+/// [`conformal_prediction_residuals_strict`] returns an error.
+///
 /// # Arguments
 /// * `fit` — Original [`FregreLmResult`] (used for `ncomp` and the evaluation grid)
 /// * `train_data` — Training functional data (n × m)
@@ -381,6 +387,61 @@ pub fn conformal_prediction_residuals(
         coverage,
         calibration_scores,
     })
+}
+
+/// [`conformal_prediction_residuals`] with an error if the calibration set is too small for the coverage.
+/// Otherwise the results are the same.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than `1 / alpha - 1` calibration curves (see
+/// [`conformal_rank`](crate::conformal::conformal_rank)), and the errors of [`conformal_prediction_residuals`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::conformal_prediction_residuals_strict;
+/// use fdars_core::scalar_on_function::fregre_lm;
+/// use fdars_core::simulation::{sim_fundata, EFunType, EValType};
+///
+/// let t: Vec<f64> = (0..30).map(|j| j as f64 / 29.0).collect();
+/// let data = sim_fundata(40, &t, 3, EFunType::Fourier, EValType::Exponential, Some(1));
+/// // The response is the value of the curve at t = 0, plus an alternating error of 0.1.
+/// let y: Vec<f64> = (0..40).map(|i| data[(i, 0)] + 0.1 * (-1.0_f64).powi(i as i32)).collect();
+/// let fit = fregre_lm(&data, &y, None, 3).unwrap();
+///
+/// // 20 calibration curves are enough for 90 %, 4 are not.
+/// let r = conformal_prediction_residuals_strict(&fit, &data, &y, &data, None, None, 0.5, 0.1, 7).unwrap();
+/// assert!(r.residual_quantile > 0.1 && r.residual_quantile < 0.2);
+/// assert!(
+///     conformal_prediction_residuals_strict(&fit, &data, &y, &data, None, None, 0.1, 0.1, 7).is_err()
+/// );
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn conformal_prediction_residuals_strict(
+    fit: &FregreLmResult,
+    train_data: &FdMatrix,
+    train_y: &[f64],
+    test_data: &FdMatrix,
+    scalar_covariates_train: Option<&FdMatrix>,
+    scalar_covariates_test: Option<&FdMatrix>,
+    cal_fraction: f64,
+    alpha: f64,
+    seed: u64,
+) -> Result<ConformalPredictionResult, FdarError> {
+    let result = conformal_prediction_residuals(
+        fit,
+        train_data,
+        train_y,
+        test_data,
+        scalar_covariates_train,
+        scalar_covariates_test,
+        cal_fraction,
+        alpha,
+        seed,
+    )?;
+    crate::conformal::conformal_rank(result.calibration_scores.len(), alpha)?;
+    Ok(result)
 }
 
 // ===========================================================================

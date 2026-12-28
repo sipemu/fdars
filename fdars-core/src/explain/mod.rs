@@ -103,12 +103,12 @@ pub use counterfactual::{
 // --- advanced.rs ---
 pub use advanced::{
     anchor_explanation, anchor_explanation_logistic, calibration_diagnostics,
-    conformal_prediction_residuals, expected_calibration_error, explanation_stability,
-    explanation_stability_logistic, explanation_stability_logistic_with_argvals,
-    explanation_stability_with_argvals, regression_depth, regression_depth_logistic,
-    AnchorCondition, AnchorResult, AnchorRule, CalibrationDiagnosticsResult,
-    ConformalPredictionResult, DepthType, EceResult, RegressionDepthResult,
-    StabilityAnalysisResult,
+    conformal_prediction_residuals, conformal_prediction_residuals_strict,
+    expected_calibration_error, explanation_stability, explanation_stability_logistic,
+    explanation_stability_logistic_with_argvals, explanation_stability_with_argvals,
+    regression_depth, regression_depth_logistic, AnchorCondition, AnchorResult, AnchorRule,
+    CalibrationDiagnosticsResult, ConformalPredictionResult, DepthType, EceResult,
+    RegressionDepthResult, StabilityAnalysisResult,
 };
 
 // ===========================================================================

@@ -60,6 +60,34 @@ pub(crate) fn check_no_nan(data: &FdMatrix, parameter: &'static str) -> Result<(
     Values::Ordered.check(data, parameter)
 }
 
+/// Require the same curves in both matrices, for depths of the curves of `data_ori` within their own sample.
+/// NaN is left to the depth.
+pub(super) fn check_self_depth(data_obj: &FdMatrix, data_ori: &FdMatrix) -> Result<(), FdarError> {
+    if data_obj.shape() != data_ori.shape() {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data_obj",
+            expected: format!(
+                "the curves of data_ori ({}x{}), whose depths are computed",
+                data_ori.nrows(),
+                data_ori.ncols()
+            ),
+            actual: format!("{}x{}", data_obj.nrows(), data_obj.ncols()),
+        });
+    }
+    let mut pairs = data_obj.as_slice().iter().zip(data_ori.as_slice());
+    match pairs.position(|(a, b)| a != b && !(a.is_nan() && b.is_nan())) {
+        None => Ok(()),
+        Some(k) => Err(FdarError::InvalidParameter {
+            parameter: "data_obj",
+            message: format!(
+                "must be the curves of data_ori, whose depths are computed, but row {}, column {} differs",
+                k % data_ori.nrows(),
+                k / data_ori.nrows()
+            ),
+        }),
+    }
+}
+
 fn check_columns(data_obj: &FdMatrix, data_ori: &FdMatrix) -> Result<(), FdarError> {
     if data_obj.ncols() != data_ori.ncols() {
         return Err(FdarError::InvalidDimension {

@@ -1,5 +1,6 @@
 use super::helpers::{build_band, percentile_sorted};
 use super::{NonConformityScore, ToleranceBand};
+use crate::conformal::conformal_rank;
 use crate::error::FdarError;
 use crate::fdata::mean_1d;
 use crate::matrix::FdMatrix;
@@ -53,11 +54,30 @@ fn check_fraction(value: f64, parameter: &'static str) -> Result<(), FdarError> 
     })
 }
 
+/// Number of calibration curves of a sample of `n >= 4`.
+fn calibration_size(n: usize, cal_fraction: f64) -> usize {
+    ((n as f64) * cal_fraction).max(1.0).min((n - 2) as f64) as usize
+}
+
 /// Compute a distribution-free conformal prediction band.
 ///
 /// Splits data into training and calibration sets, computes a non-conformity
 /// score on calibration curves, and uses the conformal quantile to build
 /// a prediction band.
+///
+/// # Guarantee
+///
+/// The band covers a new curve with probability `coverage` if the calibration set is large enough: at least
+/// `coverage / (1 - coverage)` curves, 9 for 0.9 and 19 for 0.95. It has `n * cal_fraction` curves, rounded down,
+/// but at least 1 and at most `n - 2`. **With fewer the band uses the largest score, and the coverage is only
+/// `n_cal / (n_cal + 1)`**, for example 8/9 with 8 calibration curves. [`conformal_prediction_band_strict`] returns an
+/// error then.
+///
+/// With [`NonConformityScore::L2`] the guarantee is for the L2 distance from the center, not for the band: a curve
+/// within this distance can leave the band at some points. With [`NonConformityScore::SupNorm`] the whole curve
+/// is in the band.
+///
+/// # Invalid input
 ///
 /// NaN or infinite data are invalid too. [`try_conformal_prediction_band`] returns an error that names
 /// the invalid argument.
@@ -98,6 +118,8 @@ pub fn conformal_prediction_band(
 
 /// Fallible counterpart of [`conformal_prediction_band`]: same result on valid input.
 ///
+/// A calibration set that is too small for `coverage` is no error here, see [`conformal_prediction_band_strict`].
+///
 /// # Errors
 ///
 /// [`FdarError::InvalidDimension`] if there are fewer than four curves or no points, and
@@ -135,7 +157,7 @@ pub fn try_conformal_prediction_band(
     check_fraction(cal_fraction, "cal_fraction")?;
     check_fraction(coverage, "coverage")?;
 
-    let n_cal = ((n as f64) * cal_fraction).max(1.0).min((n - 2) as f64) as usize;
+    let n_cal = calibration_size(n, cal_fraction);
     let n_train = n - n_cal;
 
     // Random permutation for split
@@ -167,4 +189,42 @@ pub fn try_conformal_prediction_band(
     };
 
     Ok(build_band(center, half_width))
+}
+
+/// [`conformal_prediction_band`] with an error if the calibration set is too small for the coverage. Otherwise the
+/// results are the same.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if there are fewer than `coverage / (1 - coverage)` calibration curves (see
+/// [`conformal_rank`]), and the errors of [`try_conformal_prediction_band`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::simulation::{sim_fundata, EFunType, EValType};
+/// use fdars_core::tolerance::{
+///     conformal_prediction_band, conformal_prediction_band_strict, NonConformityScore::SupNorm,
+/// };
+///
+/// let t: Vec<f64> = (0..50).map(|i| i as f64 / 49.0).collect();
+/// let data = sim_fundata(40, &t, 5, EFunType::Fourier, EValType::Exponential, Some(42));
+///
+/// // Half of the 40 curves calibrate the band: enough for 95 %.
+/// let band = conformal_prediction_band_strict(&data, 0.5, 0.95, SupNorm, 42).unwrap();
+/// assert_eq!(Some(band), conformal_prediction_band(&data, 0.5, 0.95, SupNorm, 42));
+/// // 8 curves are not: the largest score covers a new curve with probability 8/9 only.
+/// assert!(conformal_prediction_band_strict(&data, 0.2, 0.95, SupNorm, 42).is_err());
+/// assert!(conformal_prediction_band(&data, 0.2, 0.95, SupNorm, 42).is_some());
+/// ```
+pub fn conformal_prediction_band_strict(
+    data: &FdMatrix,
+    cal_fraction: f64,
+    coverage: f64,
+    score_type: NonConformityScore,
+    seed: u64,
+) -> Result<ToleranceBand, FdarError> {
+    let band = try_conformal_prediction_band(data, cal_fraction, coverage, score_type, seed)?;
+    conformal_rank(calibration_size(data.nrows(), cal_fraction), 1.0 - coverage)?;
+    Ok(band)
 }

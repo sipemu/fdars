@@ -33,8 +33,8 @@ pub use band::{
     try_modified_epigraph_index,
 };
 pub use dispatch::{functional_boxplot, functional_depth, DepthMethod, FunctionalBoxplotResult};
-pub use erl::extreme_rank_length_depth;
-pub use extremal::extremal_depth;
+pub use erl::{extreme_rank_length_depth, try_extreme_rank_length_depth};
+pub use extremal::{extremal_depth, try_extremal_depth};
 pub use fraiman_muniz::{fraiman_muniz, try_fraiman_muniz};
 pub use half_region::{half_region_depth, modified_half_region_depth};
 pub use hypo_epi::{epigraph_index, hypograph_index, modified_hypograph_index};
@@ -52,7 +52,7 @@ pub use spatial::{
     functional_spatial, kernel_functional_spatial, try_functional_spatial,
     try_kernel_functional_spatial,
 };
-pub use tvd::{total_variation_depth, TvdMssResult};
+pub use tvd::{total_variation_depth, try_total_variation_depth, TvdMssResult};
 
 // Crate-internal re-exports of the underlying `_1d` primitives. These remain
 // callable within the crate (notably `dispatch.rs` and inter-depth callers)

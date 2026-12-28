@@ -14,6 +14,12 @@ Changed below).
 ## [Unreleased]
 
 ### Added
+- **Conventions that differ from other packages: options and strict variants** (GH #128). No default result changes.
+  - `silhouette_score_with` and `silhouette_score_from_distances_with` with the new `SingletonSilhouette`: `Zero` gives 0 to a curve that is alone in its cluster, as scikit-learn and R do. The other silhouette functions keep the value 1.
+  - `conformal_prediction_band_strict`, `conformal_prediction_residuals_strict` and `jackknife_plus_regression_strict` return an error if the calibration set is too small for the coverage. The functions without `_strict` then use the largest score, and the guarantee does not hold: with 5 calibration curves and a coverage of 0.95, a band
+    covers a new curve with probability 5/6. The other conformal functions already gave infinite intervals, sets with all classes, or an error. New function `conformal_rank`: the rank of the calibration score, or an error that says how many curves are needed.
+  - `try_extremal_depth`, `try_extreme_rank_length_depth` and `try_total_variation_depth` return an error if `data_obj` is not the same as `data_ori`. The functions without `try_` still ignore the values of `data_obj` and give the depths of the curves of `data_ori`.
+  - Documentation of these conventions, and that `r_squared_adj` returns the plain R² with `p + 1` or fewer observations, where `try_r_squared_adj` returns an error.
 - **`peer`, `lpeer` and `fast_fmm` with penalty and smoother in units of t** (GH #173). Existing results keep their bits.
   - `PeerPenalty::Curvature`: the integral of the squared second derivative of β, for `peer` and `lpeer`. The default `PeerPenalty::Difference` uses the differences of neighbouring points, so the same `lambda` smooths less on a finer grid: in an example with `lambda = 1`, β(0.5) of `peer` was 0.54 with
     51 points and 0.70 with 201; for `lpeer`, β(0.1) was 0.27 and -0.70. With the new penalty the values are the same within 0.002 and 0.01, also on an uneven grid. Selection of `lambda` by GCV and REML then does not depend on the units of the curves and of t. On an even grid with step h, a `lambda` of `Difference` corresponds to about `lambda * h^3`.
@@ -39,6 +45,8 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Results change: `calinski_harabasz` and `calinski_harabasz_from_distances`, also with `try_`, for labels with unused numbers** (GH #128). Every number up to the largest label counted as a cluster, so the index depended on the numbering: for 7 curves in 3 clusters it was 59.5 with the labels 0, 1 and 2, but 0 with 1, 3 and 6.
+  Now it is 59.5 for both, as in scikit-learn. Labels without gaps keep their bits.
 - **Results change: `scalar_on_shape` with responses that are very small compared with the curves** (GH #174), below about 1e-15 times the square root of the size of the curves. β was not normalised to 1 there: its norm was 2e-5 for responses of 1e-20, and 0 for responses of 1e-200 or 1e160. Now β and the fit are the same in all units, for
   the index methods `Polynomial` and `NadarayaWatson`. Results for other data keep their bits.
 - **`fosr` with a very large penalty** (GH #173). **Results change if `lambda` is more than 1e6 times an eigenvalue of `Z'Z`** (Z are the centred predictors). There, rounding errors grew with `lambda`: straight lines were off by 7e-5 for 1e12 and by 1 % for 1e15, and for 1e20 the fit failed with a wrong message. Now they are exact up to about 1e-13.

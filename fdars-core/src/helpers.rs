@@ -710,8 +710,11 @@ pub fn try_r_squared(y_true: &[f64], residuals: &[f64]) -> Result<f64, FdarError
 /// Compute adjusted R².
 ///
 /// NaN if there are no observations, the lengths differ or a value is NaN or infinite.
-/// [`try_r_squared_adj`] returns an error instead.
-/// With `p + 1` or fewer observations there is no adjustment and the result is the plain R².
+///
+/// With `p + 1` or fewer observations no degree of freedom is left, the adjusted R² does not exist, and the
+/// result is the plain R², often close to 1. `summary.lm` in R gives NaN there.
+///
+/// [`try_r_squared_adj`] returns an error in all these cases, also with `p + 1` or fewer observations.
 pub fn r_squared_adj(y_true: &[f64], residuals: &[f64], p: usize) -> f64 {
     let n = y_true.len();
     let r2 = r_squared(y_true, residuals);
@@ -721,13 +724,28 @@ pub fn r_squared_adj(y_true: &[f64], residuals: &[f64], p: usize) -> f64 {
     1.0 - (1.0 - r2) * (n - 1) as f64 / (n - p - 1) as f64
 }
 
-/// Fallible counterpart of [`r_squared_adj`]: same result on valid input.
+/// Fallible counterpart of [`r_squared_adj`]: same result on valid input. Too few observations for `p`
+/// predictors are an error here, not the plain R².
 ///
 /// # Errors
 ///
 /// [`FdarError::InvalidDimension`] if `y_true` is empty or the lengths differ, and
 /// [`FdarError::InvalidParameter`] if a value is not finite or there are at most
 /// `p + 1` observations.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::helpers::{r_squared_adj, try_r_squared_adj};
+///
+/// let y = [1.0, 2.0, 3.0, 4.0, 5.0];
+/// let residuals = [0.5, -0.5, 0.0, -0.5, 0.5];
+/// // R² = 1 - 1 / 10. With one predictor the adjusted value is 1 - 0.1 * 4 / 3.
+/// assert!((try_r_squared_adj(&y, &residuals, 1).unwrap() - (1.0 - 0.4 / 3.0)).abs() < 1e-12);
+/// // Five observations are too few for four predictors.
+/// assert!(try_r_squared_adj(&y, &residuals, 4).is_err());
+/// assert!((r_squared_adj(&y, &residuals, 4) - 0.9).abs() < 1e-12);
+/// ```
 pub fn try_r_squared_adj(y_true: &[f64], residuals: &[f64], p: usize) -> Result<f64, FdarError> {
     check_residuals(y_true, residuals)?;
     if y_true.len() <= p + 1 {

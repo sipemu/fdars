@@ -6,7 +6,7 @@
 //! `data_ori`; `data_obj` is accepted for signature uniformity with the other depth
 //! measures and must share the sample's grid.
 
-use super::checks::check_ordered_pair;
+use super::checks::{check_ordered_pair, check_self_depth};
 use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
@@ -140,6 +140,31 @@ pub(crate) fn extremal_depth_1d(
 ///
 /// The 2D path never diverged from the 1D one, so both [`Dim`] arms forward to
 /// `extremal_depth_1d`. The `dim` argument makes caller intent explicit.
+///
+/// # Only `data_ori` counts
+///
+/// The result has one depth for each curve of `data_ori` within its own sample. `data_obj` only has to be on the
+/// same grid without NaN; **other curves in `data_obj` do not change the result, and their depths are not computed**.
+/// Pass the same matrix twice, or use [`functional_depth`](crate::depth::functional_depth), which takes it once.
+/// [`try_extremal_depth`] returns an error if the two differ. The R functions in fdaoutlier take a single matrix.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] if a matrix is empty, the grids differ or there are too few curves, and
+/// [`FdarError::InvalidParameter`] for NaN.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::extremal_depth;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // Constant curves 0, 1, 2, 3 and 9: the ranks count, and the curve in the middle is the deepest.
+/// let x = [0.0, 1.0, 2.0, 3.0, 9.0];
+/// let data = FdMatrix::from_column_major(x.repeat(4), 5, 4).unwrap();
+/// let depth = extremal_depth(&data, &data, Dim::One).unwrap();
+/// assert_eq!(depth, [0.2, 0.6, 1.0, 0.8, 0.4]);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn extremal_depth(
     data_obj: &FdMatrix,
@@ -149,6 +174,37 @@ pub fn extremal_depth(
     match dim {
         Dim::One | Dim::Two => extremal_depth_1d(data_obj, data_ori),
     }
+}
+
+/// [`extremal_depth`] that notices other curves in `data_obj`: same result if both matrices are the same, an error if not.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidDimension`] or [`FdarError::InvalidParameter`] if `data_obj` differs from `data_ori`, and
+/// the errors of [`extremal_depth`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{extremal_depth, try_extremal_depth};
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// let data = FdMatrix::from_column_major([0.0, 1.0, 2.0, 3.0].repeat(5), 4, 5).unwrap();
+/// let depth = try_extremal_depth(&data, &data, Dim::One).unwrap();
+/// assert_eq!(depth, extremal_depth(&data, &data, Dim::One).unwrap());
+///
+/// // The depth of a new curve within the sample is not what this depth computes.
+/// let new_curve = FdMatrix::from_column_major(vec![1.5; 5], 1, 5).unwrap();
+/// assert!(try_extremal_depth(&new_curve, &data, Dim::One).is_err());
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn try_extremal_depth(
+    data_obj: &FdMatrix,
+    data_ori: &FdMatrix,
+    dim: Dim,
+) -> Result<Vec<f64>, FdarError> {
+    check_self_depth(data_obj, data_ori)?;
+    extremal_depth(data_obj, data_ori, dim)
 }
 
 #[cfg(test)]

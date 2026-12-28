@@ -25,6 +25,28 @@
 //! - [`conformal_elastic_logistic`] — Elastic logistic regression
 //! - [`conformal_generic_classification`] — Any [`FpcPredictor`](crate::explain_generic::FpcPredictor) model
 //! - [`cv_conformal_classification`] — Cross-conformal (CV+) with closure
+//!
+//! # Small calibration sets
+//!
+//! A bound for the coverage `1 - alpha` is the `k`-th smallest of the `n_cal` calibration scores, with
+//! `k = ⌈(n_cal + 1) (1 - alpha)⌉`. If `k > n_cal`, that is with fewer than `1 / alpha - 1` calibration curves
+//! (9 for 90 %, 19 for 95 %), no finite bound has this coverage. [`conformal_rank`] gives `k` or an error. What the
+//! functions do then:
+//!
+//! - All functions of this module with a calibration set or folds: `residual_quantile` or `score_quantile` is
+//!   infinite, the intervals are infinite, and the prediction sets hold all classes. This is honest, but says
+//!   nothing. The field `coverage` is 1 there.
+//! - [`jackknife_plus_regression`]: with fewer than `2 / alpha - 1` curves the lower bound is `-∞`, but the upper
+//!   one is the largest value, for which the guarantee does not hold. [`jackknife_plus_regression_strict`] returns
+//!   an error.
+//! - [`conformal_prediction_band`](crate::tolerance::conformal_prediction_band) and
+//!   [`conformal_prediction_residuals`](crate::explain::conformal_prediction_residuals) use the largest score; the
+//!   guarantee does not hold.
+//!   [`conformal_prediction_band_strict`](crate::tolerance::conformal_prediction_band_strict) and
+//!   [`conformal_prediction_residuals_strict`](crate::explain::conformal_prediction_residuals_strict) return an error.
+//! - The functions for partially observed curves return an error.
+//!
+//! The default [`ConformalConfig`] (`cal_fraction` 0.25, `alpha` 0.1) needs 34 curves.
 
 use crate::error::FdarError;
 use crate::linalg::check_finite_input;
@@ -77,7 +99,8 @@ pub struct ConformalRegressionResult {
     pub lower: Vec<f64>,
     /// Upper bounds of prediction intervals.
     pub upper: Vec<f64>,
-    /// Quantile of calibration residuals.
+    /// Quantile of calibration residuals. Infinite if there are too few of them for the coverage,
+    /// see [`conformal_rank`].
     pub residual_quantile: f64,
     /// Empirical coverage on calibration set.
     pub coverage: f64,
@@ -103,7 +126,8 @@ pub struct ConformalClassificationResult {
     pub coverage: f64,
     /// Non-conformity scores on calibration set.
     pub calibration_scores: Vec<f64>,
-    /// Quantile of calibration scores.
+    /// Quantile of calibration scores. Infinite if there are too few of them for the coverage,
+    /// see [`conformal_rank`].
     pub score_quantile: f64,
     /// Method used.
     pub method: ConformalMethod,
@@ -161,6 +185,52 @@ pub(super) fn conformal_split(n: usize, cal_fraction: f64, seed: u64) -> (Vec<us
     let proper_idx = all_idx[..n_proper].to_vec();
     let cal_idx = all_idx[n_proper..].to_vec();
     (proper_idx, cal_idx)
+}
+
+/// Rank of the calibration score that bounds a conformal prediction: `k = ⌈(n_cal + 1) (1 - alpha)⌉`.
+///
+/// The `k`-th smallest of `n_cal` calibration scores covers a new score with a probability of at least `1 - alpha`
+/// if all are exchangeable. Use it to see if a calibration set is large enough, before a fit or with
+/// `calibration_scores.len()` of a result.
+///
+/// # Errors
+///
+/// [`FdarError::InvalidParameter`] if `alpha` is not in (0, 1), and [`FdarError::InvalidDimension`] if
+/// `k > n_cal`: then no finite bound has this coverage. The message says how many curves are needed.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::conformal::conformal_rank;
+///
+/// // For 90 %, the largest of 9 scores or the 18th of 19.
+/// assert_eq!(conformal_rank(9, 0.1).unwrap(), 9);
+/// assert_eq!(conformal_rank(19, 0.1).unwrap(), 18);
+/// // The largest of 8 scores covers a new one with probability 8/9 only.
+/// assert!(conformal_rank(8, 0.1).is_err());
+/// ```
+pub fn conformal_rank(n_cal: usize, alpha: f64) -> Result<usize, FdarError> {
+    if !(alpha > 0.0 && alpha < 1.0) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "alpha",
+            message: format!("must be in (0, 1), got {alpha}"),
+        });
+    }
+    // Without the last digits, so that rounding does not lift an integer to the next one.
+    let ceil = |x: f64| (x * (1.0 - 4.0 * f64::EPSILON)).ceil() as usize;
+    let k = ceil((n_cal as f64 + 1.0) * (1.0 - alpha)).max(1);
+    if k <= n_cal {
+        return Ok(k);
+    }
+    Err(FdarError::InvalidDimension {
+        parameter: "data",
+        expected: format!(
+            "at least {} calibration curves for a coverage of {}",
+            ceil(1.0 / alpha - 1.0).max(1),
+            1.0 - alpha
+        ),
+        actual: format!("{n_cal} calibration curves"),
+    })
 }
 
 /// Reject NaN calibration scores. `rows` are the rows of the data they belong to.
@@ -479,7 +549,10 @@ pub use classification::{
     conformal_classif, conformal_classif_with_argvals, conformal_elastic_logistic,
     conformal_logistic, conformal_logistic_with_argvals,
 };
-pub use cv::{cv_conformal_classification, cv_conformal_regression, jackknife_plus_regression};
+pub use cv::{
+    cv_conformal_classification, cv_conformal_regression, jackknife_plus_regression,
+    jackknife_plus_regression_strict,
+};
 pub use elastic::{
     conformal_elastic_pcr, conformal_elastic_pcr_with_config, conformal_elastic_regression,
     conformal_elastic_regression_with_config,

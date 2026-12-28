@@ -75,6 +75,22 @@ fn check_distances(dist_mat: &FdMatrix) -> Result<(), FdarError> {
 /// Labels a silhouette can use: every value but the one that marks a missing label.
 const SILHOUETTE_LABELS: usize = crate::new_data::NO_LABEL;
 
+/// Silhouette of a curve that is alone in its cluster.
+///
+/// It has no mean distance to the other curves of its cluster, so the value is a convention. Rousseeuw (1987),
+/// `silhouette_samples` in scikit-learn and `silhouette` in the R package cluster use 0. With 1, clusterings with
+/// many clusters of one curve look better than they are.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum SingletonSilhouette {
+    /// 1, the formula with a mean distance of 0 (0 if the curve is equal to those of the nearest cluster).
+    /// Used by [`silhouette_score`] and [`silhouette_score_from_distances`].
+    #[default]
+    One,
+    /// 0, as in scikit-learn and R.
+    Zero,
+}
+
 /// Result of k-means clustering.
 #[derive(Debug, Clone, PartialEq)]
 #[non_exhaustive]
@@ -304,6 +320,14 @@ fn cluster_member_indices(cluster: &[usize], k: usize) -> Vec<Vec<usize>> {
         indices[c].push(i);
     }
     indices
+}
+
+/// Number of labels that occur. A label without members is not a cluster.
+fn n_used_labels(cluster: &[usize]) -> usize {
+    let mut labels = cluster.to_vec();
+    labels.sort_unstable();
+    labels.dedup();
+    labels.len()
 }
 
 /// Assign each curve to its nearest center, returning cluster indices.
@@ -895,6 +919,11 @@ pub fn fuzzy_cmeans_fd(
 
 /// Compute silhouette score for clustering result.
 ///
+/// # Clusters of one curve
+///
+/// A curve that is alone in its cluster has the score 1 here, but 0 in scikit-learn and R.
+/// [`silhouette_score_with`] has an option for this.
+///
 /// # Invalid input
 ///
 /// Every score is NaN if `argvals` is not an increasing grid with one point per column or
@@ -930,7 +959,7 @@ pub fn silhouette_score(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> 
     {
         return vec![f64::NAN; n];
     }
-    silhouette_core(data, argvals, cluster)
+    silhouette_core(data, argvals, cluster, SingletonSilhouette::One)
 }
 
 /// Fallible counterpart of [`silhouette_score`]: same result on valid input, an error for all other input.
@@ -961,13 +990,49 @@ pub fn try_silhouette_score(
     argvals: &[f64],
     cluster: &[usize],
 ) -> Result<Vec<f64>, FdarError> {
+    silhouette_score_with(data, argvals, cluster, SingletonSilhouette::One)
+}
+
+/// [`try_silhouette_score`] with a choice for the curves that are alone in their cluster.
+///
+/// # Errors
+///
+/// Those of [`try_silhouette_score`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::clustering::{silhouette_score_with, SingletonSilhouette};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// // Constant curves 0, 1 and 5 on two points. The last one is a cluster of its own.
+/// let data = FdMatrix::from_column_major(vec![0.0, 1.0, 5.0, 0.0, 1.0, 5.0], 3, 2).unwrap();
+/// let score = silhouette_score_with(&data, &[0.0, 1.0], &[0, 0, 1], SingletonSilhouette::Zero).unwrap();
+/// // silhouette_samples of scikit-learn gives 0.8, 0.75 and 0.
+/// assert!((score[0] - 0.8).abs() < 1e-12 && (score[1] - 0.75).abs() < 1e-12);
+/// assert_eq!(score[2], 0.0);
+/// let score = silhouette_score_with(&data, &[0.0, 1.0], &[0, 0, 1], SingletonSilhouette::One).unwrap();
+/// assert_eq!(score[2], 1.0);
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn silhouette_score_with(
+    data: &FdMatrix,
+    argvals: &[f64],
+    cluster: &[usize],
+    singleton: SingletonSilhouette,
+) -> Result<Vec<f64>, FdarError> {
     check_not_empty(data, "data")?;
     check_curves(data, argvals)?;
     check_labels(cluster, data.nrows(), SILHOUETTE_LABELS)?;
-    Ok(silhouette_core(data, argvals, cluster))
+    Ok(silhouette_core(data, argvals, cluster, singleton))
 }
 
-fn silhouette_core(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> Vec<f64> {
+fn silhouette_core(
+    data: &FdMatrix,
+    argvals: &[f64],
+    cluster: &[usize],
+    singleton: SingletonSilhouette,
+) -> Vec<f64> {
     let n = data.nrows();
     let m = data.ncols();
 
@@ -987,6 +1052,9 @@ fn silhouette_core(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> Vec<f
                 .copied()
                 .filter(|&j| j != i)
                 .collect();
+            if same_indices.is_empty() && singleton == SingletonSilhouette::Zero {
+                return 0.0;
+            }
             let a_i = mean_cluster_distance(curve_i, &curves, m, &same_indices, &weights);
 
             let mut b_i = f64::INFINITY;
@@ -1020,6 +1088,13 @@ fn silhouette_core(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> Vec<f
 ///
 /// Works with any distance matrix (elastic, DTW, Lp, or custom).
 ///
+/// # Clusters of one curve
+///
+/// A curve that is alone in its cluster has the score 1 here, but 0 in scikit-learn and R.
+/// [`silhouette_score_from_distances_with`] has an option for this.
+///
+/// # Invalid input
+///
 /// Every score is NaN if the matrix is not square, a distance is NaN or infinite, or `cluster`
 /// has the wrong length or a label `usize::MAX` (no label).
 /// [`try_silhouette_score_from_distances`] returns an error instead. With a single cluster every
@@ -1030,7 +1105,7 @@ pub fn silhouette_score_from_distances(dist_mat: &FdMatrix, cluster: &[usize]) -
     if check_distances(dist_mat).is_err() || check_labels(cluster, n, SILHOUETTE_LABELS).is_err() {
         return vec![f64::NAN; n];
     }
-    silhouette_from_distances_core(dist_mat, cluster)
+    silhouette_from_distances_core(dist_mat, cluster, SingletonSilhouette::One)
 }
 
 /// Fallible counterpart of [`silhouette_score_from_distances`]: same result on valid input, an error for all other input.
@@ -1060,13 +1135,46 @@ pub fn try_silhouette_score_from_distances(
     dist_mat: &FdMatrix,
     cluster: &[usize],
 ) -> Result<Vec<f64>, FdarError> {
+    silhouette_score_from_distances_with(dist_mat, cluster, SingletonSilhouette::One)
+}
+
+/// [`try_silhouette_score_from_distances`] with a choice for the observations that are alone in their cluster.
+///
+/// # Errors
+///
+/// Those of [`try_silhouette_score_from_distances`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::clustering::{silhouette_score_from_distances_with, SingletonSilhouette};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// // Distances between the points 0, 1 and 5. The last one is a cluster of its own.
+/// let d = vec![0.0, 1.0, 5.0, 1.0, 0.0, 4.0, 5.0, 4.0, 0.0];
+/// let d = FdMatrix::from_column_major(d, 3, 3).unwrap();
+/// let score = silhouette_score_from_distances_with(&d, &[0, 0, 1], SingletonSilhouette::Zero).unwrap();
+/// // silhouette_samples of scikit-learn gives 0.8, 0.75 and 0.
+/// assert!((score[0] - 0.8).abs() < 1e-12 && (score[1] - 0.75).abs() < 1e-12);
+/// assert_eq!(score[2], 0.0);
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn silhouette_score_from_distances_with(
+    dist_mat: &FdMatrix,
+    cluster: &[usize],
+    singleton: SingletonSilhouette,
+) -> Result<Vec<f64>, FdarError> {
     check_not_empty(dist_mat, "dist_mat")?;
     check_distances(dist_mat)?;
     check_labels(cluster, dist_mat.nrows(), SILHOUETTE_LABELS)?;
-    Ok(silhouette_from_distances_core(dist_mat, cluster))
+    Ok(silhouette_from_distances_core(dist_mat, cluster, singleton))
 }
 
-fn silhouette_from_distances_core(dist_mat: &FdMatrix, cluster: &[usize]) -> Vec<f64> {
+fn silhouette_from_distances_core(
+    dist_mat: &FdMatrix,
+    cluster: &[usize],
+    singleton: SingletonSilhouette,
+) -> Vec<f64> {
     let n = dist_mat.nrows();
     let k = cluster.iter().copied().max().unwrap_or(0) + 1;
     let members = cluster_member_indices(cluster, k);
@@ -1081,6 +1189,9 @@ fn silhouette_from_distances_core(dist_mat: &FdMatrix, cluster: &[usize]) -> Vec
                 .copied()
                 .filter(|&j| j != i)
                 .collect();
+            if same.is_empty() && singleton == SingletonSilhouette::Zero {
+                return 0.0;
+            }
             let a_i = if same.is_empty() {
                 0.0
             } else {
@@ -1112,6 +1223,9 @@ fn silhouette_from_distances_core(dist_mat: &FdMatrix, cluster: &[usize]) -> Vec
 }
 
 /// Compute Calinski-Harabasz index for clustering result.
+///
+/// Only labels that occur count as clusters, as in scikit-learn. The index does not depend on the numbers of
+/// the clusters.
 ///
 /// The index is 0 for empty `data` and for a single cluster. It is NaN if `argvals` is not an
 /// increasing grid with one point per column or repeats a point so that it has no valid integration weights, `data` has a NaN or infinite value, or `cluster`
@@ -1166,20 +1280,23 @@ fn ch_core(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> f64 {
     let weights = fpca_weights(argvals);
     let curves = data.to_row_major();
 
-    let k = cluster.iter().copied().max().unwrap_or(0) + 1;
+    let k = n_used_labels(cluster);
     if k < 2 {
         return 0.0;
     }
 
-    let (centers, global_mean, counts) = compute_centers_and_global_mean(&curves, n, m, cluster, k);
+    // Centers of all label numbers. The unused ones have no weight.
+    let n_labels = cluster.iter().copied().max().unwrap_or(0) + 1;
+    let (centers, global_mean, counts) =
+        compute_centers_and_global_mean(&curves, n, m, cluster, n_labels);
 
     let mut bgss = 0.0;
-    for c in 0..k {
+    for c in (0..n_labels).filter(|&c| counts[c] > 0) {
         let dist = l2_distance(&centers[c * m..(c + 1) * m], &global_mean, &weights);
         bgss += counts[c] as f64 * dist * dist;
     }
 
-    let wgss_vec = compute_within_ss(&curves, n, m, &centers, cluster, k, &weights);
+    let wgss_vec = compute_within_ss(&curves, n, m, &centers, cluster, n_labels, &weights);
     let wgss: f64 = wgss_vec.iter().sum();
 
     if wgss < NUMERICAL_EPS {
@@ -1192,7 +1309,9 @@ fn ch_core(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> f64 {
 /// Calinski-Harabasz index from a precomputed distance matrix.
 ///
 /// Uses the distance-based formulation: CH = [B/(k-1)] / [W/(n-k)]
-/// where B = total between-cluster distance, W = total within-cluster distance.
+/// where B = sum of the squared distances between observations of different clusters, W = the same within the
+/// clusters, and k = number of labels that occur. The sums are not divided by the sizes of the clusters, so the value differs from that
+/// of [`calinski_harabasz`], also for the L2 distances of the same curves.
 ///
 /// The index is 0 for an empty matrix, a single cluster or clusters of one observation each. It
 /// is NaN if the matrix is not square, a distance is NaN or infinite, or `cluster` has the wrong
@@ -1242,7 +1361,7 @@ pub fn try_calinski_harabasz_from_distances(
 
 fn ch_from_distances_core(dist_mat: &FdMatrix, cluster: &[usize]) -> f64 {
     let n = dist_mat.nrows();
-    let k = cluster.iter().copied().max().unwrap_or(0) + 1;
+    let k = n_used_labels(cluster);
     if k < 2 || n <= k {
         return 0.0;
     }
@@ -1253,9 +1372,10 @@ fn ch_from_distances_core(dist_mat: &FdMatrix, cluster: &[usize]) -> f64 {
         .sum::<f64>();
 
     // Within-cluster dispersion
-    let members = cluster_member_indices(cluster, k);
+    let n_labels = cluster.iter().copied().max().unwrap_or(0) + 1;
+    let members = cluster_member_indices(cluster, n_labels);
     let mut within = 0.0;
-    for c in 0..k {
+    for c in 0..n_labels {
         let nc = members[c].len();
         if nc < 2 {
             continue;
