@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-27T22:25:52.604Z"
+last_updated: "2026-12-28T00:01:29.884Z"
 last_activity: 2026-12-27
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 512c91746e80c022086638adcfe6f5ba69271042
+state_head: 102a3866d2b06dcb99ea08f5b3f1c0d87c2474b6
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-27 - Completed quick task 261227-vkm: GH #174: elastic_logistic reaches its minimum on any grid and unit, small curves keep their beta, lambda that is not finite is an error, prominences below a range of 1e-15
+Last activity: 2026-12-28 - Completed quick task 261227-wzj: GH #146, #148, #149: steep densities come back from the lqd transform, equal weights as an option in wcr, checks of grids, weights and distances; quantile functions of #146 open
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -282,6 +282,7 @@ Decisions relevant to current work (v0.47.0):
 | 261227-gj2 | GH #143 and #173: derivatives on uneven grids, elastic methods in any unit of time, penalty axes and GCV of fosr_2d | 2026-12-27 | 4611c5b6 | [261227-gj2-gh-143-elastic-accuracy-and-gh-173-fosr-](./quick/261227-gj2-gh-143-elastic-accuracy-and-gh-173-fosr-/) |
 | 261227-tlq | GH #144 and two items of #174: flat-topped peaks, false inflections, place and prominence of peaks in detect_peaks, warps from small psi, lambda that is not finite | 2026-12-27 | 17c7f2e2 | [261227-tlq-gh-144-flat-topped-peaks-and-false-infle](./quick/261227-tlq-gh-144-flat-topped-peaks-and-false-infle/) |
 | 261227-vkm | GH #174: elastic_logistic reaches its minimum on any grid and unit, small curves keep their beta, lambda that is not finite is an error, prominences below a range of 1e-15 | 2026-12-27 | 512c9174 | [261227-vkm-gh-174-elastic-logistic-criterion-small-](./quick/261227-vkm-gh-174-elastic-logistic-criterion-small-/) |
+| 261227-wzj | GH #146, #148, #149: steep densities come back from the lqd transform, equal weights as an option in wcr, checks of grids, weights and distances; quantile functions of #146 open | 2026-12-28 | 102a3866 | [261227-wzj-gh-146-148-149-steep-densities-equal-wei](./quick/261227-wzj-gh-146-148-149-steep-densities-equal-wei/) |
 
 ## Deferred Items
 
