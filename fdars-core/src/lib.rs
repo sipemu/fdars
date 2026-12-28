@@ -571,10 +571,14 @@ pub use explain::{
 pub use classification::{
     fclassif_cv, fclassif_cv_with_config, fclassif_dd, fclassif_kernel, fclassif_knn,
     fclassif_knn_fit, fclassif_knn_fit_with_argvals, fclassif_knn_with_argvals, fclassif_lda,
-    fclassif_lda_fit, fclassif_lda_fit_with_argvals, fclassif_lda_with_argvals, fclassif_qda,
-    fclassif_qda_fit, fclassif_qda_fit_with_argvals, fclassif_qda_with_argvals,
-    kernel_classify_from_distances, knn_classify_from_distances, ClassifCvConfig, ClassifCvResult,
-    ClassifFit, ClassifMethod, ClassifResult,
+    fclassif_lda_fit, fclassif_lda_fit_with_argvals, fclassif_lda_with_argvals,
+    fclassif_naive_bayes, fclassif_naive_bayes_fit, fclassif_naive_bayes_fit_with_argvals,
+    fclassif_naive_bayes_with_argvals, fclassif_qda, fclassif_qda_fit,
+    fclassif_qda_fit_with_argvals, fclassif_qda_with_argvals, fclassif_svm, fclassif_svm_fit,
+    fclassif_svm_fit_with_argvals, fclassif_svm_with_argvals, kernel_classify_from_distances,
+    knn_classify_from_distances, ClassifCvConfig, ClassifCvResult, ClassifFit, ClassifMethod,
+    ClassifResult, NaiveBayesDensity, NaiveBayesModel, SvmConfig, SvmKernel, SvmMachine, SvmModel,
+    SvmScaling,
 };
 
 // Re-export shapelet transform & classification types (finalized public surface)

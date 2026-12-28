@@ -46,6 +46,13 @@ This document maps each public regression function to the paper(s) that describe
 | `elastic_logistic` | Logistic regression with alignment (Newton's method, L2 penalty on β) | Tucker et al. (2014) |
 | `scalar_on_shape` | y = h(shape) + g(amplitude) + eps (ScoSh) | Srivastava & Klassen (2016), S10.3 |
 
+## Classification (class ~ X(t))
+
+| Function | Method | Reference |
+|----------|--------|-----------|
+| `fclassif_naive_bayes` | Naive Bayes on FPC scores with normal or kernel densities; bandwidth `bw.nrd0` of R | John & Langley (1995); Silverman (1986) |
+| `fclassif_svm` | C-support vector machine on FPC scores, linear or radial kernel, one against one | Cortes & Vapnik (1995); Fan et al. (2005); Chang & Lin (2011) |
+
 ## Mixed Effects
 
 | Function | Method | Reference |
@@ -77,15 +84,19 @@ This document maps each public regression function to the paper(s) that describe
 
 - Aneiros-Pérez, G. & Vieu, P. (2006). Semi-functional partial linear regression. *Statistics & Probability Letters*, 76(11), 1102--1110. [doi:10.1016/j.spl.2005.12.007](https://doi.org/10.1016/j.spl.2005.12.007)
 - Breslow, N. (1974). Covariance analysis of censored survival data. *Biometrics*, 30(1), 89--99. [doi:10.2307/2529620](https://doi.org/10.2307/2529620)
+- Chang, C.-C. & Lin, C.-J. (2011). LIBSVM: A library for support vector machines. *ACM Transactions on Intelligent Systems and Technology*, 2(3), 27. [doi:10.1145/1961189.1961199](https://doi.org/10.1145/1961189.1961199)
 - Chernozhukov, V., Fernández-Val, I. & Galichon, A. (2010). Quantile and probability curves without crossing. *Econometrica*, 78(3), 1093--1125. [doi:10.3982/ECTA7880](https://doi.org/10.3982/ECTA7880)
+- Cortes, C. & Vapnik, V. (1995). Support-vector networks. *Machine Learning*, 20(3), 273--297. [doi:10.1007/BF00994018](https://doi.org/10.1007/BF00994018)
 - Cox, D. R. (1972). Regression models and life-tables. *Journal of the Royal Statistical Society, Series B*, 34(2), 187--202. [doi:10.1111/j.2517-6161.1972.tb00899.x](https://doi.org/10.1111/j.2517-6161.1972.tb00899.x)
 - Cuevas, A., Febrero, M. & Fraiman, R. (2004). An ANOVA test for functional data. *Computational Statistics & Data Analysis*, 47(1), 111--122. [doi:10.1016/j.csda.2003.10.021](https://doi.org/10.1016/j.csda.2003.10.021)
 - Efron, B. (1977). The efficiency of Cox's likelihood function for censored data. *Journal of the American Statistical Association*, 72(359), 557--565. [doi:10.1080/01621459.1977.10480613](https://doi.org/10.1080/01621459.1977.10480613)
+- Fan, R.-E., Chen, P.-H. & Lin, C.-J. (2005). Working set selection using second order information for training support vector machines. *Journal of Machine Learning Research*, 6, 1889--1918.
 - Febrero-Bande, M. & Oviedo de la Fuente, M. (2012). Statistical Computing in Functional Data Analysis: The R Package fda.usc. *Journal of Statistical Software*, 51(4), 1--28. [doi:10.18637/jss.v051.i04](https://doi.org/10.18637/jss.v051.i04)
 - Ferraty, F. & Vieu, P. (2006). *Nonparametric Functional Data Analysis*. Springer. [doi:10.1007/0-387-36620-2](https://doi.org/10.1007/0-387-36620-2)
 - Hoerl, A. E. & Kennard, R. W. (1970). Ridge regression: biased estimation for nonorthogonal problems. *Technometrics*, 12(1), 55--67. [doi:10.1080/00401706.1970.10488634](https://doi.org/10.1080/00401706.1970.10488634)
 - Green, P. J. & Silverman, B. W. (1994). *Nonparametric Regression and Generalized Linear Models: A Roughness Penalty Approach*. Chapman & Hall.
 - Ivanescu, A. E., Staicu, A.-M., Scheipl, F. & Greven, S. (2015). Penalized function-on-function regression. *Computational Statistics*, 30(2), 539--568. [doi:10.1007/s00180-014-0548-4](https://doi.org/10.1007/s00180-014-0548-4)
+- John, G. H. & Langley, P. (1995). Estimating continuous distributions in Bayesian classifiers. *Proceedings of the 11th Conference on Uncertainty in Artificial Intelligence*, 338--345.
 - Kaiser, H. F. (1958). The varimax criterion for analytic rotation in factor analysis. *Psychometrika*, 23(3), 187--200. [doi:10.1007/BF02289233](https://doi.org/10.1007/BF02289233)
 - Koenker, R. & Bassett, G. (1978). Regression quantiles. *Econometrica*, 46(1), 33--50. [doi:10.2307/1913643](https://doi.org/10.2307/1913643)
 - Koenker, R. & d'Orey, V. (1987). Algorithm AS 229: Computing regression quantiles. *Applied Statistics*, 36(3), 383--393. [doi:10.2307/2347802](https://doi.org/10.2307/2347802)
@@ -93,6 +104,7 @@ This document maps each public regression function to the paper(s) that describe
 - Preda, C. & Saporta, G. (2005). PLS regression on a stochastic process. *Computational Statistics & Data Analysis*, 48(1), 149--158. [doi:10.1016/j.csda.2003.10.003](https://doi.org/10.1016/j.csda.2003.10.003)
 - Ramsay, J. O. & Silverman, B. W. (2005). *Functional Data Analysis*, 2nd ed. Springer. [doi:10.1007/b98888](https://doi.org/10.1007/b98888)
 - Scheipl, F., Staicu, A.-M. & Greven, S. (2015). Functional additive mixed models. *Journal of Computational and Graphical Statistics*, 24(2), 477--501. [doi:10.1080/10618600.2014.901914](https://doi.org/10.1080/10618600.2014.901914)
+- Silverman, B. W. (1986). *Density Estimation for Statistics and Data Analysis*. Chapman & Hall.
 - Srivastava, A. & Klassen, E. P. (2016). *Functional and Shape Data Analysis*. Springer. [doi:10.1007/978-1-4939-4020-2](https://doi.org/10.1007/978-1-4939-4020-2)
 - Tucker, J. D., Wu, W. & Srivastava, A. (2013). Generative models for functional data using phase and amplitude separation. *Computational Statistics & Data Analysis*, 61, 50--66. [doi:10.1016/j.csda.2012.11.015](https://doi.org/10.1016/j.csda.2012.11.015)
 - Tucker, J. D., Wu, W. & Srivastava, A. (2014). Analysis of proteomics data: Bayesian alignment of functions. *Electronic Journal of Statistics*, 8(2), 1769--1797. [doi:10.1214/14-EJS937](https://doi.org/10.1214/14-EJS937)

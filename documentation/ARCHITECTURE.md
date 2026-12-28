@@ -230,7 +230,7 @@ all public items. Single-file modules are standalone `.rs` files.
 
 | Module | Path | Description |
 |--------|------|-------------|
-| `classification` | `src/classification/` | LDA, QDA, kNN, kernel, DD classifiers; CV; `ClassifFit` / `ClassifResult` |
+| `classification` | `src/classification/` | LDA, QDA, kNN, kernel, DD, naive Bayes (`fclassif_naive_bayes`) and support vector machine (`fclassif_svm`) classifiers; CV; `ClassifFit` / `ClassifResult` |
 | `shapelet` | `src/shapelet/` | Shapelet discovery, transform, and shapelet-based classification |
 
 ### Depth Measures
@@ -385,6 +385,7 @@ Complex algorithms accept a configuration struct rather than a long parameter li
 | `StlConfig` | `seasonal/stl` |
 | `GmmClusterConfig` | `gmm` |
 | `ClassifCvConfig` | `classification/cv` |
+| `SvmConfig` | `classification/svm` |
 | `ConformalConfig` | `conformal` |
 | `KShapeConfig` | `kshape` |
 | `ShapeletDiscoveryConfig`, `ShapeletClassifierConfig` | `shapelet` |
@@ -423,7 +424,7 @@ fdars-core/
 │   ├── alignment/      Elastic registration, Karcher mean, diagnostics (18 files)
 │   ├── basis/          Basis systems: B-spline, Fourier, P-spline, etc. (13 files)
 │   ├── boosting_regression/ Boosting + Bayesian FOSR (6 files)
-│   ├── classification/ LDA, QDA, kNN, kernel, DD (9 files)
+│   ├── classification/ LDA, QDA, kNN, kernel, DD, naive Bayes, SVM (12 files)
 │   ├── conformal/      Conformal prediction and anomaly detection (9 files)
 │   ├── depth/          Depth measures (14 files)
 │   ├── detrend/        Detrending methods (9 files)

@@ -30,7 +30,7 @@ High-performance Functional Data Analysis tools implemented in Rust, with Python
 | **Core** | Simulation (KL expansion, GP with 8 kernels), functional operations, smoothing (NW, local polynomial, k-NN), spline interpolation, basis representations (B-spline, Fourier, P-spline) |
 | **Descriptive** | 8 depth measures + streaming online depth, functional summary statistics (variance, std, covariance, depth-based median, trimmed mean), 12 distance metrics (Lp, DTW, elastic, semimetrics, KL), LRT outlier detection |
 | **Regression** | Scalar-on-function (FPC, kernel, logistic, robust), function-on-scalar (FOSR, 2D FOSR, FANOVA), FPCA, PLS, ridge, mixed effects; wavelet-domain regressors (`wcr`: PCR/PLS in wavelet space, `wnet`: elastic-net) |
-| **Classification** | LDA, QDA, k-NN, kernel, DD-classifier, conformal prediction sets; k-means, fuzzy c-means, GMM |
+| **Classification** | LDA, QDA, k-NN, kernel, DD-classifier, naive Bayes, SVM, conformal prediction sets; k-means, fuzzy c-means, GMM |
 | **Elastic Alignment** | SRSF/DP alignment, Karcher mean (1-D/N-D), TSRVF, Bayesian (pCN MCMC), closed curves, transfer alignment, partial matching, multi-resolution, generative models, geodesics, FPNS, lambda CV, peak persistence |
 | **Elastic Robust** | Karcher median, trimmed mean, SRVF outlier detection, elastic depth, shape CIs, diagnostics, warp statistics, phase box plots, shape analysis |
 | **Elastic Models** | Elastic FPCA (vertical/horizontal/joint), jfPCA fit/transform seam (`jfpca_fit`/`JfpcaModel`/`.transform()`), elastic regression, PCR, logistic, scalar-on-shape (ScoSh), changepoint detection, elastic clustering |

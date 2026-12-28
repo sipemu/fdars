@@ -27,7 +27,7 @@ fdars/
 │   │   ├── fdata.rs        # Functional data operations (mean, derivative, norm)
 │   │   ├── test_helpers.rs # Shared test utilities (uniform_grid); cfg(test) only
 │   │   ├── alignment/      # Elastic registration and shape analysis
-│   │   ├── classification/ # LDA, QDA, kNN, kernel, DD classifiers
+│   │   ├── classification/ # LDA, QDA, kNN, kernel, DD, naive Bayes, SVM classifiers
 │   │   ├── depth/          # Fraiman-Muniz, modal, band, projection depth
 │   │   ├── elastic_*/      # Elastic regression, FPCA, changepoint, explain, PFI
 │   │   ├── explain/        # Model interpretation: PDP, SHAP, LIME, ALE, importance

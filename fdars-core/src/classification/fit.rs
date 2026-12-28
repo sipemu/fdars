@@ -5,17 +5,18 @@ use crate::explain_generic::{FpcPredictor, TaskType};
 use crate::grid::unit_grid;
 use crate::matrix::FdMatrix;
 
+use super::cv::cross_validate;
 use super::knn::knn_predict_loo;
 use super::lda::{lda_params, lda_predict};
+use super::naive_bayes::{NaiveBayesDensity, NaiveBayesModel};
 use super::qda::{build_qda_params, qda_predict};
+use super::svm::{SvmConfig, SvmModel};
 use super::{
     append_scalar_covariates, build_feature_matrix, check_class_covariates, compute_accuracy,
     confusion_matrix, covariate_count, factor_covariance, feature_ridges, remap_labels,
     ClassifCvResult, ClassifResult,
 };
 use crate::linalg::mahalanobis_sq;
-
-use super::cv::fclassif_cv;
 
 /// Classification method with stored parameters for prediction.
 ///
@@ -47,6 +48,10 @@ pub enum ClassifMethod {
         k: usize,
         n_classes: usize,
     },
+    /// Naive Bayes.
+    NaiveBayes(NaiveBayesModel),
+    /// Support vector machine.
+    Svm(SvmModel),
 }
 
 /// A fitted classification model that retains FPCA components for explainability.
@@ -474,16 +479,9 @@ impl FpcPredictor for ClassifFit {
     }
 
     fn task_type(&self) -> TaskType {
-        match &self.method {
-            ClassifMethod::Lda { n_classes, .. }
-            | ClassifMethod::Qda { n_classes, .. }
-            | ClassifMethod::Knn { n_classes, .. } => {
-                if *n_classes == 2 {
-                    TaskType::BinaryClassification
-                } else {
-                    TaskType::MulticlassClassification(*n_classes)
-                }
-            }
+        match self.method.n_classes() {
+            2 => TaskType::BinaryClassification,
+            g => TaskType::MulticlassClassification(g),
         }
     }
 
@@ -538,11 +536,23 @@ impl FpcPredictor for ClassifFit {
                 k,
                 n_classes,
             } => knn_predict_one(features, training_scores, training_labels, *k, *n_classes),
+            ClassifMethod::NaiveBayes(model) => probability_or_class(&model.posterior(features)),
+            ClassifMethod::Svm(model) => probability_or_class(&model.vote_shares(features)),
         }
     }
 }
 
 impl ClassifMethod {
+    fn n_classes(&self) -> usize {
+        match self {
+            Self::Lda { n_classes, .. }
+            | Self::Qda { n_classes, .. }
+            | Self::Knn { n_classes, .. } => *n_classes,
+            Self::NaiveBayes(model) => model.priors.len(),
+            Self::Svm(model) => model.n_classes,
+        }
+    }
+
     /// Number of features per observation (scores and covariates) that the classifier was trained on.
     fn n_features(&self) -> usize {
         match self {
@@ -552,8 +562,24 @@ impl ClassifMethod {
             Self::Knn {
                 training_scores, ..
             } => training_scores.ncols(),
+            Self::NaiveBayes(model) => model.n_features(),
+            Self::Svm(model) => model.n_features(),
         }
     }
+}
+
+/// Prediction from the probabilities (or shares of votes) of the classes: that of class 1 of two, otherwise the class
+/// with the largest one, the first of several.
+fn probability_or_class(shares: &[f64]) -> f64 {
+    if shares.len() == 2 {
+        return shares[1];
+    }
+    first_largest(shares) as f64
+}
+
+/// Index of the largest value, the first one of several.
+pub(super) fn first_largest(values: &[f64]) -> usize {
+    (1..values.len()).fold(0, |best, c| if values[c] > values[best] { c } else { best })
 }
 
 /// Turn per-class discriminant scores into a single prediction.
@@ -721,11 +747,18 @@ pub(crate) fn classif_predict_probs(fit: &ClassifFit, features: &FdMatrix) -> Ve
                 })
                 .collect()
         }
+        ClassifMethod::NaiveBayes(model) => {
+            (0..n).map(|i| model.posterior(&features.row(i))).collect()
+        }
+        // Shares of the votes, as for k-NN.
+        ClassifMethod::Svm(model) => (0..n)
+            .map(|i| model.vote_shares(&features.row(i)))
+            .collect(),
     }
 }
 
 /// Softmax of a vector of log-scores → probabilities.
-fn softmax(scores: &[f64]) -> Vec<f64> {
+pub(super) fn softmax(scores: &[f64]) -> Vec<f64> {
     let max_s = scores.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     let exps: Vec<f64> = scores.iter().map(|&s| (s - max_s).exp()).collect();
     let sum: f64 = exps.iter().sum();
@@ -735,13 +768,13 @@ fn softmax(scores: &[f64]) -> Vec<f64> {
 // ---------------------------------------------------------------------------
 // ─── Config-based API ───────────────────────────────────────────────────────
 
-/// Configuration for [`fclassif_cv`].
+/// Configuration for [`fclassif_cv_with_config`].
 ///
 /// Construct via `ClassifCvConfig::default()`, then assign the fields you need (e.g. `let mut c = ClassifCvConfig::default(); c.field = …;`). This struct is `#[non_exhaustive]`, so external crates cannot build it with a struct literal — not even functional-update `..Default::default()` form.
 #[non_exhaustive]
 #[derive(Debug, Clone, PartialEq)]
 pub struct ClassifCvConfig {
-    /// Classification method name (one of "lda", "qda", "knn", "kernel", "dd").
+    /// Classification method name (one of "lda", "qda", "knn", "kernel", "dd", "naive_bayes", "svm").
     pub method: String,
     /// Number of FPC components (ignored by "kernel" and "dd").
     pub ncomp: usize,
@@ -749,6 +782,10 @@ pub struct ClassifCvConfig {
     pub nfold: usize,
     /// Random seed for fold assignment.
     pub seed: u64,
+    /// Densities for "naive_bayes" (default: normal).
+    pub naive_bayes: NaiveBayesDensity,
+    /// Options for "svm" (default: those of [`SvmConfig`]). Features are scaled with the training curves of a fold.
+    pub svm: SvmConfig,
 }
 
 impl Default for ClassifCvConfig {
@@ -758,24 +795,49 @@ impl Default for ClassifCvConfig {
             ncomp: 3,
             nfold: 5,
             seed: 42,
+            naive_bayes: NaiveBayesDensity::Gaussian,
+            svm: SvmConfig::default(),
         }
     }
 }
 
 /// Cross-validated classification using a configuration struct.
 ///
-/// Equivalent to [`fclassif_cv`] but bundles method parameters in [`ClassifCvConfig`].
+/// Equivalent to [`fclassif_cv`](super::fclassif_cv) but bundles method parameters in [`ClassifCvConfig`], which also
+/// has options for "naive_bayes" and "svm".
 ///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidParameter`] if `config.method` is not one of the names in
-/// [`ClassifCvConfig`], or `config.ncomp` is zero for a method that uses it.
+/// [`ClassifCvConfig`], `config.ncomp` is zero for a method that uses it, or the method is "svm" and a number in
+/// `config.svm` is not positive.
 /// Returns [`FdarError::ComputationFailed`] if the fit of a fold fails.
 /// Returns [`FdarError::InvalidParameter`] if `config.nfold < 2` or `config.nfold > n`.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
 /// Returns an error if `argvals` does not match the columns of `data` or is not finite and
 /// strictly increasing, if `y` or `scalar_covariates` does not have one entry or row per curve, or
 /// if `data` or `scalar_covariates` has NaN or infinite values.
+///
+/// # Examples
+///
+/// Class 1 lies between the curves of class 0. A linear boundary fails, a radial kernel does not.
+///
+/// ```
+/// use fdars_core::classification::{fclassif_cv_with_config, ClassifCvConfig, SvmKernel};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let levels: Vec<f64> = (0..30).map(|i| i as f64).collect();
+/// let y: Vec<usize> = (0..30).map(|i| usize::from((10..20).contains(&i))).collect();
+/// let data = FdMatrix::from_column_major(levels.repeat(3), 30, 3).unwrap();
+/// let t = [0.0, 0.5, 1.0];
+/// let mut config = ClassifCvConfig::default();
+/// config.method = "svm".to_string();
+/// config.ncomp = 1;
+/// config.svm.cost = 100.0;
+/// assert!(fclassif_cv_with_config(&data, &t, &y, None, &config).unwrap().error_rate < 0.15);
+/// config.svm.kernel = SvmKernel::Linear;
+/// assert!(fclassif_cv_with_config(&data, &t, &y, None, &config).unwrap().error_rate > 0.25);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fclassif_cv_with_config(
     data: &FdMatrix,
@@ -784,14 +846,5 @@ pub fn fclassif_cv_with_config(
     scalar_covariates: Option<&FdMatrix>,
     config: &ClassifCvConfig,
 ) -> Result<ClassifCvResult, FdarError> {
-    fclassif_cv(
-        data,
-        argvals,
-        y,
-        scalar_covariates,
-        &config.method,
-        config.ncomp,
-        config.nfold,
-        config.seed,
-    )
+    cross_validate(data, argvals, y, scalar_covariates, config)
 }

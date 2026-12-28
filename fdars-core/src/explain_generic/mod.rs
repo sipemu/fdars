@@ -2,7 +2,7 @@
 //!
 //! Provides the [`FpcPredictor`] trait and generic functions that work with
 //! any model that implements it — including linear regression, logistic regression,
-//! and classification models (LDA, QDA, kNN).
+//! and classification models (LDA, QDA, kNN, naive Bayes, support vector machine).
 //!
 //! The generic functions delegate to internal helpers from [`crate::explain`].
 

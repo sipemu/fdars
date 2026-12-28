@@ -37,7 +37,10 @@ pub use crate::scalar_on_function::{
 pub use crate::boosting_regression::{BayesianFosrResult, BoostFosrResult};
 
 // Classification
-pub use crate::classification::{ClassifCvResult, ClassifFit, ClassifMethod, ClassifResult};
+pub use crate::classification::{
+    ClassifCvResult, ClassifFit, ClassifMethod, ClassifResult, NaiveBayesDensity, SvmConfig,
+    SvmKernel, SvmScaling,
+};
 
 // Shapelet transform & classification
 pub use crate::shapelet::{

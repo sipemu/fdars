@@ -9,12 +9,15 @@ use crate::regression::fdata_to_pc;
 use rayon::iter::ParallelIterator;
 
 use super::dd::dd_predict;
+use super::fit::ClassifCvConfig;
 use super::kernel::kernel_predict;
 use super::lda::{lda_params, lda_predict};
+use super::naive_bayes::NaiveBayesModel;
 use super::qda::{build_qda_params, qda_predict};
+use super::svm::SvmModel;
 use super::{
     append_scalar_covariates, check_class_covariates, covariate_count, factor_covariance,
-    feature_ridges, remap_labels, ClassifCvResult,
+    feature_ridges, remap_labels, ClassifCvResult, TrainingFeatures,
 };
 
 /// K-fold cross-validated error rate for functional classification.
@@ -24,12 +27,13 @@ use super::{
 /// * `argvals` — Evaluation points (length m), used by the FPCA of every fold
 /// * `y` — Class labels
 /// * `scalar_covariates` — Optional scalar covariates
-/// * `method` — "lda", "qda", "knn", "kernel" or "dd". Every method is fitted to the training
+/// * `method` — "lda", "qda", "knn", "kernel", "dd", "naive_bayes" or "svm". Every method is fitted to the training
 ///   folds and predicts the held-out curves: "kernel" selects its bandwidths on the training
 ///   folds as [`fclassif_kernel`](super::fclassif_kernel) does, "dd" uses the depths of the
 ///   held-out curves in the training curves of each class, see
-///   [`fclassif_dd`](super::fclassif_dd)
-/// * `ncomp` — Number of FPC components (for lda/qda/knn; ignored by kernel/dd)
+///   [`fclassif_dd`](super::fclassif_dd). "naive_bayes" uses normal densities and "svm" the default
+///   options; [`fclassif_cv_with_config`](super::fclassif_cv_with_config) takes others
+/// * `ncomp` — Number of FPC components (ignored by kernel/dd)
 /// * `nfold` — Number of CV folds
 /// * `seed` — Random seed for fold assignment
 ///
@@ -83,6 +87,25 @@ pub fn fclassif_cv(
     nfold: usize,
     seed: u64,
 ) -> Result<ClassifCvResult, FdarError> {
+    let config = ClassifCvConfig {
+        method: method.to_string(),
+        ncomp,
+        nfold,
+        seed,
+        ..ClassifCvConfig::default()
+    };
+    cross_validate(data, argvals, y, scalar_covariates, &config)
+}
+
+/// [`fclassif_cv`] with the options of `config`.
+pub(super) fn cross_validate(
+    data: &FdMatrix,
+    argvals: &[f64],
+    y: &[usize],
+    scalar_covariates: Option<&FdMatrix>,
+    config: &ClassifCvConfig,
+) -> Result<ClassifCvResult, FdarError> {
+    let (method, ncomp, nfold) = (config.method.as_str(), config.ncomp, config.nfold);
     let n = data.nrows();
     if y.len() != n {
         return Err(FdarError::InvalidDimension {
@@ -107,12 +130,15 @@ pub fn fclassif_cv(
     }
 
     check_method(method, ncomp)?;
+    if method == "svm" {
+        config.svm.validate()?;
+    }
     crate::linalg::check_finite_input(data.as_slice(), "data")?;
     validate_argvals(argvals, data.ncols())?;
     check_class_covariates(scalar_covariates, n)?;
 
     // Assign folds
-    let folds = assign_folds(n, nfold, seed);
+    let folds = assign_folds(n, nfold, config.seed);
 
     let folds_done: Vec<Result<f64, FdarError>> = iter_maybe_parallel!(0..nfold)
         .map(|fold| {
@@ -137,8 +163,7 @@ pub fn fclassif_cv(
                 g,
                 train_cov.as_ref(),
                 test_cov.as_ref(),
-                method,
-                ncomp,
+                config,
             );
 
             match predictions {
@@ -169,11 +194,13 @@ pub fn fclassif_cv(
 fn check_method(method: &str, ncomp: usize) -> Result<(), FdarError> {
     match method {
         "kernel" | "dd" => Ok(()),
-        "lda" | "qda" | "knn" if ncomp == 0 => Err(FdarError::InvalidParameter {
-            parameter: "ncomp",
-            message: "must be > 0".to_string(),
-        }),
-        "lda" | "qda" | "knn" => Ok(()),
+        "lda" | "qda" | "knn" | "naive_bayes" | "svm" if ncomp == 0 => {
+            Err(FdarError::InvalidParameter {
+                parameter: "ncomp",
+                message: "must be > 0".to_string(),
+            })
+        }
+        "lda" | "qda" | "knn" | "naive_bayes" | "svm" => Ok(()),
         _ => Err(unknown_method(method)),
     }
 }
@@ -182,7 +209,8 @@ fn unknown_method(method: &str) -> FdarError {
     FdarError::InvalidParameter {
         parameter: "method",
         message: format!(
-            "unknown method '{method}', expected 'lda', 'qda', 'knn', 'kernel' or 'dd'"
+            "unknown method '{method}', expected 'lda', 'qda', 'knn', 'kernel', 'dd', \
+             'naive_bayes' or 'svm'"
         ),
     }
 }
@@ -227,9 +255,9 @@ fn cv_fold_predict(
     g: usize,
     train_cov: Option<&FdMatrix>,
     test_cov: Option<&FdMatrix>,
-    method: &str,
-    ncomp: usize,
+    config: &ClassifCvConfig,
 ) -> Result<Vec<usize>, FdarError> {
+    let method = config.method.as_str();
     if method == "kernel" {
         return kernel_predict(
             (train_data, train_cov),
@@ -239,7 +267,7 @@ fn cv_fold_predict(
             g,
         );
     }
-    let fpca = fdata_to_pc(train_data, ncomp, argvals)?;
+    let fpca = fdata_to_pc(train_data, config.ncomp, argvals)?;
     match method {
         "lda" => project_and_classify_lda(test_data, &fpca, train_labels, g, train_cov, test_cov),
         "qda" => project_and_classify_qda(test_data, &fpca, train_labels, g, train_cov, test_cov),
@@ -252,6 +280,14 @@ fn cv_fold_predict(
             test_cov,
             5,
         )),
+        "naive_bayes" | "svm" => project_and_classify_present(
+            test_data,
+            &fpca,
+            train_labels,
+            train_cov,
+            test_cov,
+            config,
+        ),
         _ => Err(unknown_method(method)),
     }
 }
@@ -381,6 +417,34 @@ fn project_and_classify_knn(
                 .map_or(0, |(c, _)| c)
         })
         .collect()
+}
+
+/// Project test data and classify with naive Bayes or a support vector machine for the classes that have training
+/// curves.
+fn project_and_classify_present(
+    test_data: &FdMatrix,
+    fpca: &crate::regression::FpcaResult,
+    train_labels: &[usize],
+    train_cov: Option<&FdMatrix>,
+    test_cov: Option<&FdMatrix>,
+    config: &ClassifCvConfig,
+) -> Result<Vec<usize>, FdarError> {
+    let mut present = train_labels.to_vec();
+    present.sort_unstable();
+    present.dedup();
+    let (labels, g) = remap_labels(train_labels);
+    if g == 1 {
+        return Ok(vec![present[0]; test_data.nrows()]);
+    }
+    let training = TrainingFeatures::from_scores(fpca, train_cov, labels, g)?;
+    let test_features =
+        append_scalar_covariates(&project_test_onto_fpca(test_data, fpca), test_cov);
+    let predicted = if config.method == "svm" {
+        SvmModel::train(&training, &config.svm)?.classify_rows(&test_features)
+    } else {
+        NaiveBayesModel::train(&training, config.naive_bayes).classify_rows(&test_features)
+    };
+    Ok(predicted.into_iter().map(|c| present[c]).collect())
 }
 
 /// Extract rows corresponding to given indices into a new FdMatrix.

@@ -5,6 +5,8 @@
 //! - [`fclassif_knn`] — FPC + k-NN classifier
 //! - [`fclassif_kernel`] — Nonparametric kernel classifier with mixed predictors
 //! - [`fclassif_dd`] — Depth-based DD-classifier
+//! - [`fclassif_naive_bayes`] — FPC + naive Bayes with normal or kernel densities
+//! - [`fclassif_svm`] — FPC + support vector machine with linear or radial kernel
 //! - [`fclassif_cv`] — Cross-validated error rate
 //!
 //! ## Parameter ordering convention
@@ -19,7 +21,7 @@ use crate::grid::validate_argvals;
 use crate::linalg::{check_finite_input, cholesky_d, rounding_level, varies};
 use crate::matrix::FdMatrix;
 use crate::new_data::check_covariate_rows;
-use crate::regression::fdata_to_pc;
+use crate::regression::{fdata_to_pc, FpcaResult};
 
 pub mod cv;
 pub mod dd;
@@ -27,7 +29,10 @@ pub mod fit;
 pub mod kernel;
 pub mod knn;
 pub mod lda;
+pub mod naive_bayes;
 pub mod qda;
+mod smo;
+pub mod svm;
 
 #[cfg(test)]
 mod tests;
@@ -274,6 +279,146 @@ pub(crate) fn build_feature_matrix(
     Ok((features, fpca.mean, fpca.rotation, fpca.weights))
 }
 
+/// Features and classes of the training curves for the classifiers that need no covariance matrix.
+struct TrainingFeatures {
+    /// Scores, followed by the covariates.
+    features: FdMatrix,
+    /// Classes 0..G-1.
+    labels: Vec<usize>,
+    n_classes: usize,
+    n_covariates: usize,
+    /// Per feature, the variance up to which its values are equal except for rounding errors.
+    rounding_variances: Vec<f64>,
+}
+
+impl TrainingFeatures {
+    /// Check the input of a classifier and compute its features.
+    fn new(
+        data: &FdMatrix,
+        y: &[usize],
+        argvals: &[f64],
+        scalar_covariates: Option<&FdMatrix>,
+        ncomp: usize,
+    ) -> Result<(Self, FpcaResult), FdarError> {
+        let n = data.nrows();
+        if n == 0 || y.len() != n {
+            return Err(FdarError::InvalidDimension {
+                parameter: "data/y",
+                expected: "n > 0 and y.len() == n".to_string(),
+                actual: format!("n={}, y.len()={}", n, y.len()),
+            });
+        }
+        if ncomp == 0 {
+            return Err(FdarError::InvalidParameter {
+                parameter: "ncomp",
+                message: "must be > 0".to_string(),
+            });
+        }
+        let (labels, n_classes) = remap_labels(y);
+        if n_classes < 2 {
+            return Err(FdarError::InvalidParameter {
+                parameter: "y",
+                message: format!("need at least 2 classes, got {n_classes}"),
+            });
+        }
+        validate_argvals(argvals, data.ncols())?;
+        check_class_covariates(scalar_covariates, n)?;
+        let fpca = fdata_to_pc(data, ncomp, argvals)?;
+        let training = Self::from_scores(&fpca, scalar_covariates, labels, n_classes)?;
+        Ok((training, fpca))
+    }
+
+    fn from_scores(
+        fpca: &FpcaResult,
+        scalar_covariates: Option<&FdMatrix>,
+        labels: Vec<usize>,
+        n_classes: usize,
+    ) -> Result<Self, FdarError> {
+        let features = append_scalar_covariates(&fpca.scores, scalar_covariates);
+        let n_scores = fpca.scores.ncols();
+        let mean_square = |j: usize| {
+            let squares = features.column(j).iter().map(|v| v * v);
+            squares.sum::<f64>() / features.nrows() as f64
+        };
+        let level: f64 = fpca
+            .mean
+            .iter()
+            .zip(&fpca.weights)
+            .map(|(v, w)| v * v * w)
+            .sum();
+        let largest = (0..n_scores).map(mean_square).fold(0.0, f64::max);
+        let rounding_variances = (0..features.ncols())
+            .map(|j| {
+                if j < n_scores {
+                    (1e-20 * largest).max(1e-28 * level)
+                } else {
+                    1e-24 * mean_square(j)
+                }
+            })
+            .collect();
+        let training = Self {
+            n_covariates: features.ncols() - n_scores,
+            features,
+            labels,
+            n_classes,
+            rounding_variances,
+        };
+        match (0..training.features.ncols()).find(|&j| !training.variance(j).is_finite()) {
+            None => Ok(training),
+            Some(j) => Err(FdarError::InvalidParameter {
+                parameter: if j < n_scores {
+                    "data"
+                } else {
+                    "scalar_covariates"
+                },
+                message: "values are too large: their squares overflow".to_string(),
+            }),
+        }
+    }
+
+    /// Mean of feature `j`.
+    fn mean(&self, j: usize) -> f64 {
+        self.features.column(j).iter().sum::<f64>() / self.labels.len() as f64
+    }
+
+    /// Variance of feature `j` over all curves (divisor n − 1).
+    fn variance(&self, j: usize) -> f64 {
+        let mean = self.mean(j);
+        let squares = self.features.column(j).iter().map(|v| (v - mean).powi(2));
+        squares.sum::<f64>() / self.labels.len().saturating_sub(1).max(1) as f64
+    }
+
+    /// The fit of a classifier with these features.
+    fn into_fit(
+        self,
+        fpca: FpcaResult,
+        argvals: &[f64],
+        method: ClassifMethod,
+        predicted: Vec<usize>,
+        probabilities: Option<FdMatrix>,
+    ) -> ClassifFit {
+        let ncomp = fpca.scores.ncols();
+        ClassifFit {
+            result: ClassifResult {
+                accuracy: compute_accuracy(&self.labels, &predicted),
+                confusion: confusion_matrix(&self.labels, &predicted, self.n_classes),
+                predicted,
+                probabilities,
+                n_classes: self.n_classes,
+                ncomp,
+            },
+            fpca_mean: fpca.mean,
+            fpca_rotation: fpca.rotation,
+            fpca_scores: fpca.scores,
+            ncomp,
+            method,
+            fpca_int_weights: fpca.weights,
+            argvals: argvals.to_vec(),
+            n_scalar_covariates: self.n_covariates,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Re-exports — preserves the external API
 // ---------------------------------------------------------------------------
@@ -289,4 +434,12 @@ pub use fit::{
 pub use kernel::{fclassif_kernel, kernel_classify_from_distances};
 pub use knn::{fclassif_knn, fclassif_knn_with_argvals, knn_classify_from_distances};
 pub use lda::{fclassif_lda, fclassif_lda_with_argvals};
+pub use naive_bayes::{
+    fclassif_naive_bayes, fclassif_naive_bayes_fit, fclassif_naive_bayes_fit_with_argvals,
+    fclassif_naive_bayes_with_argvals, NaiveBayesDensity, NaiveBayesModel,
+};
 pub use qda::{fclassif_qda, fclassif_qda_with_argvals};
+pub use svm::{
+    fclassif_svm, fclassif_svm_fit, fclassif_svm_fit_with_argvals, fclassif_svm_with_argvals,
+    SvmConfig, SvmKernel, SvmMachine, SvmModel, SvmScaling,
+};
