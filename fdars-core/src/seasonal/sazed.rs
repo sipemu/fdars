@@ -1,4 +1,7 @@
-use super::acf_peaks::{acf_peaks, period_peak};
+use std::borrow::Cow;
+
+use super::acf_peaks::{acf_peaks, trend_free_peak};
+use super::autoperiod::without_trend;
 use super::checks::{check_even_curves, check_series};
 use super::period::refined_fft_period;
 use crate::error::FdarError;
@@ -73,6 +76,11 @@ fn no_consensus() -> SazedResult {
 /// Only components with sufficient confidence participate in voting.
 /// The final period is chosen by majority voting with tolerance.
 ///
+/// If fewer than two components are confident and the series has a linear trend, they vote again on the series
+/// without it, because a trend hides long periods. This also gives noise a second chance: for noise with a weak trend
+/// a period is reported in about 24 % of the series with 20 points, 21 % with 60 and 6 % with 240. For
+/// noise without a trend it is 17 %, 6 % and 6 %.
+///
 /// The grid must be evenly spaced: the method only uses the mean step of `argvals` and would
 /// return a wrong period on an uneven grid. Calendar months and rounded times are even enough
 /// (every point within a fifth of a step of its even position). For an uneven grid use
@@ -114,6 +122,22 @@ pub fn try_sazed(
 }
 
 fn compute_sazed(data: &[f64], argvals: &[f64], tolerance: Option<f64>) -> SazedResult {
+    let with_trend = components_vote(data, data, argvals, tolerance);
+    if with_trend.period.is_finite() {
+        return with_trend;
+    }
+    match without_trend(data, argvals) {
+        Cow::Owned(flat) => components_vote(data, &flat, argvals, tolerance),
+        Cow::Borrowed(_) => with_trend,
+    }
+}
+
+fn components_vote(
+    with_trend: &[f64],
+    data: &[f64],
+    argvals: &[f64],
+    tolerance: Option<f64>,
+) -> SazedResult {
     let n = data.len();
     let tol = tolerance.unwrap_or(0.05); // Tighter default tolerance
 
@@ -130,10 +154,11 @@ fn compute_sazed(data: &[f64], argvals: &[f64], tolerance: Option<f64>) -> Sazed
     let (spectral_period, spectral_conf) = sazed_spectral_with_confidence(data, argvals);
 
     // Component 2: ACF peak detection with confidence
-    let (acf_peak_period, acf_peak_conf) = sazed_acf_peak_with_confidence(data, dt, max_lag);
+    let (acf_peak_period, acf_peak_conf) =
+        sazed_acf_peak_with_confidence(with_trend, data, dt, max_lag);
 
     // Component 3: ACF weighted average (uses ACF peak confidence)
-    let acf_average_period = sazed_acf_average(data, dt, max_lag);
+    let acf_average_period = sazed_acf_average(with_trend, data, dt, max_lag);
 
     // Component 4: Zero-crossing analysis with confidence
     let (zero_crossing_period, zero_crossing_conf) =
@@ -309,9 +334,14 @@ fn sazed_spectral_with_confidence(data: &[f64], argvals: &[f64]) -> (f64, f64) {
 ///
 /// The confidence is the ACF at the peak, but at most 1.5 times the height of the peak above its valleys: with a
 /// trend the ACF is large everywhere.
-fn sazed_acf_peak_with_confidence(data: &[f64], dt: f64, max_lag: usize) -> (f64, f64) {
-    match period_peak(&acf_peaks(&autocorrelation(data, max_lag))) {
-        Some(peak) => (
+fn sazed_acf_peak_with_confidence(
+    with_trend: &[f64],
+    data: &[f64],
+    dt: f64,
+    max_lag: usize,
+) -> (f64, f64) {
+    match trend_free_peak(with_trend, data, max_lag) {
+        Some((_, peak)) => (
             peak.lag as f64 * dt,
             peak.value.max(0.0).min(1.5 * peak.prominence),
         ),
@@ -320,13 +350,11 @@ fn sazed_acf_peak_with_confidence(data: &[f64], dt: f64, max_lag: usize) -> (f64
 }
 
 /// ACF average component: weighted mean of ACF peak locations
-fn sazed_acf_average(data: &[f64], dt: f64, max_lag: usize) -> f64 {
-    let acf = autocorrelation(data, max_lag);
-
-    let peaks = acf_peaks(&acf);
-    let Some(first) = period_peak(&peaks) else {
+fn sazed_acf_average(with_trend: &[f64], data: &[f64], dt: f64, max_lag: usize) -> f64 {
+    let Some((acf, first)) = trend_free_peak(with_trend, data, max_lag) else {
         return f64::NAN;
     };
+    let peaks = acf_peaks(&acf);
     // Peaks of the period get lower with the lag. Those from noise are smaller.
     let expected = |lag: usize| first.prominence * (1.0 - lag as f64 / data.len() as f64);
     let peaks = peaks

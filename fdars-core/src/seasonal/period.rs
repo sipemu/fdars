@@ -1,5 +1,5 @@
-use super::acf_peaks::{acf_peaks, period_between_lags, period_peak};
-use super::autoperiod::detrend;
+use super::acf_peaks::{period_between_lags, trend_free_peak};
+use super::autoperiod::{detrend, without_trend};
 use super::checks::{check_any_curves, check_even_curves, check_flat};
 use super::tones::{refined_periods, Tones};
 use super::{compute_mean_curve, periodogram, DetectedPeriod, PeriodEstimate};
@@ -201,6 +201,10 @@ pub(super) fn refined_fft_period(
 /// several humps are passed over. The period is a whole number of grid steps;
 /// [`estimate_period_acf_refined`] also finds those in between.
 ///
+/// A linear trend lowers the peaks and can hide the period. If the series has one, the autocorrelation
+/// without it shows the period, unless a peak stands out about as much with the trend. Any other trend stays in
+/// the series: what a straight line leaves of a curved one can look like a period of about half the series.
+///
 /// Data without a period still have a peak. With a `max_lag` of half the length, `confidence`, the autocorrelation at
 /// the period, is below `3 / sqrt(m)` for 95 % of white noise series. A more sensitive check is
 /// [the test for a period](crate::seasonal#is-there-a-period).
@@ -246,6 +250,17 @@ pub fn try_estimate_period_acf(
     argvals: &[f64],
     max_lag: usize,
 ) -> Result<PeriodEstimate, FdarError> {
+    let mat = check_acf_input(data, n, m, argvals, max_lag)?;
+    Ok(compute_estimate_period_acf(&mat, argvals, max_lag).0)
+}
+
+fn check_acf_input(
+    data: &[f64],
+    n: usize,
+    m: usize,
+    argvals: &[f64],
+    max_lag: usize,
+) -> Result<FdMatrix, FdarError> {
     let mat = check_flat(data, n, m)?;
     check_even_curves(&mat, argvals, 4)?;
     if max_lag < 4 {
@@ -254,29 +269,34 @@ pub fn try_estimate_period_acf(
             message: format!("must be >= 4 to contain a peak, got {max_lag}"),
         });
     }
-    Ok(compute_estimate_period_acf(&mat, argvals, max_lag))
+    Ok(mat)
 }
 
-fn compute_estimate_period_acf(data: &FdMatrix, argvals: &[f64], max_lag: usize) -> PeriodEstimate {
+/// The period, and the autocorrelation with the lag of its peak.
+fn compute_estimate_period_acf(
+    data: &FdMatrix,
+    argvals: &[f64],
+    max_lag: usize,
+) -> (PeriodEstimate, Option<(Vec<f64>, usize)>) {
     // Compute mean curve
     let m = data.ncols();
     let mean_curve = compute_mean_curve(data);
 
-    let acf = super::autocorrelation(&mean_curve, max_lag);
-
-    let Some(peak) = period_peak(&acf_peaks(&acf)) else {
-        return no_period();
+    let flat = without_trend(&mean_curve, argvals);
+    let Some((acf, peak)) = trend_free_peak(&mean_curve, &flat, max_lag) else {
+        return (no_period(), None);
     };
     let dt = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
     let period = peak.lag as f64 * dt;
     let frequency = if period > 0.0 { 1.0 / period } else { 0.0 };
 
-    PeriodEstimate {
+    let est = PeriodEstimate {
         period,
         frequency,
         power: peak.value,
         confidence: peak.value.abs(),
-    }
+    };
+    (est, Some((acf, peak.lag)))
 }
 
 /// Estimate period using autocorrelation function, also between two grid steps.
@@ -308,11 +328,10 @@ pub fn estimate_period_acf_refined(
     argvals: &[f64],
     max_lag: usize,
 ) -> Result<PeriodEstimate, FdarError> {
-    let mut est = try_estimate_period_acf(data, n, m, argvals, max_lag)?;
-    if est.period.is_finite() {
-        let acf = super::autocorrelation(&compute_mean_curve(&check_flat(data, n, m)?), max_lag);
+    let mat = check_acf_input(data, n, m, argvals, max_lag)?;
+    let (mut est, peak) = compute_estimate_period_acf(&mat, argvals, max_lag);
+    if let Some((acf, lag)) = peak {
         let dt = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
-        let lag = (est.period / dt).round() as usize;
         est.period = period_between_lags(&acf, lag, m) * dt;
         est.frequency = 1.0 / est.period;
     }

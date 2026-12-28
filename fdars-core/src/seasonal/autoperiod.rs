@@ -1,5 +1,7 @@
+use std::borrow::Cow;
+
 use super::checks::{check_even_curves, check_series};
-use super::tones::periods_and_rest;
+use super::tones::{periods_and_rest, MAX_REFINED};
 use crate::error::FdarError;
 use crate::grid::validate_even_grid;
 use crate::matrix::FdMatrix;
@@ -75,27 +77,58 @@ pub(super) fn detrend(data: &[f64], argvals: &[f64]) -> Vec<f64> {
         .collect()
 }
 
-/// Autocorrelation for the validation of candidates, without a linear trend (GH #166).
+/// The series without its linear trend, or `None` if it has none (GH #166).
 ///
 /// A trend raises the autocorrelation at short lags, and so the score of a harmonic above that of the period.
 /// Few cycles have a slope of their own, which is not a trend. `rest` is the detrended series without
 /// its sinusoids: these lost as much slope with the line as `rest` has now. The series is used as it is
 /// unless the remaining slope exceeds four standard errors and explains at least 1 % of the sum of squares; a
 /// smaller one moves the autocorrelation by less than about 0.01.
-fn acf_without_trend(data: &[f64], argvals: &[f64], rest: &[f64], max_lag: usize) -> Vec<f64> {
+fn flattened(data: &[f64], argvals: &[f64], rest: &[f64]) -> Option<Vec<f64>> {
     let (mean_x, mean_y, slope, size_x) = line(data, argvals);
     let (_, mean_rest, slope_rest, _) = line(rest, argvals);
     let trend = slope + slope_rest;
     let squares = |y: &[f64], mean: f64| y.iter().map(|v| (v - mean).powi(2)).sum::<f64>();
     let explained = trend * trend * size_x;
     let noise = (squares(rest, mean_rest) - slope_rest * slope_rest * size_x) / data.len() as f64;
-    if explained > 16.0 * noise && explained > 0.01 * squares(data, mean_y) {
+    let is_trend = explained > 16.0 * noise && explained > 0.01 * squares(data, mean_y);
+    is_trend.then(|| {
         let flat = |(y, x): (&f64, &f64)| y - trend * (x - mean_x);
-        let flat: Vec<f64> = data.iter().zip(argvals).map(flat).collect();
-        autocorrelation(&flat, max_lag)
-    } else {
-        autocorrelation(data, max_lag)
+        data.iter().zip(argvals).map(flat).collect()
+    })
+}
+
+/// Autocorrelation for the validation of candidates, without a linear trend.
+fn acf_without_trend(data: &[f64], argvals: &[f64], rest: &[f64], max_lag: usize) -> Vec<f64> {
+    match flattened(data, argvals, rest) {
+        Some(flat) => autocorrelation(&flat, max_lag),
+        None => autocorrelation(data, max_lag),
     }
+}
+
+/// The series without its linear trend, with the same bits if it has none (GH #171).
+///
+/// A straight line also stays as it is: only rounding errors would be left of it. So does, to save time, a series
+/// whose least-squares line explains less than 0.25 % of the sum of squares.
+pub(super) fn without_trend<'a>(data: &'a [f64], argvals: &[f64]) -> Cow<'a, [f64]> {
+    let (_, mean, slope, size_x) = line(data, argvals);
+    let squares: f64 = data.iter().map(|v| (v - mean).powi(2)).sum();
+    if slope * slope * size_x < 0.0025 * squares {
+        return Cow::Borrowed(data);
+    }
+    let detrended = detrend(data, argvals);
+    let size = |y: &[f64]| y.iter().fold(0.0_f64, |a, v| a.max(v.abs()));
+    if size(&detrended) <= 1e-12 * size(data) {
+        return Cow::Borrowed(data);
+    }
+    let (frequencies, power) = periodogram(&detrended, argvals);
+    let bins: Vec<(usize, f64)> = find_spectral_peaks(power.get(1..).unwrap_or_default())
+        .into_iter()
+        .take(MAX_REFINED)
+        .map(|i| (i + 1, 1.0 / frequencies[i + 1]))
+        .collect();
+    let rest = periods_and_rest(detrended, argvals, &bins).1;
+    flattened(data, argvals, &rest).map_or(Cow::Borrowed(data), Cow::Owned)
 }
 
 /// Autoperiod: Hybrid FFT + ACF Period Detection
@@ -234,13 +267,14 @@ fn compute_autoperiod(
         })
         .collect();
 
-    // Select best candidate based on combined score
+    // Select best candidate based on combined score. Below two cycles every score is 0, and the FFT power decides.
     let best = candidates
         .iter()
         .max_by(|a, b| {
             a.combined_score
                 .partial_cmp(&b.combined_score)
                 .unwrap_or(std::cmp::Ordering::Equal)
+                .then(a.fft_power.total_cmp(&b.fft_power))
         })
         .expect("checked: there is a spectral peak and n_candidates > 0");
 

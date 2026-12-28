@@ -26,6 +26,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Period detectors: linear trends and fewer than two cycles** (GH #171). Results for series without a trend and with two or more cycles keep their bits.
+  - **Results change: `estimate_period_acf`, `estimate_period_acf_refined` and `sazed` for series with a linear trend.** The trend lowers the peaks of the autocorrelation and hides long periods. If the trend hides the period, the detectors now use the series without its line.
+    In simulations with a trend (12 shapes, 2.2 to 80 cycles) the period is right in 89.1 % instead of 86.7 % for `estimate_period_acf`, 91.7 % instead of 89.6 % for the refined version and 85.0 % instead of 81.1 % for `sazed`.
+    The other side: noise with a trend is now treated like noise without one. `sazed` reports a period for 24 % of such series with 20 points (15 % before), 21 % with 60 (18 %) and 6 % with 240 (0.3 %). `estimate_period_acf` finds a peak more often if a curved trend has no period; what a straight line leaves of it looks like one
+    of about half the series.
+  - **Results change: `autoperiod` with fewer than two cycles.** No candidate then has an autocorrelation at its period, all scores are 0, and the weakest candidate was returned. Now it is the one with the largest FFT power. In simulations with 1.5 to 2 cycles this raises the share of right periods from 12.0 % to 13.4 %.
 - **STL as in R, and trends of differences** (GH #154). Default results of STL keep their bits.
   - **New: `StlConfig::variant` with `StlVariant::Cleveland`**, the published algorithm: cycle-subseries smoothed one period beyond both ends, moving averages of `period`, `period` and 3 points, full LOESS windows at the ends, and
     `l_window = nextodd(period)`. It gives the results of R's `stl` with `s.degree = 1` and jumps of 1 for `nottem` and `co2`, up to rounding (about 1e-11). With `robust`, R 4.6.2 takes a wrong median in some iterations, which is not copied. The default `StlVariant::Truncated` differs from them by up to 2.7 degrees for `nottem`

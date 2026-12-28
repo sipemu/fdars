@@ -24,7 +24,7 @@ const MAX_SHIFT: f64 = 0.75;
 const MAX_JOINT: usize = 10;
 
 /// Most periods that [`refined_periods`] refines. The time grows faster than their square.
-const MAX_REFINED: usize = 5;
+pub(super) const MAX_REFINED: usize = 5;
 
 /// A sinusoid with `bin + shift` cycles over the series.
 #[derive(Clone, Copy)]
