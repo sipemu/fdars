@@ -162,3 +162,58 @@ pub(crate) fn scb_mean_degras_with_critical(
 
     Ok((build_band(center, half_width), c))
 }
+
+/// Like [`scb_mean_degras_with_critical`] for the difference of the means of two independent samples of any size:
+/// `half_width = c · sqrt(σ̂_a² / n_a + σ̂_b² / n_b)`, with multipliers for the curves of both samples.
+pub(crate) fn scb_mean_difference_with_critical(
+    data_a: &FdMatrix,
+    data_b: &FdMatrix,
+    argvals: &[f64],
+    bandwidth: f64,
+    nb: usize,
+    confidence: f64,
+    multiplier: MultiplierDistribution,
+) -> Result<(ToleranceBand, f64), FdarError> {
+    let m = argvals.len();
+    // Each band is only needed for its center and the checks of the arguments, so one replicate is enough.
+    let one = nb.min(1);
+    let (band_a, _) =
+        scb_mean_degras_with_critical(data_a, argvals, bandwidth, one, confidence, multiplier)?;
+    let (band_b, _) =
+        scb_mean_degras_with_critical(data_b, argvals, bandwidth, one, confidence, multiplier)?;
+    let samples = [(data_a, &band_a.center), (data_b, &band_b.center)];
+    let mut variance = vec![0.0; m];
+    for (data, center) in samples {
+        let n = data.nrows();
+        for (v, s) in variance.iter_mut().zip(residual_sigma(data, center, n, m)) {
+            *v += s * s / n as f64;
+        }
+    }
+    let se: Vec<f64> = variance.iter().map(|v| v.sqrt()).collect();
+
+    let mut sup_stats: Vec<f64> = iter_maybe_parallel!(0..nb)
+        .map(|b| {
+            let mut rng = StdRng::seed_from_u64(42 + b as u64);
+            let weights =
+                samples.map(|(d, _)| generate_multiplier_weights(&mut rng, d.nrows(), multiplier));
+            let mean = |s: usize, j: usize| {
+                let (data, center) = samples[s];
+                let sum: f64 = data
+                    .column(j)
+                    .iter()
+                    .zip(&weights[s])
+                    .map(|(x, w)| w * (x - center[j]))
+                    .sum();
+                sum / data.nrows() as f64
+            };
+            (0..m)
+                .map(|j| ((mean(0, j) - mean(1, j)) / se[j]).abs())
+                .fold(0.0_f64, f64::max)
+        })
+        .collect();
+    let c = percentile_sorted(&mut sup_stats, confidence);
+    let center = band_a.center.iter().zip(&band_b.center);
+    let center = center.map(|(a, b)| a - b).collect();
+    let half_width = se.iter().map(|s| c * s).collect();
+    Ok((build_band(center, half_width), c))
+}

@@ -64,8 +64,8 @@ pub enum LocalTestMethod {
     Itp,
     /// Simultaneous confidence band for the mean difference
     /// ([`crate::inference::scb_two_sample_band`]); family-wise over the grid.
-    /// Uses the paired-difference construction of that function (the first
-    /// `min(n_A, n_B)` curves of each group, in input order). The multiplier
+    /// Uses all curves of both groups; groups of the same size are compared
+    /// in pairs, in input order (see there). The multiplier
     /// bootstrap is liberal for small groups: in a seeded null study (200
     /// replicates, 50 grid points) the family-wise rate of flagging any
     /// region was 35/200 (amplitude) and 38/200 (phase) with 10 curves per

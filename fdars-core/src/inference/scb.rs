@@ -12,7 +12,8 @@ use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 use crate::regions::{difference_regions, DifferenceRegion};
 use crate::tolerance::{
-    scb_mean_degras, scb_mean_degras_with_critical, MultiplierDistribution, ToleranceBand,
+    scb_mean_degras, scb_mean_degras_with_critical, scb_mean_difference_with_critical,
+    MultiplierDistribution, ToleranceBand,
 };
 
 /// Simultaneous confidence band for the mean function (Degras).
@@ -50,18 +51,15 @@ pub fn mean_scb(
 /// Two-sample mean-equality test via a simultaneous confidence band for the
 /// mean difference (`SCBmeanfd`-style).
 ///
-/// Forms the paired difference matrix `d[i] = data_a[i] − data_b[i]` (over the
-/// first `min(n_a, n_b)` rows) and reuses the Degras multiplier bootstrap
-/// ([`scb_mean_degras`]) to produce a simultaneous band for the mean
-/// difference. The null of equal means is rejected when that band excludes
-/// zero at any grid point.
+/// Uses the Degras multiplier bootstrap ([`scb_mean_degras`]) to produce a
+/// simultaneous band for the mean difference. The null of equal means is
+/// rejected when that band excludes zero at any grid point.
 ///
 /// # Samples of different size
 ///
-/// Curve i of the first sample is compared with curve i of the second one, and the remaining curves of the larger
-/// sample are not used. The level is right for independent samples in any order and also for pairs, but the
-/// decision depends on the order of the curves, and power is lost: with 20 and 200 curves, 76 % of the tests
-/// found a difference in a simulation in which a band with all curves found it in 92 %.
+/// All curves are used, with the standard error `sqrt(s_a² / n_a + s_b² / n_b)` for independent samples. Two samples
+/// of the same size are compared in pairs (the band for the mean of `data_a[i] − data_b[i]`), which is right for
+/// independent samples and for pairs. To compare pairs, pass only the curves that have a partner.
 ///
 /// The returned [`TestResult`] encodes the decision:
 /// * `statistic` is the maximum standardized excursion of the difference band
@@ -86,7 +84,7 @@ pub fn mean_scb(
 /// Returns [`FdarError::InvalidDimension`] if the two samples have unequal or
 /// zero column counts or an `argvals` length mismatch. Forwards
 /// [`scb_mean_degras`] validation errors otherwise (including the `>= 3` rows
-/// requirement on the difference matrix, `bandwidth > 0`, `nb >= 1`,
+/// requirement on each sample, `bandwidth > 0`, `nb >= 1`,
 /// `confidence in (0, 1)`).
 pub fn scb_two_sample_test(
     data_a: &FdMatrix,
@@ -109,8 +107,8 @@ pub fn scb_two_sample_test(
     })
 }
 
-/// Validate two samples, form the paired difference matrix and run the Degras
-/// band on it. Shared by [`scb_two_sample_test`] and [`scb_two_sample_band`].
+/// Validate two samples and compute the Degras band for the difference of their means.
+/// Shared by [`scb_two_sample_test`] and [`scb_two_sample_band`].
 fn two_sample_band_core(
     data_a: &FdMatrix,
     data_b: &FdMatrix,
@@ -144,10 +142,16 @@ fn two_sample_band_core(
         });
     }
 
-    // Paired difference matrix over the first min(n_a, n_b) rows. The Degras
+    if n_a != n_b {
+        return scb_mean_difference_with_critical(
+            data_a, data_b, argvals, bandwidth, nb, confidence, multiplier,
+        );
+    }
+
+    // Samples of the same size: difference matrix of the pairs, which is also right for paired curves. The Degras
     // band on this matrix is a simultaneous confidence band for the mean
     // difference mean_a - mean_b.
-    let n = n_a.min(n_b);
+    let n = n_a;
     let m = m_a;
     let mut diff = FdMatrix::zeros(n, m);
     for j in 0..m {
@@ -190,7 +194,8 @@ pub struct ScbTwoSampleBand {
     pub lower: Vec<f64>,
     /// Upper band limit.
     pub upper: Vec<f64>,
-    /// Half-width `critical_value · σ̂(t) / √n` at each grid point.
+    /// Half-width at each grid point: `critical_value` times the standard error of the difference, `σ̂(t) / √n` for the
+    /// pairs of two samples of the same size and `sqrt(σ̂_a² / n_a + σ̂_b² / n_b)` for others.
     pub half_width: Vec<f64>,
     /// Multiplier-bootstrap critical value `c` (the `confidence`-quantile of
     /// `sup_t |Z*(t)|`).
@@ -211,8 +216,8 @@ pub struct ScbTwoSampleBand {
 /// Two-sample simultaneous confidence band for the mean difference, exposing
 /// the band and its significant regions.
 ///
-/// Same construction and arguments as [`scb_two_sample_test`] (paired
-/// difference of the first `min(n_a, n_b)` rows, see there, Degras multiplier bootstrap),
+/// Same construction and arguments as [`scb_two_sample_test`] (all curves of both
+/// samples, see there, Degras multiplier bootstrap),
 /// which returns only the decision; this function additionally returns the
 /// band (`estimate`, `lower`, `upper`, `half_width`, `critical_value`) and the
 /// contiguous regions where it excludes zero — the regions where the two mean
@@ -497,10 +502,23 @@ mod tests {
         (a, b, argvals)
     }
 
+    /// The first `n` curves. The two tests below need samples of the same size: others are not compared in pairs
+    /// (GH #175).
+    fn first_curves(x: &FdMatrix, n: usize) -> FdMatrix {
+        let mut out = FdMatrix::zeros(n, x.ncols());
+        for j in 0..x.ncols() {
+            for i in 0..n {
+                out[(i, j)] = x[(i, j)];
+            }
+        }
+        out
+    }
+
     #[test]
     fn scb_test_bit_identical_to_legacy_and_band_agrees() {
         for (height, seed) in [(0.0, 3u64), (0.4, 4), (1.5, 5), (0.0, 6)] {
             let (a, b, t) = bump_samples(height, seed);
+            let a = first_curves(&a, b.nrows());
             for mult in [
                 MultiplierDistribution::Gaussian,
                 MultiplierDistribution::Rademacher,
@@ -528,6 +546,7 @@ mod tests {
     #[test]
     fn scb_band_matches_mean_scb_of_paired_difference() {
         let (a, b, t) = bump_samples(1.0, 9);
+        let a = first_curves(&a, b.nrows());
         let band =
             scb_two_sample_band(&a, &b, &t, 0.05, 200, 0.9, MultiplierDistribution::Gaussian)
                 .unwrap();
