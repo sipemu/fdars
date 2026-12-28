@@ -2,7 +2,7 @@ use super::checks::{check_any_curves, check_even_curves};
 use crate::basis::fourier_basis_with_period;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
-use crate::linalg::is_constant;
+use crate::linalg::{is_constant, sum_of_squares};
 use crate::matrix::FdMatrix;
 use crate::utility::{check_not_zero, check_positive};
 #[cfg(feature = "parallel")]
@@ -118,7 +118,7 @@ fn compute_seasonal_strength_variance(
         .sum::<f64>()
         / m as f64;
 
-    if total_var < 1e-15 {
+    if is_constant(total_var * m as f64, sum_of_squares(&mean_curve)) {
         return 0.0;
     }
 
@@ -220,7 +220,7 @@ fn compute_seasonal_strength_spectral(data: &FdMatrix, argvals: &[f64], period: 
         sum_harmonic_power(&frequencies, &power, fundamental_freq, 0.1);
 
     // A constant curve has only the power of rounding errors.
-    if total_power < 1e-15 && is_constant(total_power, total_power + power[0]) {
+    if is_constant(total_power, total_power + power[0]) {
         return 0.0;
     }
 
@@ -286,7 +286,7 @@ fn compute_seasonal_strength_wavelet(data: &FdMatrix, argvals: &[f64], period: f
     // Compute total variance
     let total_variance: f64 = detrended.iter().map(|&x| x * x).sum::<f64>() / m as f64;
 
-    if total_variance < 1e-15 {
+    if is_constant(total_variance * m as f64, sum_of_squares(&mean_curve)) {
         return 0.0;
     }
 

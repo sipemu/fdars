@@ -102,6 +102,26 @@ where
     Ok((tn, fn_stat, un, group_vars, pooled_var))
 }
 
+/// Number of groups `k`, for labels that are exactly `0..k`.
+fn count_groups(group_labels: &[usize]) -> Result<usize, FdarError> {
+    let distinct: std::collections::BTreeSet<usize> = group_labels.iter().copied().collect();
+    let k = distinct.len();
+    if k < 2 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "group_labels",
+            message: "need at least 2 distinct groups for a Fréchet ANOVA".to_string(),
+        });
+    }
+    // k different labels with the largest one below k are all of 0..k.
+    match distinct.last() {
+        Some(&largest) if largest >= k => Err(FdarError::InvalidParameter {
+            parameter: "group_labels",
+            message: format!("group labels must be contiguous 0..{k}, found {largest}"),
+        }),
+        _ => Ok(k),
+    }
+}
+
 /// Fréchet ANOVA group-difference test on metric-space (density) responses.
 ///
 /// Each response row of `responses` is a density on `argvals`; `group_labels`
@@ -144,20 +164,7 @@ pub fn frechet_anova(
         });
     }
     // Distinct groups; require contiguous 0..k labelling for indexing.
-    let k = group_labels.iter().copied().max().map_or(0, |mx| mx + 1);
-    let distinct: std::collections::BTreeSet<usize> = group_labels.iter().copied().collect();
-    if distinct.len() < 2 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "group_labels",
-            message: "need at least 2 distinct groups for a Fréchet ANOVA".to_string(),
-        });
-    }
-    if distinct.len() != k || *distinct.iter().next().unwrap() != 0 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "group_labels",
-            message: format!("group labels must be contiguous 0..{k}"),
-        });
-    }
+    let k = count_groups(group_labels)?;
 
     let space = WassersteinDensitySpace::new(argvals.to_vec())?;
     let objects: Vec<Vec<f64>> = (0..n).map(|i| responses.row(i)).collect();
@@ -244,20 +251,7 @@ where
             actual: format!("{} labels", group_labels.len()),
         });
     }
-    let k = group_labels.iter().copied().max().map_or(0, |mx| mx + 1);
-    let distinct: std::collections::BTreeSet<usize> = group_labels.iter().copied().collect();
-    if distinct.len() < 2 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "group_labels",
-            message: "need at least 2 distinct groups for a Fréchet ANOVA".to_string(),
-        });
-    }
-    if distinct.len() != k || *distinct.iter().next().unwrap() != 0 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "group_labels",
-            message: format!("group labels must be contiguous 0..{k}"),
-        });
-    }
+    let k = count_groups(group_labels)?;
 
     let n_perm = if n_perm == 0 { 999 } else { n_perm };
 

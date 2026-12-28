@@ -413,6 +413,10 @@ fn store_align_results(
 /// searches over circular shifts of `f2` to find the rotation that minimizes
 /// the elastic distance, then performs full elastic alignment at that rotation.
 ///
+/// With 40 or more points only every `m / 20`-th shift is tried first, and then the shifts around the best one. This
+/// second search does not go beyond the start of `f2`: if `f2` starts one sample later than `f1`, the shift `m - 1`
+/// can be missed and 0 is returned (distance 0.082 instead of 0 in an example with 80 points).
+///
 /// The `m` samples are one period, so the last point must not repeat the first one. A curve that repeats it gets
 /// a doubled sample inside after the rotation. For such curves use [`elastic_align_pair_closed_with_options`] with
 /// [`ClosedEndPoint::Detect`].

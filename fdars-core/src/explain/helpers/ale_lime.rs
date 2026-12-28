@@ -91,18 +91,21 @@ pub(crate) fn compute_ale(
 /// Compute quantile-based ALE bin edges from sorted component values.
 fn compute_ale_bin_edges(sorted_col: &[(f64, usize)], n: usize, n_bins: usize) -> Vec<f64> {
     let actual_bins = n_bins.min(n);
+    // Scores that differ only by rounding errors are the same edge.
+    let range = sorted_col[n - 1].0 - sorted_col[0].0;
+    let differ = |a: f64, b: f64| (a - b).abs() > (1e-12 * range).min(1e-15);
     let mut bin_edges = Vec::with_capacity(actual_bins + 1);
     bin_edges.push(sorted_col[0].0);
     for b in 1..actual_bins {
         let idx = crate::utility::f64_to_usize_clamped(b as f64 / actual_bins as f64 * n as f64);
         let idx = idx.min(n - 1);
         let val = sorted_col[idx].0;
-        if (val - *bin_edges.last().expect("non-empty collection")).abs() > 1e-15 {
+        if differ(val, *bin_edges.last().expect("non-empty collection")) {
             bin_edges.push(val);
         }
     }
     let last_val = sorted_col[n - 1].0;
-    if (last_val - *bin_edges.last().expect("non-empty collection")).abs() > 1e-15 {
+    if differ(last_val, *bin_edges.last().expect("non-empty collection")) {
         bin_edges.push(last_val);
     }
     if bin_edges.len() < 2 {

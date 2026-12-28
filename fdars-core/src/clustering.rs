@@ -1063,6 +1063,11 @@ pub fn silhouette_score_with(
     Ok(silhouette_core(data, argvals, cluster, singleton))
 }
 
+fn weighted_norm(curve: &[f64], weights: &[f64]) -> f64 {
+    let squares = curve.iter().zip(weights).map(|(x, w)| w * x * x);
+    squares.sum::<f64>().sqrt()
+}
+
 fn silhouette_core(
     data: &FdMatrix,
     argvals: &[f64],
@@ -1110,10 +1115,12 @@ fn silhouette_core(
                 0.0
             } else {
                 let max_ab = a_i.max(b_i);
-                if max_ab > NUMERICAL_EPS {
-                    (b_i - a_i) / max_ab
-                } else {
+                let norm = || weighted_norm(curve_i, &weights);
+                // All curves of both clusters are the same, up to rounding errors.
+                if max_ab <= NUMERICAL_EPS && max_ab <= 1e-12 * norm() {
                     0.0
+                } else {
+                    (b_i - a_i) / max_ab
                 }
             }
         })
@@ -1206,6 +1213,10 @@ pub fn silhouette_score_from_distances_with(
     Ok(silhouette_from_distances_core(dist_mat, cluster, singleton))
 }
 
+fn largest_distance(dist_mat: &FdMatrix) -> f64 {
+    dist_mat.as_slice().iter().copied().fold(0.0, f64::max)
+}
+
 fn silhouette_from_distances_core(
     dist_mat: &FdMatrix,
     cluster: &[usize],
@@ -1214,6 +1225,7 @@ fn silhouette_from_distances_core(
     let n = dist_mat.nrows();
     let (cluster, k) = labels_without_gaps(cluster);
     let members = cluster_member_indices(&cluster, k);
+    let largest = largest_distance(dist_mat);
 
     (0..n)
         .map(|i| {
@@ -1248,10 +1260,11 @@ fn silhouette_from_distances_core(
                 0.0
             } else {
                 let max_ab = a_i.max(b_i);
-                if max_ab > 1e-15 {
-                    (b_i - a_i) / max_ab
-                } else {
+                // All curves of both clusters are at the same place, up to rounding errors.
+                if max_ab <= 1e-15 && max_ab <= 1e-12 * largest {
                     0.0
+                } else {
+                    (b_i - a_i) / max_ab
                 }
             }
         })
@@ -1451,10 +1464,11 @@ fn ch_from_distances_core(dist_mat: &FdMatrix, cluster: &[usize]) -> f64 {
     let w_norm = within / (n - k) as f64;
     let b_norm = between / (k - 1) as f64;
 
-    if w_norm > 1e-15 {
-        b_norm / w_norm
-    } else {
+    // No distances within the clusters, up to rounding errors.
+    if w_norm <= 1e-15 && w_norm <= 1e-24 * largest_distance(dist_mat).powi(2) {
         0.0
+    } else {
+        b_norm / w_norm
     }
 }
 

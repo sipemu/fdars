@@ -81,13 +81,15 @@ pub fn validate_response(y: &[f64], n: usize) -> Result<(), FdarError> {
 
 /// Validate class labels match data dimensions and have at least `min_classes` classes.
 ///
-/// Labels are expected to be 0-indexed. Returns the number of distinct
-/// classes (i.e. `max(y) + 1`).
+/// Labels are expected to be 0-indexed. Returns `max(y) + 1`, which is the number of
+/// distinct classes if no label below the largest one is missing. Missing labels are not
+/// an error, so check the result before reserving memory for that many classes.
 ///
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `y.len() != n`, or
-/// [`FdarError::InvalidParameter`] if fewer than `min_classes` classes are found.
+/// [`FdarError::InvalidParameter`] if fewer than `min_classes` classes are found or a
+/// label is `usize::MAX`.
 ///
 /// # Examples
 ///
@@ -106,7 +108,15 @@ pub fn validate_labels(y: &[usize], n: usize, min_classes: usize) -> Result<usiz
             actual: format!("{} elements", y.len()),
         });
     }
-    let n_classes = y.iter().copied().max().map_or(0, |m| m + 1);
+    let n_classes = match y.iter().max() {
+        None => 0,
+        Some(&largest) => largest
+            .checked_add(1)
+            .ok_or_else(|| FdarError::InvalidParameter {
+                parameter: "y",
+                message: format!("label {largest} is too large"),
+            })?,
+    };
     if n_classes < min_classes {
         return Err(FdarError::InvalidParameter {
             parameter: "y",

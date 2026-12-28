@@ -56,6 +56,13 @@ pub fn mean_scb(
 /// difference. The null of equal means is rejected when that band excludes
 /// zero at any grid point.
 ///
+/// # Samples of different size
+///
+/// Curve i of the first sample is compared with curve i of the second one, and the remaining curves of the larger
+/// sample are not used. The level is right for independent samples in any order and also for pairs, but the
+/// decision depends on the order of the curves, and power is lost: with 20 and 200 curves, 76 % of the tests
+/// found a difference in a simulation in which a band with all curves found it in 92 %.
+///
 /// The returned [`TestResult`] encodes the decision:
 /// * `statistic` is the maximum standardized excursion of the difference band
 ///   from zero, `max_t (|center(t)| / half_width(t))`; it exceeds `1.0` exactly
@@ -205,7 +212,7 @@ pub struct ScbTwoSampleBand {
 /// the band and its significant regions.
 ///
 /// Same construction and arguments as [`scb_two_sample_test`] (paired
-/// difference of the first `min(n_a, n_b)` rows, Degras multiplier bootstrap),
+/// difference of the first `min(n_a, n_b)` rows, see there, Degras multiplier bootstrap),
 /// which returns only the decision; this function additionally returns the
 /// band (`estimate`, `lower`, `upper`, `half_width`, `critical_value`) and the
 /// contiguous regions where it excludes zero — the regions where the two mean
