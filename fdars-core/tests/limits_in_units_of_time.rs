@@ -98,8 +98,11 @@ fn amplitude_trends_in_any_unit() {
         detect_amplitude_modulation_wavelet(&x, &times(s), 1.25 * s, 0.1, 0.1).amplitude_trend
     };
     assert!(wavelet(1.0) > 0.1);
+    // The coefficients are divided by the square root of the scale. That is no power of 2 for an odd exponent, so
+    // the results differ by rounding.
     for k in [-20, -40, -55, 52] {
-        assert_eq!(wavelet(2f64.powi(k)), wavelet(1.0), "unit 2^{k}");
+        let ratio = wavelet(2f64.powi(k)) / wavelet(1.0);
+        assert!((ratio - 1.0).abs() < 1e-12, "unit 2^{k}: {ratio}");
     }
 }
 
