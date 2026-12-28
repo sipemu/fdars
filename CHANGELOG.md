@@ -42,14 +42,19 @@ Changed below).
     point has a valid weight still work, for example a repeated last point of an even number of points. `kcfc_cluster` also rejects decreasing grids, which gave one cluster.
   - **New errors: any repeated point for `deriv` distances of order 2 and above**, which grew without limit on finer grids (41 instead of 8.4 with 801 points). Order 1 converges to the right value and stays.
   - **New error: a test curve with NaN in `elastic_conformal_anomaly`.** Its score was NaN; with 5 calibration curves it was not flagged, with 30 it was. `elastic_conformal_anomaly_full` was an error already. A NaN in a calibration curve has been an error since GH #169.
-- **Steep densities did not come back from the log-quantile-density transform** (GH #146).
+- **Steep densities did not come back from the log-quantile-density transform, and quantile functions ended before the grid** (GH #146).
   - **Results change: `inverse_lqd` if ψ changes by more than ln 2 between two quantiles.** Simpson's rule was used for values up to 1e20 at the ends of the quantile function. For a normal density with standard deviation 0.05
     and height 8 on [0, 1], the largest error after `lqd_transform` and `inverse_lqd` was about 7 with any number of points. It is now 0.67 with 201 points and quantiles, and 0.008 with 2001 and 20001. For an exponential density with rate 20
     (height 20) on 201 or more points it was 199 to 3555 and is now at most 0.7. Other results of `inverse_lqd` keep their bits.
   - **Results change: `lqd_transform`, and with it `lqd_fpca`.** ψ(1) is now minus the log density at the last point. For many densities it was the value a little before it, which differed by 0.01 for a normal density with
     standard deviation 0.15 on 41 points and by 0.8 for a density that is nearly 0 at the end. If the distribution function missed 1 by more than a tenth of a quantile step (coarse grids), it is now divided by its last value;
     several quantiles near the end had the value at the end before. All other values of ψ keep their bits.
-  - The distribution function in `lqd_transform` can no longer decrease for a peak narrower than the grid step.
+  - **Results change: `wasserstein2_distance`, `wasserstein_barycenter`, `frechet_mean`, `frechet_variance`, `frechet_anova` and Fréchet regression of densities**, where a density is nearly 0 at the right end or the grid is coarse for it.
+    The distribution function could reach 1 before the last point, by rounding or because Simpson's rule gives another total than the normalisation, and the last quantile was that point. It is now the end of the grid, and a total that misses 1 by more than a quantile step is corrected.
+    For two groups of normal densities on 20 points the statistic of `frechet_anova` was 1173 and is now 14439; exact quantile functions give 16332. The barycenter of normal densities with standard deviation 0.05 on 2001 points had an error of 4.6, now 0.03.
+    In 432 comparisons with exact quantile functions per function (8 shapes, 6 widths, 9 grids) the summed error fell by a factor of 6 for distances, 12 for barycenters and 9 to 12 for regression. Distances got worse by more than 5 % in 48 of them, by 0.018 at most, on grids that do not resolve the density or its jumps.
+  - **Results change: extrapolation with Fréchet regression of densities beyond the grid.** Several quantiles at the end of the grid could give a density of up to 2000 there and nearly 0 elsewhere.
+  - The distribution functions can no longer decrease for a peak narrower than the grid step.
   - Limit, now documented at `inverse_lqd`: ψ does not show the shape of the density between two quantiles. If a flat part of the support holds less probability than one quantile step, use more quantiles or a shorter grid.
     A normal density with standard deviation 0.05 plus 0.01 has an error of 3.7 with 201 quantiles (2.1 before) and 0.028 with 2001 (0.019 before).
 - **`elastic_logistic` depended on the number of points and on the unit of time, and small curves lost their β** (GH #174).

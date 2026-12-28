@@ -507,10 +507,14 @@ fn rng_stream_seed_for_thread_bit_identical() {
 // ════════════════════════════════════════════════════════════════════════════════════════════════
 
 // Captured from CURRENT frechet_anova (identical to the Phase-48 goldens — same fixture, seed=42).
-const FRECHET_STATISTIC: f64 = 1.17320834419366224e3;
+// The statistic changed with GH #146: the last quantile of a density is now the end of the grid. It was a point
+// before it that differed between the densities. Exact quantile functions give 16331.9
+// (tests/density_round_trip.rs). The new values are from a sequential build (--no-default-features); the parallel
+// build has the same bits.
+const FRECHET_STATISTIC: f64 = 1.44390925772095761e4;
 const FRECHET_P_PERM_999: f64 = 1.00000000000000002e-3; // n_perm=999 → parallel branch
 const FRECHET_P_PERM_50: f64 = 1.96078431372549017e-2; // n_perm=50 → sequential branch
-const FRECHET_P_ASYMPTOTIC: f64 = 4.05441402554881990e-257;
+const FRECHET_P_ASYMPTOTIC: f64 = 0.0; // below the smallest f64
 
 /// Deterministic two-group **density** data (rows strictly positive — WassersteinDensitySpace),
 /// mirroring the Phase-48 `two_group_densities` fixture EXACTLY so the goldens coincide.

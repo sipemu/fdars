@@ -131,9 +131,12 @@ fn golden_frechet_anova_parallel() {
     let r = frechet_anova(&data, &argvals, &labels, 999, 42).unwrap();
     // Captured from pre-parallel sequential frechet_anova; BIT-IDENTICAL after the iter_maybe_parallel!
     // swap and under both feature configs (each perm reseeds seed+perm → order-independent).
-    assert_eq!(r.statistic, 1.17320834419366224e3);
+    // The value changed with GH #146: the last quantile of a density is now the end of the grid. It was a point before
+    // it that differed between the densities. Exact quantile functions give 16331.9 (tests/density_round_trip.rs).
+    // The new value is from a sequential build (--no-default-features); the parallel build has the same bits.
+    assert_eq!(r.statistic, 1.44390925772095761e4);
     assert_eq!(r.p_value_permutation, 1.00000000000000002e-3);
-    assert_eq!(r.p_value_asymptotic, 4.05441402554881990e-257);
+    assert_eq!(r.p_value_asymptotic, 0.0); // below the smallest f64
 }
 
 #[test]
@@ -142,6 +145,9 @@ fn golden_frechet_anova_below_threshold() {
     let (data, argvals, labels) = two_group_densities(12, 20);
     let r = frechet_anova(&data, &argvals, &labels, 50, 42).unwrap();
     // Below-threshold sequential branch — also bit-identical.
-    assert_eq!(r.statistic, 1.17320834419366224e3);
+    // The value changed with GH #146: the last quantile of a density is now the end of the grid. It was a point before
+    // it that differed between the densities. Exact quantile functions give 16331.9 (tests/density_round_trip.rs).
+    // The new value is from a sequential build (--no-default-features); the parallel build has the same bits.
+    assert_eq!(r.statistic, 1.44390925772095761e4);
     assert_eq!(r.p_value_permutation, 1.96078431372549017e-2);
 }

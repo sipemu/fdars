@@ -433,6 +433,22 @@ pub(crate) fn distribution_function(density: &[f64], x: &[f64], tolerance: f64) 
     cdf
 }
 
+/// Quantiles at the even probabilities `t`, from 0 to 1, of a density with the integral 1.
+///
+/// Rounding errors can make the distribution function reach 1 long before the end of the grid if the
+/// density is very small there. The last quantile is still the end of the grid, as the first one is
+/// its start.
+pub(crate) fn quantile_function(density: &[f64], x: &[f64], t: &[f64]) -> Vec<f64> {
+    // A smaller error moves no quantile by more than one step of `t`.
+    let cdf = distribution_function(density, x, 1.0 / (t.len() - 1) as f64);
+    let mut quantiles: Vec<f64> = t.iter().map(|&t| linear_interp(&cdf, x, t)).collect();
+    let m = x.len();
+    if let (true, Some(last)) = (m > 1 && cdf[m - 2] >= 1.0, quantiles.last_mut()) {
+        *last = x[m - 1];
+    }
+    quantiles
+}
+
 /// Cumulative Simpson integration; pairs of intervals with a width ratio above `max_ratio` use the
 /// trapezoidal rule.
 fn cumulative_integral(y: &[f64], x: &[f64], max_ratio: f64) -> Vec<f64> {

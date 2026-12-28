@@ -11,7 +11,7 @@
 
 use crate::density_fda::{dedup_adjacent, quantile_density_from_q, wasserstein_barycenter};
 use crate::error::FdarError;
-use crate::helpers::{cumulative_integral_positive, linear_interp, trapz};
+use crate::helpers::{linear_interp, quantile_function, trapz};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 
@@ -165,9 +165,8 @@ pub fn wasserstein2_distance(a: &[f64], b: &[f64], argvals: &[f64]) -> Result<f6
 
 /// Quantile function `Q(t)` of a density `row` on `argvals`, evaluated at `t_grid`.
 ///
-/// Normalizes the density to integrate to 1, forms its CDF via
-/// [`cumulative_integral_positive`], and inverts by interpolating the CDF at each probability
-/// `t` — replicating the density→quantile step of
+/// Normalizes the density to integrate to 1 and inverts its CDF with [`quantile_function`] at each
+/// probability `t` — replicating the density→quantile step of
 /// [`crate::density_fda::wasserstein_barycenter`].
 #[inline]
 fn density_to_quantile(row: &[f64], argvals: &[f64], t_grid: &[f64]) -> Vec<f64> {
@@ -178,11 +177,26 @@ fn density_to_quantile(row: &[f64], argvals: &[f64], t_grid: &[f64]) -> Vec<f64>
         1.0 / integral
     };
     let norm: Vec<f64> = row.iter().map(|&v| v * inv).collect();
-    let cdf = cumulative_integral_positive(&norm, argvals);
-    t_grid
-        .iter()
-        .map(|&t| linear_interp(&cdf, argvals, t))
-        .collect()
+    quantile_function(&norm, argvals, t_grid)
+}
+
+/// Set quantiles that differ from an end of the grid only by rounding errors to it, if there are several.
+/// Returns how many of them at the start to skip: all but the last.
+///
+/// Extrapolation weights push quantiles beyond the grid, and they are clamped to its end. The slope between two
+/// such quantiles is 0, or nearly 0 if one of them, a weighted mean of the ends, misses the end by a rounding
+/// error. This gave a density of 1e6 there, and nearly 0 elsewhere (GH #146).
+fn merge_end_values(q: &mut [f64], lb: f64, ub: f64) -> usize {
+    let tolerance = 1e-12 * (ub - lb) + 64.0 * f64::EPSILON * lb.abs().max(ub.abs());
+    let end = q.partition_point(|&v| v < ub - tolerance);
+    if q.len() - end > 1 {
+        q[end..].fill(ub);
+    }
+    let start = q.partition_point(|&v| v <= lb + tolerance);
+    if start > 1 {
+        q[..start].fill(lb);
+    }
+    start.saturating_sub(1)
 }
 
 /// Signed weighted quantile average → density, with a sort-based monotone
@@ -257,6 +271,7 @@ pub(crate) fn signed_quantile_average(
     for v in q_bar.iter_mut() {
         *v = v.clamp(lb, ub);
     }
+    let skip = merge_end_values(&mut q_bar, lb, ub);
     let q_range = q_bar[n_q - 1] - q_bar[0];
     if q_range < 1e-15 {
         return Err(FdarError::ComputationFailed {
@@ -269,7 +284,7 @@ pub(crate) fn signed_quantile_average(
     // functions, already on the argvals x-scale — no rescale-to-full-support, which
     // would spuriously stretch a narrow barycenter across the whole grid).
     let dens_raw = quantile_density_from_q(&q_bar, &t_grid);
-    let (q_dedup, dens_dedup) = dedup_adjacent(&q_bar, &dens_raw);
+    let (q_dedup, dens_dedup) = dedup_adjacent(&q_bar[skip..], &dens_raw[skip..]);
     let dens: Vec<f64> = argvals
         .iter()
         .map(|&x| linear_interp(&q_dedup, &dens_dedup, x))

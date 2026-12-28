@@ -71,8 +71,8 @@
 
 use crate::error::FdarError;
 use crate::helpers::{
-    cumulative_integral_positive, cumulative_pairs, distribution_function, linear_interp,
-    positive_width_ratio, trapezoid, trapz, widths_differ,
+    cumulative_pairs, distribution_function, linear_interp, positive_width_ratio,
+    quantile_function, trapezoid, trapz, widths_differ,
 };
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
@@ -486,10 +486,10 @@ fn compute_q_bar(
             });
         }
         let norm_row: Vec<f64> = row.iter().map(|&v| v / integral).collect();
-        let cdf_i = cumulative_integral_positive(&norm_row, argvals);
+        let q_i = quantile_function(&norm_row, argvals, t_grid);
         let wi = w_vec[i];
         for j in 0..n_q {
-            q_bar[j] += wi * linear_interp(&cdf_i, argvals, t_grid[j]);
+            q_bar[j] += wi * q_i[j];
         }
     }
     Ok(q_bar)
