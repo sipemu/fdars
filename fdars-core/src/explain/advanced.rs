@@ -236,7 +236,8 @@ pub struct ConformalPredictionResult {
     pub lower: Vec<f64>,
     /// Upper bounds of prediction intervals (length n_test).
     pub upper: Vec<f64>,
-    /// Quantile of calibration residuals.
+    /// Half width of the intervals: the calibration residual of rank `k = ⌈(n_cal + 1) (1 - alpha)⌉`, or the largest
+    /// one if there are fewer than `k`.
     pub residual_quantile: f64,
     /// Empirical coverage on the calibration set.
     pub coverage: f64,

@@ -249,6 +249,15 @@ pub(crate) fn check_calibration_scores(scores: &[f64], rows: &[usize]) -> Result
     }
 }
 
+/// The `k`-th smallest score with `k = ⌈(n + 1) coverage⌉`, or the largest if `k > n`. Sorts the scores, NaN last.
+///
+/// `coverage` must be positive and `scores` not empty.
+pub(crate) fn finite_conformal_quantile(scores: &mut [f64], coverage: f64) -> f64 {
+    crate::helpers::sort_nan_safe(scores);
+    let n = scores.len();
+    scores[ceil_rank((n + 1) as f64 * coverage).min(n) - 1]
+}
+
 /// Compute conformal quantile: the k-th smallest score where k = ceil((n+1)*(1-alpha)).
 ///
 /// Uses exact order statistic (no interpolation) to preserve the finite-sample

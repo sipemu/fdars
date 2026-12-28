@@ -1,4 +1,5 @@
 use super::ToleranceBand;
+use crate::conformal::ceil_rank;
 use crate::matrix::FdMatrix;
 
 /// Column-wise mean and standard deviation.
@@ -66,11 +67,11 @@ pub(super) fn build_band(center: Vec<f64>, half_width: Vec<f64>) -> ToleranceBan
     }
 }
 
-/// Extract the percentile value from a sorted slice.
-pub(super) fn percentile_sorted(sorted: &mut [f64], p: f64) -> f64 {
-    crate::helpers::sort_nan_safe(sorted);
-    let idx = ((sorted.len() as f64 * p).ceil() as usize).min(sorted.len()) - 1;
-    sorted[idx]
+/// Sort the values and take the one of rank `⌈n p⌉`, for `p` in (0, 1).
+pub(super) fn percentile_sorted(values: &mut [f64], p: f64) -> f64 {
+    crate::helpers::sort_nan_safe(values);
+    let n = values.len();
+    values[ceil_rank(n as f64 * p).min(n) - 1]
 }
 
 /// Validate common tolerance band parameters. Returns false if any are invalid.

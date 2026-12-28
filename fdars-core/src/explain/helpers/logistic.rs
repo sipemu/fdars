@@ -5,8 +5,6 @@ use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::scalar_on_function::sigmoid;
 
-use super::stability::quantile_sorted;
-
 /// Compute base logistic eta for one observation, excluding a given component.
 pub(crate) fn logistic_eta_base(
     fit_intercept: f64,
@@ -172,18 +170,15 @@ pub(crate) fn validate_conformal_inputs(
     (n_proper >= ncomp + 2).then_some((n_cal, n_proper))
 }
 
-/// Compute conformal calibration quantile and coverage from absolute residuals.
+/// The calibration residual of rank `⌈(cal_n + 1) (1 - alpha)⌉` (at most `cal_n`), and the share of residuals up to it.
 pub(crate) fn conformal_quantile_and_coverage(
     calibration_scores: &[f64],
     cal_n: usize,
     alpha: f64,
 ) -> (f64, f64) {
-    let q_level = (crate::conformal::ceil_rank((cal_n + 1) as f64 * (1.0 - alpha)) as f64
-        / cal_n as f64)
-        .min(1.0);
     let mut sorted_scores = calibration_scores.to_vec();
-    crate::helpers::sort_nan_safe(&mut sorted_scores);
-    let residual_quantile = quantile_sorted(&sorted_scores, q_level);
+    let residual_quantile =
+        crate::conformal::finite_conformal_quantile(&mut sorted_scores, 1.0 - alpha);
 
     let coverage = calibration_scores
         .iter()

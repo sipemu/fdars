@@ -52,6 +52,28 @@ fn test_normal_quantile_known_values() {
     assert!(q_invalid2.is_nan());
 }
 
+/// The rank `⌈n p⌉` from integers: 1000 * (1 - 2 * 0.09) is computed as 820.0000000000001.
+#[test]
+fn percentiles_of_bootstrap_samples_have_the_exact_rank() {
+    use super::helpers::percentile_sorted;
+    for n in [10_usize, 100, 200, 500, 1000, 2000] {
+        let mut values: Vec<f64> = (1..=n).rev().map(|k| k as f64).collect();
+        for percent in 1..=99_usize {
+            let coverage = percentile_sorted(&mut values, percent as f64 / 100.0);
+            assert_eq!(
+                coverage,
+                (n * percent).div_ceil(100) as f64,
+                "{n} {percent}"
+            );
+            if percent < 50 {
+                let p = 1.0 - 2.0 * (percent as f64 / 100.0);
+                let expected = (n * (100 - 2 * percent)).div_ceil(100) as f64;
+                assert_eq!(percentile_sorted(&mut values, p), expected, "{n} {percent}");
+            }
+        }
+    }
+}
+
 // ── FPCA tolerance band tests ──
 
 #[test]

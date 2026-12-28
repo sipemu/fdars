@@ -1,6 +1,6 @@
-use super::helpers::{build_band, percentile_sorted};
+use super::helpers::build_band;
 use super::{NonConformityScore, ToleranceBand};
-use crate::conformal::{ceil_rank, conformal_rank};
+use crate::conformal::{conformal_rank, finite_conformal_quantile};
 use crate::error::FdarError;
 use crate::fdata::mean_1d;
 use crate::matrix::FdMatrix;
@@ -175,9 +175,7 @@ pub fn try_conformal_prediction_band(
         .map(|&i| nonconformity_score(data, i, &center, m, score_type))
         .collect();
 
-    // Conformal quantile: ceil((n_cal + 1) * coverage) / n_cal
-    let level = (ceil_rank((n_cal + 1) as f64 * coverage) as f64 / n_cal as f64).min(1.0);
-    let q = percentile_sorted(&mut scores, level);
+    let q = finite_conformal_quantile(&mut scores, coverage);
 
     // Build band depending on score type
     let half_width = match score_type {
