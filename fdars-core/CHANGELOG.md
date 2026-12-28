@@ -62,6 +62,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Results change: `detect_peaks` with `min_distance`** (GH #174), and with it `analyze_peak_timing` and `classify_seasonality`, which ask for 0.7 periods between peaks. Of two close peaks the earlier one stayed, also if the later one was higher, so the highest peak of a curve could be lost: in 14 % of 6000 random curves.
+  Now the peaks are taken from the highest to the lowest, and each one that is left removes those closer than the distance; of equal ones the earlier stays. Without `min_distance` the results keep their bits. There is no option for the old rule: call `detect_peaks` without a distance and drop the peaks that are too close to the one before.
+  In a simulation with two peaks per cycle, the second 10 % lower, and a small trend, the mean error of the timing went from 0.17 to 0.01 of a cycle. If both are equally high, a trend or noise decides which one is found.
 - **Results change: limits in the alignment scores that did not follow the units of the curves** (GH #175), only for curves in small units or almost constant ones; 1500 random data sets in units of 0.01 to 1e6 keep their bits.
   - `alignment_quality`: `phase_fraction()` was 0 for a total variance below 1e-10, and `pointwise_variance_ratio` 1 for variances below 1e-15, for example for curves in units of 1e-9. They are now 0 and 1 only if the curves are equal up to rounding errors, or differ very little compared with other points.
   - `pairwise_correlation_score` gave 0 for pairs of curves in units of 1e-9. A pair now counts as 0 only if one of the curves is constant up to rounding errors.
@@ -193,7 +196,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   - The weights of `ewma_scores`, `spm_ewma_monitor`, `spm_mewma_monitor`, `spm_amewma_monitor` and `arl0_ewma_t2` must be in (0, 1], but NaN was accepted. It is now an error.
   - **Results change: `detect_peaks` if the range of the data is below 1e-15.** The prominences were too small, and `min_prominence` removed the peaks: 0.004 instead of 1 for a range of 4e-18. Curves that are constant up to rounding
     errors keep their results.
-  - The documentation of `detect_peaks` now says that `min_distance` keeps the earlier of two close peaks, also if the later one is higher.
 - **Flat-topped peaks, false inflections, the place of peaks, and warps from small ψ** (GH #144, GH #174). Landmarks found before keep their bits, except as described here.
   - **Results change: `detect_landmarks` and `detect_and_register` for peaks and valleys with a flat top.** A peak was missed if its highest value occurs at two or more neighbouring points, as in
     counts, rounded or cut-off data. It is now one peak, in the middle in time between the first and the last of these points. A flat part that rises further on one side, or that reaches

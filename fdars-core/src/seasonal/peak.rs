@@ -57,13 +57,12 @@ fn detect_peaks_single_curve(
             continue;
         };
         let index = middle_index(first, last);
-        if peak_indices
-            .last()
-            .map_or(true, |previous| index - previous >= min_dist_points)
-        {
+        if peak_indices.last() != Some(&index) {
             peak_indices.push(index);
         }
     }
+
+    let peak_indices = higher_peaks(curve, peak_indices, min_dist_points);
 
     let peaks: Vec<Peak> = prominent_peaks(curve, &peak_indices, data_range, min_prominence)
         .into_iter()
@@ -77,6 +76,31 @@ fn detect_peaks_single_curve(
     let distances: Vec<f64> = peaks.windows(2).map(|w| w[1].time - w[0].time).collect();
 
     (peaks, distances)
+}
+
+/// The peaks that are left if, from the highest to the lowest, each removes the peaks closer than `min_distance`. Of
+/// equal ones the earliest comes first.
+fn higher_peaks(curve: &[f64], peaks: Vec<usize>, min_distance: usize) -> Vec<usize> {
+    let mut order: Vec<usize> = (0..peaks.len()).collect();
+    order.sort_by(|&a, &b| curve[peaks[b]].total_cmp(&curve[peaks[a]]));
+    let mut keep = vec![true; peaks.len()];
+    for k in order {
+        if !keep[k] {
+            continue;
+        }
+        let close = |other: &usize| peaks[*other].abs_diff(peaks[k]) < min_distance;
+        for other in (0..k).rev().take_while(close) {
+            keep[other] = false;
+        }
+        for other in (k + 1..peaks.len()).take_while(close) {
+            keep[other] = false;
+        }
+    }
+    let mut keep = keep.into_iter();
+    peaks
+        .into_iter()
+        .filter(|_| keep.next() == Some(true))
+        .collect()
 }
 
 /// Detect peaks in functional data.
@@ -99,8 +123,9 @@ fn detect_peaks_single_curve(
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
-/// * `min_distance` - Minimum time between peaks (None = no constraint). Peaks are taken in the order of
-///   time: of two that are closer, the earlier one is kept, even if the later one is higher
+/// * `min_distance` - Minimum time between peaks (None = no constraint). From the highest peak to the lowest, each
+///   one that is left removes the peaks closer than this; of equal ones the earlier stays. So the highest peak is
+///   always found
 /// * `min_prominence` - Minimum prominence (0-1 scale, None = no filter), applied after `min_distance`
 /// * `smooth_first` - Whether to smooth data before peak detection using Fourier basis
 /// * `smooth_nbasis` - Number of Fourier basis functions. If None and smooth_first=true,
