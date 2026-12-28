@@ -16,6 +16,7 @@
 //! - [`fregre_np_mixed`]: Nonparametric kernel regression with product kernels
 //! - [`fregre_plm`]: Partially linear regression, linear effects of covariates and a nonparametric effect of the curve
 //! - [`fregre_quantile`]: Quantile regression on FPC scores for one or several levels
+//! - [`fregre_cox`]: Cox regression for right-censored times
 //! - [`functional_logistic`]: Logistic regression for binary outcomes
 //! - [`fregre_cv`]: Cross-validation for number of FPC components
 //!
@@ -40,6 +41,8 @@ use crate::regression::{FpcaResult, PlsResult};
 mod additive;
 mod bootstrap;
 mod check_loss;
+mod cox;
+mod cox_likelihood;
 mod cv;
 mod fregre_lm;
 mod glm;
@@ -63,6 +66,9 @@ pub use additive::{
 pub use bootstrap::{
     bootstrap_ci_fregre_lm, bootstrap_ci_fregre_lm_with_argvals, bootstrap_ci_functional_logistic,
     bootstrap_ci_functional_logistic_with_argvals,
+};
+pub use cox::{
+    fregre_cox, predict_fregre_cox, predict_fregre_cox_survival, CoxTest, CoxTies, FregreCoxResult,
 };
 pub use cv::{fregre_basis_cv, fregre_np_cv};
 pub use fregre_lm::{

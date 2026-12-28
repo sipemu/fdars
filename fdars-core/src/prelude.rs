@@ -27,9 +27,10 @@ pub use crate::autodiff::{
     Var,
 };
 pub use crate::scalar_on_function::{
-    fregre_plm, fregre_quantile, predict_curve_generic, predict_fregre_plm,
-    predict_fregre_quantile, try_predict_curve_generic, CrossingQuantiles, FregreLmResult,
-    FregrePlmResult, FregreQuantileResult, FunctionalLogisticResult,
+    fregre_cox, fregre_plm, fregre_quantile, predict_curve_generic, predict_fregre_cox,
+    predict_fregre_cox_survival, predict_fregre_plm, predict_fregre_quantile,
+    try_predict_curve_generic, CoxTest, CoxTies, CrossingQuantiles, FregreCoxResult,
+    FregreLmResult, FregrePlmResult, FregreQuantileResult, FunctionalLogisticResult,
 };
 
 // Boosting and Bayesian functional regression results (Phase 43 REG-06)

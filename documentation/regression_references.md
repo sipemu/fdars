@@ -14,6 +14,8 @@ This document maps each public regression function to the paper(s) that describe
 | `fregre_plm` | Partially linear model: linear effects of covariates, kernel estimate of the effect of the curve | Aneiros-Pérez & Vieu (2006) |
 | `fregre_quantile` | Quantile regression on FPC scores, exact minimum of the check loss | Koenker & Bassett (1978); Koenker & d'Orey (1987) |
 | `predict_fregre_quantile` | Predicted quantiles, optionally rearranged so that they do not cross | Chernozhukov et al. (2010) |
+| `fregre_cox` | Cox regression for right-censored times on FPC scores; ties by Efron or Breslow; `ncomp` by cross-validated partial likelihood | Cox (1972); Efron (1977); Breslow (1974); Verweij & van Houwelingen (1993) |
+| `predict_fregre_cox`, `predict_fregre_cox_survival` | Linear predictors and survival curves of new curves, exp(-H0(t) exp(eta)) | Breslow (1974) |
 | `functional_logistic` | Logistic regression for binary outcomes | Ramsay & Silverman (2005), Ch. 14 |
 | `fregre_lm_multi` | Multiple functional predictors: y = alpha + sum_k integral(beta_k(t) X_k(t)) dt | Ramsay & Silverman (2005), Ch. 15; Febrero-Bande & Oviedo de la Fuente (2012) |
 
@@ -74,8 +76,11 @@ This document maps each public regression function to the paper(s) that describe
 ## Bibliography
 
 - Aneiros-Pérez, G. & Vieu, P. (2006). Semi-functional partial linear regression. *Statistics & Probability Letters*, 76(11), 1102--1110. [doi:10.1016/j.spl.2005.12.007](https://doi.org/10.1016/j.spl.2005.12.007)
+- Breslow, N. (1974). Covariance analysis of censored survival data. *Biometrics*, 30(1), 89--99. [doi:10.2307/2529620](https://doi.org/10.2307/2529620)
 - Chernozhukov, V., Fernández-Val, I. & Galichon, A. (2010). Quantile and probability curves without crossing. *Econometrica*, 78(3), 1093--1125. [doi:10.3982/ECTA7880](https://doi.org/10.3982/ECTA7880)
+- Cox, D. R. (1972). Regression models and life-tables. *Journal of the Royal Statistical Society, Series B*, 34(2), 187--202. [doi:10.1111/j.2517-6161.1972.tb00899.x](https://doi.org/10.1111/j.2517-6161.1972.tb00899.x)
 - Cuevas, A., Febrero, M. & Fraiman, R. (2004). An ANOVA test for functional data. *Computational Statistics & Data Analysis*, 47(1), 111--122. [doi:10.1016/j.csda.2003.10.021](https://doi.org/10.1016/j.csda.2003.10.021)
+- Efron, B. (1977). The efficiency of Cox's likelihood function for censored data. *Journal of the American Statistical Association*, 72(359), 557--565. [doi:10.1080/01621459.1977.10480613](https://doi.org/10.1080/01621459.1977.10480613)
 - Febrero-Bande, M. & Oviedo de la Fuente, M. (2012). Statistical Computing in Functional Data Analysis: The R Package fda.usc. *Journal of Statistical Software*, 51(4), 1--28. [doi:10.18637/jss.v051.i04](https://doi.org/10.18637/jss.v051.i04)
 - Ferraty, F. & Vieu, P. (2006). *Nonparametric Functional Data Analysis*. Springer. [doi:10.1007/0-387-36620-2](https://doi.org/10.1007/0-387-36620-2)
 - Hoerl, A. E. & Kennard, R. W. (1970). Ridge regression: biased estimation for nonorthogonal problems. *Technometrics*, 12(1), 55--67. [doi:10.1080/00401706.1970.10488634](https://doi.org/10.1080/00401706.1970.10488634)
@@ -91,5 +96,6 @@ This document maps each public regression function to the paper(s) that describe
 - Srivastava, A. & Klassen, E. P. (2016). *Functional and Shape Data Analysis*. Springer. [doi:10.1007/978-1-4939-4020-2](https://doi.org/10.1007/978-1-4939-4020-2)
 - Tucker, J. D., Wu, W. & Srivastava, A. (2013). Generative models for functional data using phase and amplitude separation. *Computational Statistics & Data Analysis*, 61, 50--66. [doi:10.1016/j.csda.2012.11.015](https://doi.org/10.1016/j.csda.2012.11.015)
 - Tucker, J. D., Wu, W. & Srivastava, A. (2014). Analysis of proteomics data: Bayesian alignment of functions. *Electronic Journal of Statistics*, 8(2), 1769--1797. [doi:10.1214/14-EJS937](https://doi.org/10.1214/14-EJS937)
+- Verweij, P. J. M. & van Houwelingen, H. C. (1993). Cross-validation in survival analysis. *Statistics in Medicine*, 12(24), 2305--2314. [doi:10.1002/sim.4780122407](https://doi.org/10.1002/sim.4780122407)
 - Wood, S. N. (2006). *Generalized Additive Models: An Introduction with R*. Chapman & Hall/CRC. [doi:10.1201/9781420010404](https://doi.org/10.1201/9781420010404)
 - Yao, F., Muller, H.-G. & Wang, J.-L. (2005b). Functional linear regression analysis for longitudinal data. *Annals of Statistics*, 33(6), 2873--2903. [doi:10.1214/009053605000000660](https://doi.org/10.1214/009053605000000660)
