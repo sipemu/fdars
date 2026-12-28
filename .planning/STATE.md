@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-28T09:29:14.920Z"
+last_updated: "2026-12-28T10:45:48.725Z"
 last_activity: 2026-12-28
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 7880c1b8bf1b62a93abfde273b12a89f6e59cd60
+state_head: a954b18613b499acd9f48f47f244b36e35fc8d5c
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-28 - Completed quick task 261228-czj: relative limits (GH #175), partially linear regression (GH #131), quantile regression (GH #129); two changes for GH #175 held back as patches
+Last activity: 2026-12-28 - Completed quick task 261228-elw: rotation of closed curves across the start (GH #175), functional Cox regression (GH #130)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -289,6 +289,7 @@ Decisions relevant to current work (v0.47.0):
 | 261228-8y7 | conventions of other packages (GH #128): strict conformal variants, silhouette option, self-depth checks, unused labels in calinski_harabasz; small units and NaN in two functions; 87 doc examples (GH #119) and the scale in the shape quotient | 2026-12-28 | 8930d97f | [261228-8y7-conventions-of-other-packages-and-doc-ex](./quick/261228-8y7-conventions-of-other-packages-and-doc-ex/) |
 | 261228-9zc | bugs of GH #175: Hotelling's two-sample test with the variance within the groups and the F distribution, relative limits for small units, large labels, option for closed curves with a repeated point; jackknife standard errors for fast_fmm (GH #173); varimax_fpca (GH #132); ALE positions and the default for closed curves held back | 2026-12-28 | 8cc49636 | [261228-9zc-bugs-of-gh-175-ses-of-fast-fmm-gh-173-va](./quick/261228-9zc-bugs-of-gh-175-ses-of-fast-fmm-gh-173-va/) |
 | 261228-czj | limits relative to the data in cluster scores, seasonal strength and ALE bins (GH #175); fregre_plm, partially linear regression (GH #131); fregre_quantile, quantile regression with the exact minimum (GH #129); rotation of closed curves across the start and two-sample bands with all curves held back | 2026-12-28 | 7880c1b8 | [261228-czj-closed-rotation-absolute-limits-scb-two-](./quick/261228-czj-closed-rotation-absolute-limits-scb-two-/) |
+| 261228-elw | rotation of closed curves across the start, three pinned means recorded again (GH #175); fregre_cox, functional Cox regression with survival curves (GH #130); penalised form left out, beta_se of fregre_lm and functional_logistic open | 2026-12-28 | a954b186 | [261228-elw-closed-rotation-across-the-start-gh-175-](./quick/261228-elw-closed-rotation-across-the-start-gh-175-/) |
 
 ## Deferred Items
 
