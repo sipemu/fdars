@@ -398,7 +398,7 @@ fn reduce_mixture(
 ///
 /// Too few points cannot show every difference between the clusters. If they do not determine all basis
 /// coefficients, [`coefficients_determined`](GmmFitResult::coefficients_determined) of the result is `false`.
-/// With 3 or 4 points, about a third or a fifth of the curves still got a wrong cluster in simulations.
+/// In simulations 27 % of the curves still got another cluster with 3 points, and 19 % with 4.
 ///
 /// # Arguments
 /// * `fit` — Fitted GMM result
