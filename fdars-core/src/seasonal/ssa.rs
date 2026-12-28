@@ -1,6 +1,7 @@
 use std::f64::consts::PI;
 
 use super::checks::check_series;
+use super::significance::{has_period, ROUNDING};
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 use crate::utility::{check_curves, check_finite_value, check_not_zero};
@@ -600,16 +601,22 @@ pub fn try_ssa_fdata(
 
 /// Detect seasonality using SSA.
 ///
-/// A series that cannot be decomposed gives `(false, 0.0, 0.0)`, as does a series without a period;
+/// A series that cannot be decomposed gives `(false, 0.0, 0.0)`, as does a series in which [`ssa`] finds no period;
 /// [`try_ssa_seasonality`] returns an error instead.
 ///
 /// # Arguments
 /// * `values` - Time series values
 /// * `window_length` - SSA window length
-/// * `confidence_threshold` - Minimum confidence for positive detection
+/// * `confidence_threshold` - Minimum confidence for positive detection. If None, a significance test decides
 ///
-/// The confidence does not separate noise from a period: white noise is reported as seasonal, too. See
-/// [the test for a period](crate::seasonal#is-there-a-period).
+/// # Is it seasonal?
+/// With `None`, the series is seasonal if [`ssa`] reports a period and
+/// [the significance test for flags](crate::seasonal#flags-of-ssa_seasonality-and-matrix_profile_seasonality) finds one, whatever the
+/// confidence is. This is so for 5 % of white noise series or fewer. The test does not check the reported period: with much noise
+/// that can be another one.
+///
+/// With a threshold, only the confidence decides. It does not separate noise from a period: it is about 1 for white noise with the
+/// default window, and low for a clear season with a trend or a mean far from 0.
 ///
 /// # Returns
 /// Tuple of (is_seasonal, detected_period, confidence)
@@ -622,6 +629,8 @@ pub fn ssa_seasonality(
 }
 
 /// Fallible counterpart of [`ssa_seasonality`]: same result on valid input.
+///
+/// Without a `confidence_threshold`, a significance test decides whether the series is seasonal, see [`ssa_seasonality`].
 ///
 /// # Errors
 ///
@@ -644,9 +653,20 @@ pub fn try_ssa_seasonality(
     window_length: Option<usize>,
     confidence_threshold: Option<f64>,
 ) -> Result<(bool, f64, f64), FdarError> {
-    let threshold = confidence_threshold.unwrap_or(0.1);
-    check_finite_value(threshold, "confidence_threshold")?;
+    if let Some(threshold) = confidence_threshold {
+        check_finite_value(threshold, "confidence_threshold")?;
+    }
     let result = try_ssa(values, window_length, None, None, None)?;
-    let is_seasonal = result.confidence >= threshold && result.detected_period > 0.0;
+    let is_seasonal = result.detected_period > 0.0
+        && match confidence_threshold {
+            Some(threshold) => result.confidence >= threshold,
+            None => !is_rounding_error(&result) && has_period(values),
+        };
     Ok((is_seasonal, result.detected_period, result.confidence))
+}
+
+/// Whether the component with the detected period is only a rounding error of the largest one, as for a smooth trend.
+fn is_rounding_error(result: &SsaResult) -> bool {
+    let largest = result.singular_values.first().copied().unwrap_or(0.0);
+    result.confidence * largest.max(1e-15) <= ROUNDING * largest
 }

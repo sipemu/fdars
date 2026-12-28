@@ -404,22 +404,29 @@ fn distinct_width(times: &[f64], freqs: &[f64]) -> f64 {
 
 /// False alarm probability of the largest power after Baluev (2008), for white noise.
 ///
-/// The power is `(n - 1) / 2` times the share of the sum of squares that the sinusoid explains; this share has a beta
-/// distribution at a single frequency. Over a range of frequencies the number of peaks above it has the
-/// expected value `tau`. At most the sum over the single frequencies.
+/// The power is `(n - 1) / 2` times the share of the sum of squares that the sinusoid explains.
 fn baluev_fap(power: f64, times: &[f64], freqs: &[f64]) -> f64 {
     let n = times.len() as f64;
     let share = (2.0 * power / (n - 1.0)).clamp(0.0, 1.0);
-    let left = 1.0 - share;
-    let single = left.powf(0.5 * (n - 3.0));
     let mean = times.iter().sum::<f64>() / n;
     let variance = times.iter().map(|t| (t - mean).powi(2)).sum::<f64>() / n;
     let width = (4.0 * PI * variance).sqrt() * distinct_width(times, freqs);
+    baluev_probability(share, n, width, freqs.len())
+}
+
+/// Probability that a sinusoid explains more than `share` of the sum of squares of `n` values of white noise.
+///
+/// The share has a beta distribution at a single frequency. Over a range of frequencies the number of peaks above it has the
+/// expected value `tau`. At most the sum over the single frequencies. `width` is the range of the frequencies times
+/// `sqrt(4 pi var(times))`. One degree of freedom is taken by the mean; lower `n` if more is removed.
+pub(super) fn baluev_probability(share: f64, n: f64, width: f64, frequencies: usize) -> f64 {
+    let left = 1.0 - share;
+    let single = left.powf(0.5 * (n - 3.0));
     let gamma =
         (2.0 / (n - 1.0)).sqrt() * (ln_gamma(0.5 * (n - 1.0)) - ln_gamma(0.5 * n - 1.0)).exp();
     let tau = gamma * width * left.powf(0.5 * (n - 4.0)) * (0.5 * (n - 1.0) * share).sqrt();
     let any = single * (-tau).exp() - (-tau).exp_m1();
-    any.min(single * freqs.len() as f64).clamp(0.0, 1.0)
+    any.min(single * frequencies as f64).clamp(0.0, 1.0)
 }
 
 /// Smallest and largest value.

@@ -41,6 +41,41 @@
 //! assert!(probability(&seasonal) < 1e-6);
 //! ```
 //!
+//! ## Flags of `ssa_seasonality` and `matrix_profile_seasonality`
+//!
+//! Without a threshold, [`ssa_seasonality`] and [`matrix_profile_seasonality`] test for a period. A parabola is removed first.
+//! The series has a period if one of these is significant:
+//!
+//! - a sinusoid with a period from 2 points to half the series, as in [`lomb_scargle`], at a level of 4 %;
+//! - a repeated shape with a period of 2 points to a third of the series: an F test of the mean cycle, at a level of 1 % for all
+//!   periods together. It finds narrow peaks, which a sinusoid does not.
+//!
+//! In simulations with 30 to 2000 values, 3 to 5 % of white noise series were called seasonal, with 12 to 20 values 1 to 3 %, for all window
+//! lengths; [`ssa`] with a window of 5 points reports almost no period for noise. A sine with the standard deviation of the noise
+//! was found in 60 % of the series with 24 values, 96 % with 40 and all with 100. The result does not
+//! depend on the level and the units of the values. The limits:
+//!
+//! - Series with fewer than 8 values are never seasonal, and [`ssa`] needs about 12 to report a period.
+//! - Correlated noise is often called seasonal: with 100 values and an autocorrelation of 0.3 in 17 % of the series, of 0.7 in 86 %, random walks
+//!   in 91 %; more often in longer series.
+//! - So are trends that a parabola does not follow, such as a step (53 % with 100 values). Remove them first.
+//! - Narrow peaks need three cycles. Extreme outliers can look like them: noise with a Cauchy distribution is called seasonal in 2 % of
+//!   the series with 100 values and in 13 % with 400.
+//!
+//! ```
+//! use fdars_core::seasonal::{matrix_profile_seasonality, ssa_seasonality};
+//!
+//! let noise = |i: usize| ((i * i) as f64 * 12.9898).sin() * 43758.5453 % 1.0;
+//! let y: Vec<f64> = (0..100).map(noise).collect();
+//! assert!(!ssa_seasonality(&y, None, None).0);
+//! assert!(!matrix_profile_seasonality(&y, None, None).0);
+//!
+//! // A peak every 12 points
+//! let y: Vec<f64> = (0..100).map(|i| noise(i) + if i % 12 == 5 { 5.0 } else { 0.0 }).collect();
+//! assert!(ssa_seasonality(&y, None, None).0);
+//! assert!(matrix_profile_seasonality(&y, None, None).0);
+//! ```
+//!
 //! Each function without a `Result` has a `try_*` counterpart that returns an error for input it
 //! cannot use.
 
@@ -55,6 +90,7 @@ mod matrix_profile;
 mod peak;
 mod period;
 mod sazed;
+mod significance;
 mod ssa;
 mod strength;
 mod tones;

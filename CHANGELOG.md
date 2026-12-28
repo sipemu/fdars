@@ -68,6 +68,11 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Results change: `ssa_seasonality` and `matrix_profile_seasonality` without a threshold no longer call noise seasonal** (GH #171), nor do `try_ssa_seasonality` and `try_matrix_profile_seasonality`. The default limit of 0.1 for the confidence is replaced by a significance test: after a parabola is removed, there must be a significant sinusoid or a significant repeated shape.
+  - White noise: nearly every series was called seasonal with the default windows. Now it is 3 to 5 % with 30 to 2000 values and less with fewer, for all window lengths. A sine with the standard deviation of the noise is found in 60 % of the series with 24 values, 96 % with 40 and all with 100; narrow peaks of one point with the same standard deviation in 37 % with 40 and 98 % with 100.
+  - `ssa_seasonality` now also finds seasons with a strong trend or a mean far from 0, which had a low confidence. The flags no longer depend on the level and the units of the values.
+  - Strongly correlated noise and steps are still often called seasonal. For `ssa_seasonality` this is now more frequent for long series: random walks with 400 values 100 % instead of 22 %, steps 94 % instead of 5 %. Remove such trends first. Series with fewer than 8 values, and narrow peaks with fewer than three cycles, are not seasonal.
+  - Only the flag changes: period and confidence keep their bits, and so does the flag with an explicit threshold. Pass `Some(0.1)` for the old rule.
 - **Results change: `scalar_on_shape` with `IndexMethod::Identity`, the default** (GH #172). β had norm 1 and this link has no slope, so the fit was only useful if the response happened to have the size of the SRSFs: R² was -1e10 for responses around 1e-5. Now `beta` has the size of the effect, as in `elastic.regression` of fdasrvf, and the fit does not depend on the units of the response.
   In simulations the error for new curves fell from 1.18 to 0.70 standard deviations of the response, and from 1.98 to 0.70 for the same response times 1000.
   - `beta`, `beta_coefficients` and `shape_scores` have the units of the model now: `fitted_values` are `shape_scores` plus the effect of the level, as before, and `h_coefficients` stays `[1.0]`. Divide `beta` by its norm if you need a function with norm 1.
@@ -282,8 +287,8 @@ Changed below).
     `false_alarm_probability` is below 5 % in 0.1 % of the series, the new one in 2.5 to 4 %.
   - New function `estimate_period_acf_refined`: the period of `estimate_period_acf` is a whole number of steps, the new one lies in between. It is within 1 % of the period in 74 instead of 28 % of
     simulated series.
-  - Documentation: how to tell whether there is a period at all. `autoperiod`, `estimate_period_acf`, `ssa` and `matrix_profile` return one for noise, too, and `ssa_seasonality` calls
-    white noise seasonal. The limits for shapes with two humps and for fewer than two cycles are described.
+  - Documentation: how to tell whether there is a period at all. `autoperiod`, `estimate_period_acf`, `ssa` and `matrix_profile` return one for noise, too, so a reported period
+    does not mean that there is one. The limits for shapes with two humps and for fewer than two cycles are described.
 - **Selected penalties, stopping rules and limits no longer depend on the units; `smooth_monotone` uses its penalty** (GH #163).
   Rescaled data (1e-9 to 1e9) now give rescaled results. Except for the changes named here, results at ordinary scales have the same bits.
   - **Results change: `lpeer` with `LambdaChoice::Gcv` or `LambdaChoice::Reml`, for all data.** The penalty was selected for the plain sum of squares of `peer`, but the

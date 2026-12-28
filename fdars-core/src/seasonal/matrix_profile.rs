@@ -1,5 +1,6 @@
 use super::acf_peaks::{acf_peaks, AcfPeak, MIN_RELATIVE_PROMINENCE};
 use super::checks::check_series;
+use super::significance::has_period;
 use crate::error::FdarError;
 use crate::matrix::FdMatrix;
 use crate::utility::{check_curves, check_finite_value, check_not_negative};
@@ -536,7 +537,7 @@ pub fn try_matrix_profile_fdata(
 
 /// Detect seasonality using Matrix Profile analysis.
 ///
-/// Returns true if significant periodicity is detected based on matrix profile analysis.
+/// Returns whether the series is seasonal, and the period of [`matrix_profile`].
 ///
 /// A series that cannot be used gives `(false, NaN, 0.0)`: `false` then does not mean that the series
 /// has no season. [`try_matrix_profile_seasonality`] returns an error instead.
@@ -544,10 +545,16 @@ pub fn try_matrix_profile_fdata(
 /// # Arguments
 /// * `values` - Time series values
 /// * `subsequence_length` - Length of subsequences to compare
-/// * `confidence_threshold` - Minimum confidence for positive detection. Default: 0.1
+/// * `confidence_threshold` - Minimum confidence for positive detection. If None, a significance test decides
 ///
-/// White noise mostly exceeds the default threshold. See
-/// [the test for a period](crate::seasonal#is-there-a-period).
+/// # Is it seasonal?
+/// With `None`, the series is seasonal if [`matrix_profile`] reports a period and
+/// [the significance test for flags](crate::seasonal#flags-of-ssa_seasonality-and-matrix_profile_seasonality) finds one, whatever the
+/// confidence is. This is so for 5 % of white noise series or fewer. The test does not check the reported period: with much noise
+/// that can be another one.
+///
+/// With a threshold, only the confidence decides. For white noise it depends on the lengths of the series and of the subsequences:
+/// with the default length it is mostly 0.3 to 0.6, with 5 points in 400 about 0.02.
 ///
 /// # Returns
 /// Tuple of (is_seasonal, detected_period, confidence)
@@ -565,6 +572,9 @@ pub fn matrix_profile_seasonality(
 
 /// Fallible counterpart of [`matrix_profile_seasonality`]: same result on valid input.
 ///
+/// Without a `confidence_threshold`, a significance test decides whether the series is seasonal, see
+/// [`matrix_profile_seasonality`].
+///
 /// # Errors
 ///
 /// Those of [`try_matrix_profile`], and [`FdarError::InvalidParameter`] if `confidence_threshold` is
@@ -574,11 +584,11 @@ pub fn try_matrix_profile_seasonality(
     subsequence_length: Option<usize>,
     confidence_threshold: Option<f64>,
 ) -> Result<(bool, f64, f64), FdarError> {
-    check_finite_value(confidence_threshold.unwrap_or(0.1), "confidence_threshold")?;
+    if let Some(threshold) = confidence_threshold {
+        check_finite_value(threshold, "confidence_threshold")?;
+    }
     let result = try_matrix_profile(values, subsequence_length, None)?;
-
-    let threshold = confidence_threshold.unwrap_or(0.1);
-    let is_seasonal = result.confidence >= threshold && result.primary_period > 0.0;
-
+    let is_seasonal = result.primary_period > 0.0
+        && confidence_threshold.map_or_else(|| has_period(values), |t| result.confidence >= t);
     Ok((is_seasonal, result.primary_period, result.confidence))
 }
