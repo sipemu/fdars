@@ -51,7 +51,7 @@ pub enum CovKernel {
         offset: f64,
         degree: u32,
     },
-    /// White noise kernel: `variance * delta(s, t)`.
+    /// White noise kernel: `variance * delta(s, t)`. Points that differ only by rounding errors are the same.
     WhiteNoise { variance: f64 },
     /// Sum of two kernels: `k1(s,t) + k2(s,t)`.
     Sum(Box<CovKernel>, Box<CovKernel>),
@@ -107,7 +107,8 @@ impl CovKernel {
                 inner.powi(*degree as i32)
             }
             CovKernel::WhiteNoise { variance } => {
-                if (s - t).abs() < 1e-15 {
+                let d = (s - t).abs();
+                if d < 1e-15 && d <= 8.0 * f64::EPSILON * s.abs().max(t.abs()) {
                     *variance
                 } else {
                     0.0
@@ -206,7 +207,7 @@ fn check_positive(name: &'static str, value: f64) -> Result<(), FdarError> {
 /// Lanczos gamma approximation and a robust Bessel K_nu implementation.
 fn eval_matern(s: f64, t: f64, length_scale: f64, variance: f64, nu: f64) -> f64 {
     let d = (s - t).abs();
-    if d < 1e-15 {
+    if d < 1e-15 && d <= 1e-8 * length_scale {
         return variance;
     }
     let r = d / length_scale;

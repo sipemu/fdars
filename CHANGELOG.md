@@ -32,6 +32,12 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Limits in units of time, and clearer errors** (GH #149). Results for ordinary time spans keep their bits.
+  - **Results change for very small or very large units of time**, where absolute limits had an effect: `lomb_scargle` for time spans below 1e-10 (the period was that of a span of 1e-10); the amplitude trends of `detect_amplitude_modulation` and `detect_amplitude_modulation_wavelet`, which were 0 for time spans of about 1e-6 and below;
+    `autoperiod` for spans below about 1e-8 (trend not removed); `estimate_period_acf` and `estimate_period_regression` for periods below 1e-15 (frequency 0); `estimate_period_fft` and `sazed` for periods above 1e15 (infinite or missing);
+    `landmark_register` for landmarks closer than 1e-15; `gradient_nonuniform` and `gradient` on uneven grids with steps below 1e-154 or above 1e154 (NaN).
+  - **Results change: `CovKernel::WhiteNoise` and `CovKernel::Matern` for points closer than 1e-15.** They counted as the same point. White noise now compares the distance with the points themselves, so that only rounding errors are ignored; Matérn compares it with the length scale.
+  - **New error: `kernel_classify_from_distances` rejects negative distances** between two curves. `funfem_cluster` names `argvals` in its error for repeated points and decreasing grids; it was an error about the SVD before.
 - **Grids with tiny steps, repeated points, and weights and distances that are not valid** (GH #149). Results for other input keep their bits.
   - **Results change: `gradient` and `try_gradient` on uneven grids with steps below 1e-12, and `iterative_shift_registration` there.** Such grids counted as even, because the limit was absolute: on [0, 1, 3, 4] times 1e-13 a line with the slope 2 had
     the slopes 1, 3, 3, 1. The limit is now relative as well. `sobolev_least_squares_score` rejects uneven grids of any scale, and the template check of the exponential-family registration notices a different range of any scale.

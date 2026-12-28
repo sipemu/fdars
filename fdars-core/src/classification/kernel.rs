@@ -232,7 +232,8 @@ pub fn fclassif_kernel(
 /// * `h_scalar` — Scalar bandwidth (0 = auto)
 ///
 /// # Errors
-/// Returns errors if `y.len() != n`, fewer than 2 classes, `func_dists` has NaN, or
+/// Returns errors if `y.len() != n`, fewer than 2 classes, `func_dists` has NaN or a negative distance
+/// between two curves, or
 /// `scalar_covariates` is not finite with one row per curve.
 /// Returns [`FdarError::ComputationFailed`] if a curve is infinitely far from all others.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -268,6 +269,17 @@ pub fn kernel_classify_from_distances(
     }
 
     check_distances(func_dists, "func_dists")?;
+    // The diagonal does not enter leave-one-out predictions.
+    if let Some(k) = (0..n * n).find(|&k| k / n != k % n && func_dists[k] < 0.0) {
+        return Err(FdarError::InvalidParameter {
+            parameter: "func_dists",
+            message: format!(
+                "must not contain negative distances, found one at ({}, {})",
+                k / n,
+                k % n
+            ),
+        });
+    }
     check_class_covariates(scalar_covariates, n)?;
 
     let scalar_dists = scalar_covariates.map(compute_pairwise_scalar);

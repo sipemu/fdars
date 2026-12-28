@@ -110,7 +110,7 @@ fn compute_estimate_period_fft(data: &FdMatrix, argvals: &[f64]) -> PeriodEstima
     }
 
     let dominant_freq = frequencies[max_idx];
-    let period = if dominant_freq > 1e-15 {
+    let period = if dominant_freq > 0.0 {
         1.0 / dominant_freq
     } else {
         f64::INFINITY
@@ -269,7 +269,7 @@ fn compute_estimate_period_acf(data: &FdMatrix, argvals: &[f64], max_lag: usize)
     };
     let dt = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
     let period = peak.lag as f64 * dt;
-    let frequency = if period > 1e-15 { 1.0 / period } else { 0.0 };
+    let frequency = if period > 0.0 { 1.0 / period } else { 0.0 };
 
     PeriodEstimate {
         period,
@@ -469,7 +469,7 @@ fn compute_estimate_period_regression(
 
     PeriodEstimate {
         period: best_period,
-        frequency: if best_period > 1e-15 {
+        frequency: if best_period > 0.0 {
             1.0 / best_period
         } else {
             0.0

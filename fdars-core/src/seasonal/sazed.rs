@@ -297,7 +297,7 @@ fn sazed_spectral_with_confidence(data: &[f64], argvals: &[f64]) -> (f64, f64) {
     let power_ratio = max_val / noise_floor;
     let freq = frequencies[max_idx + 1];
 
-    if freq > 1e-15 {
+    if freq > 0.0 {
         let period = refined_fft_period(data, argvals, freq, 1.0 / freq);
         (period, power_ratio)
     } else {

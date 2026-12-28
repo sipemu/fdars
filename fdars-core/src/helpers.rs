@@ -1461,6 +1461,14 @@ pub fn gradient_nonuniform(y: &[f64], t: &[f64]) -> Vec<f64> {
     if n < 2 {
         return g;
     }
+    // The products of two steps below 1e-154 are 0, above 1e154 infinite. A power of 2 rounds nothing.
+    let span = (t[n - 1] - t[0]).abs();
+    if span.is_finite() && span > 0.0 && !(1e-140..=1e140).contains(&span) {
+        let factor = 2f64.powi(-span.log2().clamp(-1000.0, 1000.0) as i32);
+        let scaled: Vec<f64> = t.iter().map(|t| t * factor).collect();
+        let g = gradient_nonuniform(y, &scaled);
+        return g.iter().map(|g| g * factor).collect();
+    }
     if n == 2 {
         g[0] = slope(y[1] - y[0], t[1] - t[0]);
         g[1] = g[0];

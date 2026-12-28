@@ -840,10 +840,10 @@ pub(super) fn analyze_amplitude_envelope(
         cov_ta += (t - t_mean) * (a - mean_amp);
         var_t += (t - t_mean).powi(2);
     }
-    let slope = if var_t > 1e-10 { cov_ta / var_t } else { 0.0 };
+    let slope = if var_t > 0.0 { cov_ta / var_t } else { 0.0 };
 
     let time_span = interior_times.last().unwrap_or(&1.0) - interior_times.first().unwrap_or(&0.0);
-    let amplitude_trend = if mean_amp > 1e-10 && time_span > 1e-10 {
+    let amplitude_trend = if mean_amp > 1e-10 && time_span > 0.0 {
         (slope * time_span / mean_amp).clamp(-1.0, 1.0)
     } else {
         0.0

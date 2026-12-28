@@ -816,7 +816,8 @@ pub struct FunFemResult {
 ///
 /// Returns [`FdarError::InvalidDimension`] if `n == 0`, `m == 0`, or
 /// `argvals.len() != m`. Returns [`FdarError::InvalidParameter`] if
-/// `config.k == 0`, `config.k > n`, or `config.ncomp == 0`.
+/// `config.k == 0`, `config.k > n`, `config.ncomp == 0`, or `argvals` is not increasing or repeats a point
+/// so that it has no valid integration weights.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn funfem_cluster(
     data: &FdMatrix,
@@ -1075,6 +1076,7 @@ fn funfem_validate(
             message: "ncomp must be >= 1".to_string(),
         });
     }
+    crate::grid::validate_norm_grid(argvals, m, "argvals")?;
     Ok((n, m))
 }
 

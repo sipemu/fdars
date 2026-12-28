@@ -62,7 +62,7 @@ fn line(data: &[f64], argvals: &[f64]) -> (f64, f64, f64, f64) {
         num += dx * (data[i] - mean_y);
         den += dx * dx;
     }
-    let slope = if den.abs() > 1e-15 { num / den } else { 0.0 };
+    let slope = if den > 0.0 { num / den } else { 0.0 };
     (mean_x, mean_y, slope, den)
 }
 
@@ -324,7 +324,7 @@ fn generate_cfd_candidates(
         .iter()
         .filter_map(|&peak_idx| {
             let freq = frequencies[peak_idx + 1];
-            if freq > 1e-15 {
+            if freq > 0.0 {
                 let period = 1.0 / freq;
                 let normalized_power = power_no_dc[peak_idx] / total_power.max(1e-15);
                 Some((period, normalized_power))

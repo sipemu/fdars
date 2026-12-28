@@ -367,6 +367,13 @@ fn fritsch_carlson_fix(delta: &[f64], d: &mut [f64]) {
     }
 }
 
+/// Whether two neighbouring knots at the distance `h` are the same up to rounding errors, compared with the
+/// range of all knots, so that the unit of time does not matter (GH #149).
+fn knots_coincide(h: f64, x_knots: &[f64]) -> bool {
+    let range = (x_knots[x_knots.len() - 1] - x_knots[0]).abs();
+    h.abs() < 1e-15 && h.abs() <= 1e-15 * range
+}
+
 /// Evaluate the piecewise cubic Hermite interpolant at a single point.
 ///
 /// Binary-searches `x_knots` for the interval, then evaluates
@@ -385,7 +392,7 @@ fn hermite_eval(t: f64, x_knots: &[f64], y_knots: &[f64], d: &[f64]) -> f64 {
     };
 
     let h = x_knots[seg + 1] - x_knots[seg];
-    if h.abs() < 1e-15 {
+    if knots_coincide(h, x_knots) {
         return y_knots[seg];
     }
 
@@ -427,7 +434,7 @@ fn hermite_tangents(x_knots: &[f64], y_knots: &[f64]) -> (Vec<f64>, Vec<f64>) {
     let mut delta = vec![0.0; k - 1];
     for i in 0..(k - 1) {
         let dx = x_knots[i + 1] - x_knots[i];
-        delta[i] = if dx.abs() < 1e-15 {
+        delta[i] = if knots_coincide(dx, x_knots) {
             0.0
         } else {
             (y_knots[i + 1] - y_knots[i]) / dx

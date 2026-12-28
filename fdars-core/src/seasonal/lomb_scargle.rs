@@ -320,7 +320,8 @@ fn ls_grid(
     // Time span
     let t_min = times.iter().copied().fold(f64::INFINITY, f64::min);
     let t_max = times.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    let t_span = (t_max - t_min).max(1e-10);
+    let t_span = t_max - t_min;
+    let t_span = if t_span > 0.0 { t_span } else { 1e-10 };
 
     // Minimum frequency: one cycle over the observation span
     let f_min = 1.0 / t_span;
