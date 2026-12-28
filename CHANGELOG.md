@@ -36,7 +36,10 @@ Changed below).
   - **Results change for very small or very large units of time**, where absolute limits had an effect: `lomb_scargle` for time spans below 1e-10 (the period was that of a span of 1e-10); the amplitude trends of `detect_amplitude_modulation` and `detect_amplitude_modulation_wavelet`, which were 0 for time spans of about 1e-6 and below;
     `autoperiod` for spans below about 1e-8 (trend not removed); `estimate_period_acf` and `estimate_period_regression` for periods below 1e-15 (frequency 0); `estimate_period_fft` and `sazed` for periods above 1e15 (infinite or missing);
     `landmark_register` for landmarks closer than 1e-15; `gradient_nonuniform` and `gradient` on uneven grids with steps below 1e-154 or above 1e154 (NaN).
-  - **Results change: `CovKernel::WhiteNoise` and `CovKernel::Matern` for points closer than 1e-15.** They counted as the same point. White noise now compares the distance with the points themselves, so that only rounding errors are ignored; Matérn compares it with the length scale.
+  - **Results change: `CovKernel::Matern` for points closer than 1e-15 with a length scale below 1e-7.** They counted as the same point. The distance is now compared with the length scale. `CovKernel::WhiteNoise` keeps the absolute limit of 1e-15,
+    because the same grid point can round to 2e-16 on one grid and to 0 on another. This is documented now.
+  - **Results change: warps in `phase_accepted` of `partial_conformal_predict` no longer decrease.** With steep warps, 17 of 269 went back, by up to 0.01. The corrected warps can be accepted where
+    the old ones were not, so `phase_radius`, `phase_lower` and `phase_upper` can change too. In one of nine test cases the radius is 0.1985 instead of 0.2051.
   - **New error: `kernel_classify_from_distances` rejects negative distances** between two curves. `funfem_cluster` names `argvals` in its error for repeated points and decreasing grids; it was an error about the SVD before.
 - **Grids with tiny steps, repeated points, and weights and distances that are not valid** (GH #149). Results for other input keep their bits.
   - **Results change: `gradient` and `try_gradient` on uneven grids with steps below 1e-12, and `iterative_shift_registration` there.** Such grids counted as even, because the limit was absolute: on [0, 1, 3, 4] times 1e-13 a line with the slope 2 had

@@ -3,9 +3,12 @@
 
 use fdars_core::classification::kernel_classify_from_distances;
 use fdars_core::clustering_advanced::{funfem_cluster, FunFemConfig};
+use fdars_core::conformal::{
+    partial_conformal_fit_with_template, partial_conformal_predict, PartialConformalConfig,
+};
 use fdars_core::covariance::{covariance_matrix, CovKernel};
 use fdars_core::error::FdarError;
-use fdars_core::helpers::gradient;
+use fdars_core::helpers::{gradient, linear_interp};
 use fdars_core::landmark::landmark_register;
 use fdars_core::matrix::FdMatrix;
 use fdars_core::seasonal::{
@@ -128,10 +131,9 @@ fn covariances_in_any_unit() {
             variance: 2.0,
             nu,
         };
-        let white = CovKernel::WhiteNoise { variance: 2.0 };
-        [white, matern(0.5), matern(1.5), matern(0.8)]
+        [matern(0.5), matern(1.5), matern(0.8)]
     };
-    for k in 0..4 {
+    for k in 0..3 {
         let cov = same_at_all_scales("covariance", |s| {
             let t = [0.0, 0.25, 0.5, 1.0].map(|t| t * s);
             covariance_matrix(&kernels(s)[k], &t).unwrap().into_vec()
@@ -139,10 +141,29 @@ fn covariances_in_any_unit() {
         assert_eq!(cov[0], 2.0);
         assert!(cov[1] < 1.6);
     }
-    // The same point up to rounding.
+}
+
+/// The same grid point can round to 2e-16 on one grid and to 0 on another.
+#[test]
+fn covariances_of_points_that_differ_by_rounding() {
+    let zero = 0.3 - (0.1 + 0.2) + f64::EPSILON;
+    assert!(zero > 1e-16 && zero < 3e-16);
     let white = CovKernel::WhiteNoise { variance: 2.0 };
-    assert_eq!(white.eval(0.1 + 0.2, 0.3), 2.0);
-    assert_eq!(white.eval(0.3, 0.3 + 1e-15), 0.0);
+    for (s, t) in [(0.0, zero), (0.0, -zero), (0.1 + 0.2, 0.3), (0.5, 0.5)] {
+        assert_eq!(white.eval(s, t), 2.0);
+        assert_eq!(white.eval(t, s), 2.0);
+    }
+    assert_eq!(white.eval(0.0, 1e-14), 0.0);
+    // Matern has a unit, the length scale, and is continuous: the value is that of the same point up to
+    // rounding.
+    for nu in [0.5, 0.8, 1.5, 2.5] {
+        let matern = CovKernel::Matern {
+            length_scale: 0.5,
+            variance: 2.0,
+            nu,
+        };
+        assert_eq!(matern.eval(0.0, zero), 2.0, "{nu}");
+    }
 }
 
 /// Products of steps are 0 below 1e-154 and infinite above 1e154.
@@ -154,6 +175,40 @@ fn gradient_of_a_line_with_extreme_steps() {
         let y = [0.0, 1.0, 3.0, 4.0, 4.5].map(|y| y * 1e-3);
         for g in gradient(&y, &t) {
             assert!((g * scale / 1e-3 - 1.0).abs() < 1e-12, "1e{exponent}: {g}");
+        }
+    }
+}
+
+/// Rapid falls of the squared root slope gave warps that go back by up to 0.01.
+#[test]
+fn accepted_warps_of_the_phase_set_never_decrease() {
+    let m = 31;
+    let t: Vec<f64> = (0..m).map(|j| j as f64 / 30.0).collect();
+    let bump = |t: f64, c: f64| (-0.5 * ((t - c) / 0.07).powi(2)).exp();
+    let template: Vec<f64> = t
+        .iter()
+        .map(|&t| bump(t, 0.3) + 0.8 * bump(t, 0.7))
+        .collect();
+    for steepness in [3.0, 8.0] {
+        let mut x = FdMatrix::zeros(14, m);
+        for i in 0..14 {
+            let a = steepness * (2.0 * i as f64 / 13.0 - 1.0);
+            for j in 0..m {
+                let warped = ((a * t[j]).exp() - 1.0) / (a.exp() - 1.0);
+                x[(i, j)] = linear_interp(&t, &template, warped);
+            }
+        }
+        let mut config = PartialConformalConfig::default();
+        config.alpha = 0.2;
+        let model = partial_conformal_fit_with_template(&x, &t, &template, &config).unwrap();
+        let prediction = partial_conformal_predict(&model, &x.row(3)[..15], &config).unwrap();
+        let warps = &prediction.phase_accepted;
+        assert!(warps.nrows() > 100);
+        for i in 0..warps.nrows() {
+            let warp = warps.row(i);
+            assert!(warp.windows(2).all(|w| w[1] >= w[0]), "warp {i}: {warp:?}");
+            assert_eq!(warp[0], 0.0);
+            assert!((warp[m - 1] - 1.0).abs() < 1e-12, "{}", warp[m - 1]);
         }
     }
 }

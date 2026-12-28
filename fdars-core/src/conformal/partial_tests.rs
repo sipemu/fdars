@@ -410,6 +410,10 @@ fn input_validation() {
 /// Re-pinned for GH #102: the default elastic DP (Karcher template, calibration
 /// alignment) is fdasrvf 2.6.0's, and `PartialConformalConfig` has no
 /// warp-optimiser option.
+///
+/// One of the nine cases (L2, 10 observed points) re-pinned for GH #149: some warps of its phase set went
+/// back. Without the decrease, the radius is 0.1985 instead of 0.2051 and more warps are accepted, so that
+/// `phase_upper`, `phase_radius` and `phase_accepted` changed. All other values are the old ones.
 #[test]
 fn default_results_bit_identical_to_pre_72_pin() {
     let m = 41;
@@ -474,22 +478,22 @@ const PRE_72_PIN: &[f64] = &[
     19.256150241401322,
     12.408858010192898,
     13.250328510602412,
-    22.31162354773625,
-    22.31162354773625,
-    16.049418477716564,
-    15.071857349341803,
-    0.22046274021580262,
-    0.22046274021580262,
-    0.04230001133149893,
-    0.11791539192439963,
+    22.31360889273012,
+    22.31360889273012,
+    16.053337337698782,
+    15.073725617530979,
+    0.2138584646437763,
+    0.2138584646437763,
+    0.03963462399814225,
+    0.11461325413838648,
     0.9999999999999998,
     0.9999999999999998,
     0.07672100573989518,
     0.5356322039585018,
-    752.1685317589661,
-    752.1685317589661,
-    517.0555252781556,
-    503.9473727916909,
+    817.5038651248357,
+    817.5038651248357,
+    563.3892346158208,
+    547.5290753637447,
     0.8749999999999999,
     0.8749999999999999,
     0.13840277777777776,

@@ -51,7 +51,9 @@ pub enum CovKernel {
         offset: f64,
         degree: u32,
     },
-    /// White noise kernel: `variance * delta(s, t)`. Points that differ only by rounding errors are the same.
+    /// White noise kernel: `variance * delta(s, t)`. Points closer than 1e-15 are the same point, because a
+    /// grid point can round to 2e-16 on one grid and to 0 on another. This limit is absolute: use a unit of
+    /// time in which the steps are much larger.
     WhiteNoise { variance: f64 },
     /// Sum of two kernels: `k1(s,t) + k2(s,t)`.
     Sum(Box<CovKernel>, Box<CovKernel>),
@@ -107,8 +109,7 @@ impl CovKernel {
                 inner.powi(*degree as i32)
             }
             CovKernel::WhiteNoise { variance } => {
-                let d = (s - t).abs();
-                if d < 1e-15 && d <= 8.0 * f64::EPSILON * s.abs().max(t.abs()) {
+                if (s - t).abs() < 1e-15 {
                     *variance
                 } else {
                     0.0

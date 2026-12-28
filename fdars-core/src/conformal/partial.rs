@@ -167,7 +167,7 @@ use crate::error::FdarError;
 use crate::grid::fpca_weights;
 #[cfg(test)]
 use crate::helpers::simpsons_weights;
-use crate::helpers::{cumulative_integral_positive, gradient, trapz};
+use crate::helpers::{distribution_function, gradient, trapz};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
@@ -1944,9 +1944,11 @@ fn phase_trials(st: &PhaseState, n_radii: usize) -> (Vec<Vec<f64>>, f64) {
     (accepted, radius)
 }
 
+/// The warp with the square root slope `psi`. The running integral can fall where `psi` falls quickly, and
+/// is then lowered to its next value, so that the warp never decreases (GH #149).
 fn psi_to_warp(psi: &[f64], time: &[f64]) -> Vec<f64> {
     let sq: Vec<f64> = psi.iter().map(|p| p * p).collect();
-    let g = cumulative_integral_positive(&sq, time);
+    let g = distribution_function(&sq, time, f64::INFINITY);
     let end = g[g.len() - 1].max(1e-15);
     g.iter().map(|v| v / end).collect()
 }
