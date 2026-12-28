@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Standard errors of `fast_fmm` that include the smoothing and the variance between subjects** (GH #173): new field `robust` of `FastFmmResult` with a `FastFmmRobustInference`, for `fast_fmm` and `fast_fmm_with_argvals`. `t_stats` and `p_values` keep their values, but they are wrong in most cases. In simulations with 4 curves per subject and equal variances between and within
+  subjects, the standard errors of the intercept and of covariates that are constant within a subject were half of the true ones, and about 35 % of the p-values were below 0.05 without an effect. If the errors of neighbouring points are independent, the smoothing makes the standard errors too large: by a factor of 2 with a window of 5 points, 3 with one of 11 points. The new ones come from a jackknife over subjects.
+  They were 0.94 to 1.12 times the true ones, with 2 to 9 % of the p-values below 0.05.
 - **Closed curves that repeat the first point at the end** (GH #175): new option `ClosedAlignConfig::end_point` with `ClosedEndPoint::Detect`, for `elastic_align_pair_closed_with_options`, `elastic_distance_closed_with_options` and `karcher_mean_closed_with_options`. The rotation of such a curve doubled the repeated point inside: the distance between a sine and the same
   sine with another start was 0.049 instead of 0 with 81 points. The default `ClosedEndPoint::Separate` keeps this, so no result changes. New fields `rotation_period` and `rotation_periods` of the results: the number of points that were rotated.
 - **Conventions that differ from other packages: options and strict variants** (GH #128). No default result changes.

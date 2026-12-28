@@ -1856,6 +1856,43 @@ pub struct FastFmmResult {
     pub sigma2_u: Vec<f64>,
     /// Number of grid points m
     pub n_grid: usize,
+    /// Standard errors of `beta_matrix` that include the smoothing and the variance between subjects (GH #173). `None` if
+    /// `compute_inference = false`, there are no covariates or there is only one subject, and in a result saved by a
+    /// version without this field.
+    #[cfg_attr(feature = "serde", serde(default))]
+    pub robust: Option<FastFmmRobustInference>,
+}
+
+/// Standard errors of the smoothed coefficients of [`fast_fmm`] by the jackknife over subjects.
+///
+/// The `t_stats` and `p_values` of [`FastFmmResult`] use the variance `σ²_ε(t) (X'X)⁻¹`, which is wrong in two ways:
+///
+/// - It is the variance of the coefficients before the smoothing. If the errors of neighbouring points are independent, the
+///   standard errors are too large: by a factor of 2.1 with a window of 5 points in simulations.
+/// - It leaves out the variance between subjects `σ²_u(t)`. For the intercept and covariates that are constant within a
+///   subject the standard errors are too small. With 4 curves per subject and `σ_u = σ_ε` they were half of the true ones, and
+///   about 35 % of the p-values were below 0.05 without an effect.
+///
+/// Here each subject is left out in turn, and the coefficients are computed again and smoothed, with the variance
+/// components of all curves. The standard errors come from the spread of these coefficients, without an assumption about
+/// the correlation of the errors between points. In the simulations they were 0.94 to 1.12 times the true ones with 10, 20 and
+/// 60 subjects. The p-values use the t distribution with `df` degrees of freedom.
+///
+/// Smoothing also moves peaks and valleys of the coefficients towards their surroundings. The standard errors do not include
+/// this bias.
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub struct FastFmmRobustInference {
+    /// Pointwise standard errors of the smoothed coefficients: p × m. NaN for all covariates at a point if the effect of one
+    /// of them is not determined without one of the subjects.
+    pub standard_errors: FdMatrix,
+    /// Coefficients divided by their standard errors: p × m
+    pub t_stats: FdMatrix,
+    /// Pointwise two-sided p-values: p × m
+    pub p_values: FdMatrix,
+    /// Degrees of freedom: number of subjects minus 1
+    pub df: usize,
 }
 
 /// Per-gridpoint scalar mixed model result for `fast_fmm`.
@@ -1890,7 +1927,7 @@ fn fast_fmm_unpack_per_point(
 ///
 /// Forces `smooth_window` to odd. Returns the smoothed `p × m` FdMatrix.
 fn fast_fmm_smooth_beta(
-    raw_beta_data: Vec<f64>,
+    raw_beta_data: &[f64],
     p: usize,
     m: usize,
     smooth_window: usize,
@@ -1902,7 +1939,7 @@ fn fast_fmm_smooth_beta(
     } else {
         smooth_window
     };
-    let mut smoothed_beta_data = raw_beta_data.clone();
+    let mut smoothed_beta_data = raw_beta_data.to_vec();
     if w > 1 && m > 1 {
         let half = w / 2;
         for j in 0..p {
@@ -1983,6 +2020,11 @@ fn fast_fmm_wald_inference(
 /// 3. When `config.compute_inference`: compute Wald t-statistics
 ///    `t_jt = β̂_j(t) / se_j(t)` using a standard-normal two-sided p-value.
 ///
+/// The standard errors of step 3 ignore the smoothing and the variance between subjects. Use those of
+/// [`FastFmmResult::robust`]; [`FastFmmRobustInference`] says how large the difference is.
+///
+/// The model has no intercept of its own. Unless the mean of the curves is 0, `covariates` needs a column of ones.
+///
 /// The window counts points: the same curves on a finer grid are smoothed less. [`fast_fmm_with_argvals`] takes a
 /// width in units of t instead.
 ///
@@ -2006,9 +2048,9 @@ pub fn fast_fmm(
         });
     }
     fast_fmm_check_max_iter(config)?;
-    let (p, m) = (covariates.map_or(0, FdMatrix::ncols), data.ncols());
-    fast_fmm_fit(data, subject_ids, covariates, config, |raw| {
-        fast_fmm_smooth_beta(raw, p, m, config.smooth_window)
+    let m = data.ncols();
+    fast_fmm_fit(data, subject_ids, covariates, config, |raw, rows| {
+        fast_fmm_smooth_beta(raw, rows, m, config.smooth_window)
     })
 }
 
@@ -2066,11 +2108,10 @@ pub fn fast_fmm_with_argvals(
     validate_argvals(argvals, data.ncols())?;
     crate::utility::check_not_negative(smooth_width, "smooth_width")?;
     fast_fmm_check_max_iter(config)?;
-    let p = covariates.map_or(0, FdMatrix::ncols);
-    fast_fmm_fit(data, subject_ids, covariates, config, |raw| {
-        let mut beta = FdMatrix::zeros(p, argvals.len());
-        for j in 0..p {
-            let row: Vec<f64> = raw.iter().skip(j).step_by(p).copied().collect();
+    fast_fmm_fit(data, subject_ids, covariates, config, |raw, rows| {
+        let mut beta = FdMatrix::zeros(rows, argvals.len());
+        for j in 0..rows {
+            let row: Vec<f64> = raw.iter().skip(j).step_by(rows).copied().collect();
             for (t, v) in interval_means(&row, argvals, smooth_width)
                 .iter()
                 .enumerate()
@@ -2142,13 +2183,121 @@ fn fast_fmm_check_max_iter(config: &FastFmmConfig) -> Result<(), FdarError> {
     Ok(())
 }
 
-/// The fit of [`fast_fmm`]; `smooth` gets the raw coefficients (p × m, column-major).
+/// Change of the raw coefficients at one grid point if a subject is left out, for all subjects in turn (length
+/// `p * n_subjects`), with fixed variance components. NaN if a coefficient is not determined without a subject.
+fn leave_one_subject_out(
+    y: &[f64],
+    cov: &FdMatrix,
+    ss: &SubjectStructure,
+    point: &FastFmmPointResult,
+) -> Vec<f64> {
+    let p = cov.ncols();
+    let residuals = compute_ols_residuals(y, Some(cov), &point.gamma, p, y.len());
+    let weights = shrinkage_weights(ss, point.sigma2_u, point.sigma2_eps);
+    // X'V^-1 X and X'V^-1 r of each subject, times the residual variance.
+    let (mut total, mut total_xr) = (vec![0.0; p * p], vec![0.0; p]);
+    let mut parts = Vec::with_capacity(ss.counts.len());
+    for (s, obs) in ss.obs.iter().enumerate() {
+        let (x_sum, r_sum) = subject_sums(cov, &residuals, obs, p);
+        let w = if weights[s].is_finite() {
+            weights[s]
+        } else {
+            0.0
+        };
+        let (mut xx, mut xr) = (vec![0.0; p * p], vec![0.0; p]);
+        accumulate_gls_terms(
+            cov,
+            &residuals,
+            obs,
+            &x_sum,
+            r_sum,
+            w,
+            obs.len() as f64,
+            1.0,
+            p,
+            &mut xx,
+            &mut xr,
+        );
+        total.iter_mut().zip(&xx).for_each(|(t, v)| *t += v);
+        total_xr.iter_mut().zip(&xr).for_each(|(t, v)| *t += v);
+        parts.push((xx, xr));
+    }
+    let without = |(xx, xr): &(Vec<f64>, Vec<f64>)| {
+        let rest: Vec<f64> = total.iter().zip(xx).map(|(t, v)| t - v).collect();
+        let rest_xr: Vec<f64> = total_xr.iter().zip(xr).map(|(t, v)| t - v).collect();
+        let determined = (0..p).all(|j| rest[j * p + j] > 1e-12 * total[j * p + j]);
+        let change = if determined {
+            cholesky_solve(&rest, &rest_xr, p)
+        } else {
+            None
+        };
+        change.unwrap_or_else(|| vec![f64::NAN; p])
+    };
+    parts.iter().flat_map(without).collect()
+}
+
+/// Two-sided p-value of the t distribution.
+fn t_p_value(t: f64, df: usize) -> f64 {
+    if t.is_nan() {
+        f64::NAN
+    } else {
+        crate::inference::dist::f_sf(t * t, 1.0, df as f64)
+    }
+}
+
+/// Jackknife over subjects for the smoothed coefficients.
+///
+/// The smoother is linear, so the smoothed changes are the changes of the smoothed coefficients.
+fn fast_fmm_robust_inference(
+    data: &FdMatrix,
+    cov: &FdMatrix,
+    ss: &SubjectStructure,
+    per_point: &[FastFmmPointResult],
+    beta: &FdMatrix,
+    smooth: &impl Fn(&[f64], usize) -> Result<FdMatrix, FdarError>,
+) -> Result<FastFmmRobustInference, FdarError> {
+    let (p, m) = beta.shape();
+    let n_subjects = ss.counts.len();
+    let changes: Vec<Vec<f64>> = iter_maybe_parallel!(0..m)
+        .map(|t| leave_one_subject_out(data.column(t), cov, ss, &per_point[t]))
+        .collect();
+    let changes = smooth(&changes.concat(), p * n_subjects)?;
+
+    let df = n_subjects - 1;
+    let mut standard_errors = FdMatrix::zeros(p, m);
+    let mut t_stats = FdMatrix::zeros(p, m);
+    let mut p_values = FdMatrix::zeros(p, m);
+    for t in 0..m {
+        for j in 0..p {
+            let of_subjects = || changes.column(t).iter().skip(j).step_by(p);
+            let mean = of_subjects().sum::<f64>() / n_subjects as f64;
+            let squares: f64 = of_subjects().map(|c| (c - mean).powi(2)).sum();
+            let se = (squares * df as f64 / n_subjects as f64).sqrt();
+            let statistic = if beta[(j, t)] == 0.0 && se == 0.0 {
+                0.0
+            } else {
+                beta[(j, t)] / se
+            };
+            standard_errors[(j, t)] = se;
+            t_stats[(j, t)] = statistic;
+            p_values[(j, t)] = t_p_value(statistic, df);
+        }
+    }
+    Ok(FastFmmRobustInference {
+        standard_errors,
+        t_stats,
+        p_values,
+        df,
+    })
+}
+
+/// The fit of [`fast_fmm`]; `smooth` gets rows of raw coefficients (rows × m, column-major) and their number.
 fn fast_fmm_fit(
     data: &FdMatrix,
     subject_ids: &[usize],
     covariates: Option<&FdMatrix>,
     config: &FastFmmConfig,
-    smooth: impl FnOnce(Vec<f64>) -> Result<FdMatrix, FdarError>,
+    smooth: impl Fn(&[f64], usize) -> Result<FdMatrix, FdarError>,
 ) -> Result<FastFmmResult, FdarError> {
     let (n_total, m) = data.shape();
     let (subject_map, n_subjects) = build_subject_map(subject_ids);
@@ -2180,7 +2329,7 @@ fn fast_fmm_fit(
     let (raw_beta_data, sigma2_eps_vec, sigma2_u_vec) = fast_fmm_unpack_per_point(&per_point, p, m);
 
     // Step 2: Smoothing + build smoothed beta FdMatrix
-    let beta_matrix = smooth(raw_beta_data)?;
+    let beta_matrix = smooth(&raw_beta_data, p)?;
 
     // Step 3: Wald inference
     let (t_stats, p_values) = fast_fmm_wald_inference(
@@ -2192,6 +2341,16 @@ fn fast_fmm_fit(
         n_total,
         config.compute_inference,
     )?;
+    let robust = match covariates {
+        Some(cov) if config.compute_inference && p > 0 && n_subjects > 1 => {
+            let ss = SubjectStructure::new(&subject_map, n_subjects, n_total);
+            let beta = &beta_matrix;
+            Some(fast_fmm_robust_inference(
+                data, cov, &ss, &per_point, beta, &smooth,
+            )?)
+        }
+        _ => None,
+    };
 
     Ok(FastFmmResult {
         beta_matrix,
@@ -2200,6 +2359,7 @@ fn fast_fmm_fit(
         sigma2_eps: sigma2_eps_vec,
         sigma2_u: sigma2_u_vec,
         n_grid: m,
+        robust,
     })
 }
 
