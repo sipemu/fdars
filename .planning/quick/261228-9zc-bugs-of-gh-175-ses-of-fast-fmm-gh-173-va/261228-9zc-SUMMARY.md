@@ -7,7 +7,7 @@ commits: [032df903, ec2c426f, 8cc49636]
 
 # Summary: bugs of #175, standard errors of fast_fmm, varimax rotation
 
-Baseline 339c0543. New tests: `mean_test_small_samples` (4), `absolute_limits_and_labels` (10), `fast_fmm_standard_errors` (6), `varimax_rotation` (10). No existing test changed. Two changes are held back as patches.
+Baseline 339c0543. New tests: `mean_test_small_samples` (4), `absolute_limits_and_labels` (10), `fast_fmm_standard_errors` (6), `varimax_rotation` (10). No existing test changed. One change is held back as a patch; the ALE patch was applied after the review.
 
 ## #175
 
@@ -19,7 +19,7 @@ Baseline 339c0543. New tests: `mean_test_small_samples` (4), `absolute_limits_an
 | `seasonal_strength_spectral` and its callers, small units | absolute limit 1e-15 on the power | fixed, limit relative to the data |
 | `Shapelet::from_source` with NaN or infinity | no check | fixed, now an error |
 | closed curves with a repeated end point | the repeated point is rotated into the curve | option `ClosedEndPoint::Detect`; as the default **held back** |
-| `fpc_ale`, `fpc_ale_logistic`, `generic_ale` | values of the upper edges, positions of the midpoints | **held back** |
+| `fpc_ale`, `fpc_ale_logistic`, `generic_ale` | values of the upper edges, positions of the midpoints | **fixed after the review, results change**; values now belong to the midpoints |
 
 Two-sample test, simulation, level 5 %, before -> after:
 
@@ -36,7 +36,7 @@ Two-sample test, simulation, level 5 %, before -> after:
 
 ## Held back
 
-Both patches are in `/home/simonm/.cache/fdars-175/` and apply to 8cc49636.
+`closed-detect-by-default.patch` changes a default and waits for a decision (GH #175). The ALE patch was applied after the review, with the doc test of `fpc_ale` changed to the midpoints.
 
 - `ale-values-at-midpoints.patch`: a value becomes the mean of the effects at the two edges of its bin. Checked against the steps of `ALEPlot` 1.1 in R (on the bins of ALEPlot the steps give exactly its result). In that example the values were up to 1.72 wrong at the midpoints, on a range of 9. It breaks the doc test of `fpc_ale`, which computes the slope from the upper edges (-2.908 instead of -2.878, tolerance 1e-9). All other ALE tests pass.
 - `closed-detect-by-default.patch`: `Detect` as the default. It breaks two tests that pin bits for curves with a repeated end point: `closed_curve_hoist_is_bit_identical_to_pre_change` and `touched_entry_points_bit_identical_to_pre_change`.

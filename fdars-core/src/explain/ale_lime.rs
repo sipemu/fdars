@@ -14,8 +14,9 @@ use crate::scalar_on_function::{FregreLmResult, FunctionalLogisticResult};
 pub struct AleResult {
     /// Bin midpoints (length n_bins_actual).
     pub bin_midpoints: Vec<f64>,
-    /// ALE values centered to mean zero (length n_bins_actual). Value `b` is the effect accumulated up to the
-    /// **upper edge** of bin `b`, `bin_edges[b + 1]`, not up to its midpoint. Plot it there.
+    /// ALE values at `bin_midpoints`, centered to mean zero over the observations (length n_bins_actual). Value `b` is
+    /// the mean of the effects accumulated up to the two edges of bin `b`. The effects at the edges are those of the R
+    /// package ALEPlot, which interpolates linearly between them, for the same bins.
     pub ale_values: Vec<f64>,
     /// Bin edges (length n_bins_actual + 1).
     pub bin_edges: Vec<f64>,
@@ -57,8 +58,8 @@ pub struct AleResult {
 /// let fit = fregre_lm(&data, &y, None, 2).unwrap();
 /// let r = fpc_ale(&fit, &data, None, 0, 5).unwrap();
 /// // The effect of a score in a linear model is a line, whose slope is the coefficient. The values
-/// // belong to the upper edges of the bins.
-/// let slope = (r.ale_values[4] - r.ale_values[0]) / (r.bin_edges[5] - r.bin_edges[1]);
+/// // belong to the midpoints of the bins.
+/// let slope = (r.ale_values[4] - r.ale_values[0]) / (r.bin_midpoints[4] - r.bin_midpoints[0]);
 /// assert!((slope - fit.coefficients[1]).abs() < 1e-9);
 /// ```
 #[must_use = "expensive computation whose result should not be discarded"]

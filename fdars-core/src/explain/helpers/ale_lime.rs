@@ -54,10 +54,12 @@ pub(crate) fn compute_ale(
         }
     }
 
-    let mut ale_values = vec![0.0; n_bins_actual];
-    ale_values[0] = deltas[0];
-    for b in 1..n_bins_actual {
-        ale_values[b] = ale_values[b - 1] + deltas[b];
+    // The effect at the midpoint of a bin is the mean of the accumulated effects at its two edges.
+    let mut at_lower_edge = 0.0;
+    let mut ale_values = Vec::with_capacity(n_bins_actual);
+    for delta in &deltas {
+        ale_values.push(at_lower_edge + delta / 2.0);
+        at_lower_edge += delta;
     }
 
     let total_n: usize = bin_counts.iter().sum();
