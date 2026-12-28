@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`fregre_plm` and `predict_fregre_plm`: partially linear functional regression** `y = z'β + m(X) + error` (GH #131), with linear effects of scalar covariates and a kernel estimate of the effect of the curve (Aneiros-Pérez & Vieu 2006). The bandwidth is given or selected by leave-one-out cross-validation, in which the curve is left out from β, too. The result has β with
+  standard errors, the effect of every curve, fitted values, residuals and leave-one-out predictions. Coefficients, fitted values and predictions agree with `fregre.plm` of the R package fda.usc for the same bandwidth and distance; the documentation lists the differences. The standard errors do not include the bias of the kernel: if covariate and response depend on
+  the curves in the same curved way, they are too small.
 - **`varimax_fpca`: varimax rotation of the first k functional principal components** (GH #132), in the new module `varimax`. The rotated components are large in some regions and close to 0 elsewhere, which makes them easier to interpret. `VarimaxResult` has the rotated components and scores as an `FpcaResult`, the rotation matrix, the variance per component, and `project` for new curves. The total
   variance and the reconstruction from all k components do not change. The integration weights of the FPCA are used, so the grid may be uneven. Order and signs are fixed: decreasing variance, positive where a component is largest. The rotation agrees with `varmx.pca.fd` of the R package fda; the documentation lists the differences. The scores of the rotated components are correlated, so
   the result must not be used for a T² statistic.

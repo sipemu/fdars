@@ -14,6 +14,7 @@
 //! - [`fregre_l1`]: L1 (median) robust functional regression via IRLS
 //! - [`fregre_huber`]: Huber M-estimation robust functional regression via IRLS
 //! - [`fregre_np_mixed`]: Nonparametric kernel regression with product kernels
+//! - [`fregre_plm`]: Partially linear regression, linear effects of covariates and a nonparametric effect of the curve
 //! - [`functional_logistic`]: Logistic regression for binary outcomes
 //! - [`fregre_cv`]: Cross-validation for number of FPC components
 //!
@@ -43,6 +44,7 @@ mod glm;
 mod logistic;
 mod multi;
 mod nonparametric;
+mod partially_linear;
 mod pls;
 mod robust;
 #[cfg(test)]
@@ -78,6 +80,7 @@ pub use nonparametric::{
     fregre_np_from_distances, fregre_np_mixed, predict_fregre_np, predict_fregre_np_from_distances,
     try_predict_fregre_np, try_predict_fregre_np_from_distances,
 };
+pub use partially_linear::{fregre_plm, predict_fregre_plm, FregrePlmResult};
 pub use pls::{fregre_pls, predict_fregre_pls};
 pub use robust::{
     fregre_huber, fregre_huber_with_argvals, fregre_l1, fregre_l1_with_argvals,

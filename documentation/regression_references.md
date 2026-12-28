@@ -11,6 +11,7 @@ This document maps each public regression function to the paper(s) that describe
 | `fregre_l1` | L1 (median) robust via IRLS | Febrero-Bande & Oviedo de la Fuente (2012) |
 | `fregre_huber` | Huber M-estimation via IRLS | Febrero-Bande & Oviedo de la Fuente (2012) |
 | `fregre_np_mixed` | Nadaraya-Watson kernel regression with product kernels | Ferraty & Vieu (2006), Ch. 5 |
+| `fregre_plm` | Partially linear model: linear effects of covariates, kernel estimate of the effect of the curve | Aneiros-Pérez & Vieu (2006) |
 | `functional_logistic` | Logistic regression for binary outcomes | Ramsay & Silverman (2005), Ch. 14 |
 | `fregre_lm_multi` | Multiple functional predictors: y = alpha + sum_k integral(beta_k(t) X_k(t)) dt | Ramsay & Silverman (2005), Ch. 15; Febrero-Bande & Oviedo de la Fuente (2012) |
 
@@ -70,6 +71,7 @@ This document maps each public regression function to the paper(s) that describe
 
 ## Bibliography
 
+- Aneiros-Pérez, G. & Vieu, P. (2006). Semi-functional partial linear regression. *Statistics & Probability Letters*, 76(11), 1102--1110. [doi:10.1016/j.spl.2005.12.007](https://doi.org/10.1016/j.spl.2005.12.007)
 - Cuevas, A., Febrero, M. & Fraiman, R. (2004). An ANOVA test for functional data. *Computational Statistics & Data Analysis*, 47(1), 111--122. [doi:10.1016/j.csda.2003.10.021](https://doi.org/10.1016/j.csda.2003.10.021)
 - Febrero-Bande, M. & Oviedo de la Fuente, M. (2012). Statistical Computing in Functional Data Analysis: The R Package fda.usc. *Journal of Statistical Software*, 51(4), 1--28. [doi:10.18637/jss.v051.i04](https://doi.org/10.18637/jss.v051.i04)
 - Ferraty, F. & Vieu, P. (2006). *Nonparametric Functional Data Analysis*. Springer. [doi:10.1007/0-387-36620-2](https://doi.org/10.1007/0-387-36620-2)

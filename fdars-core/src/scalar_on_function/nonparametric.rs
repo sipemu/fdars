@@ -167,6 +167,38 @@ fn loo_cv_error(dists: &[f64], y: &[f64], n: usize, h: f64) -> f64 {
         / n as f64
 }
 
+/// The positive distances between different observations in increasing order.
+fn sorted_positive_distances(dists: &[f64], n: usize) -> Vec<f64> {
+    let mut nonzero_dists: Vec<f64> = (0..n)
+        .flat_map(|i| ((i + 1)..n).map(move |j| dists[i * n + j]))
+        .filter(|&d| d > 0.0)
+        .collect();
+    crate::helpers::sort_nan_safe(&mut nonzero_dists);
+    nonzero_dists
+}
+
+/// 20 quantiles of [`sorted_positive_distances`], from 1/21 to 20/21, as candidates for the bandwidth. None if
+/// there are no positive distances.
+pub(super) fn bandwidth_candidates(sorted: &[f64]) -> Vec<f64> {
+    if sorted.is_empty() {
+        return Vec::new();
+    }
+    let n_cand = 20;
+    let smallest = 1e-10 * super::cv::smallest_scale(sorted);
+    (1..=n_cand)
+        .map(|qi| {
+            let q = f64::from(qi) / f64::from(n_cand + 1);
+            let idx = ((sorted.len() as f64 * q) as usize).min(sorted.len() - 1);
+            sorted[idx].max(smallest)
+        })
+        .collect()
+}
+
+/// [`bandwidth_candidates`] for a matrix of distances.
+pub(super) fn default_bandwidths(dists: &[f64], n: usize) -> Vec<f64> {
+    bandwidth_candidates(&sorted_positive_distances(dists, n))
+}
+
 /// Select bandwidth by minimizing LOO-CV error on a grid of distance quantiles.
 pub(super) fn select_bandwidth_loo(
     dists: &[f64],
@@ -174,24 +206,15 @@ pub(super) fn select_bandwidth_loo(
     n: usize,
     _other_dists: Option<&[f64]>,
 ) -> f64 {
-    let mut nonzero_dists: Vec<f64> = (0..n)
-        .flat_map(|i| ((i + 1)..n).map(move |j| dists[i * n + j]))
-        .filter(|&d| d > 0.0)
-        .collect();
-    crate::helpers::sort_nan_safe(&mut nonzero_dists);
-
+    let nonzero_dists = sorted_positive_distances(dists, n);
     if nonzero_dists.is_empty() {
         return 1.0;
     }
 
-    let n_cand = 20;
     let mut best_h = nonzero_dists[nonzero_dists.len() / 2];
     let mut best_cv = f64::INFINITY;
 
-    for qi in 1..=n_cand {
-        let q = f64::from(qi) / f64::from(n_cand + 1);
-        let idx = ((nonzero_dists.len() as f64 * q) as usize).min(nonzero_dists.len() - 1);
-        let h = nonzero_dists[idx].max(1e-10 * super::cv::smallest_scale(&nonzero_dists));
+    for h in bandwidth_candidates(&nonzero_dists) {
         let cv = loo_cv_error(dists, y, n, h);
         if cv < best_cv {
             best_cv = cv;
@@ -517,7 +540,7 @@ fn check_not_nan(h: f64, parameter: &'static str) -> Result<(), FdarError> {
 }
 
 /// Require a bandwidth above zero (infinity gives equal weights).
-fn check_positive_bandwidth(h: f64, parameter: &'static str) -> Result<(), FdarError> {
+pub(super) fn check_positive_bandwidth(h: f64, parameter: &'static str) -> Result<(), FdarError> {
     if h > 0.0 {
         return Ok(());
     }

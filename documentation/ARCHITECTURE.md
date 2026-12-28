@@ -205,7 +205,7 @@ all public items. Single-file modules are standalone `.rs` files.
 | Module | Path | Description |
 |--------|------|-------------|
 | `regression` | `src/regression.rs` | FPCA (`fdata_to_pc_1d`), PLS (`fregre_pls`), ridge (`RidgeResult`, `linalg`-gated), `FpcaResult` |
-| `scalar_on_function` | `src/scalar_on_function/` | Scalar-on-function regression: OLS (`fregre_lm`), PLS (`fregre_pls`), logistic (`functional_logistic`), robust (`fregre_huber`/`fregre_l1`), nonparametric, GLM, multi-response, bootstrap CV |
+| `scalar_on_function` | `src/scalar_on_function/` | Scalar-on-function regression: OLS (`fregre_lm`), PLS (`fregre_pls`), logistic (`functional_logistic`), robust (`fregre_huber`/`fregre_l1`), nonparametric, partially linear (`fregre_plm`), GLM, multi-response, bootstrap CV |
 | `function_on_scalar` | `src/function_on_scalar.rs` | Function-on-scalar regression (FOSR) |
 | `function_on_scalar_2d` | `src/function_on_scalar_2d.rs` | 2D FOSR with tensor-product penalty (`Grid2d`, `FosrResult2d`) |
 | `fof_regression` | `src/fof_regression.rs` | Function-on-function regression |
