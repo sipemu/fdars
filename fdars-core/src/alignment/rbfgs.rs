@@ -1169,3 +1169,36 @@ mod tests {
         assert!((lbfgs_dot(&tv, &tu) - lbfgs_dot(&v, &u)).abs() < 1e-12);
     }
 }
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+
+    /// `y . D x = x . D'y` for the slopes `D x` on uneven points, one-sided at the ends (GH #134)
+    #[test]
+    fn adjoint_of_the_slopes_on_uneven_points() {
+        let t = [1.0, 1.5, 3.5, 4.5, 8.5];
+        let slopes = |x: &[f64]| -> Vec<f64> {
+            let s = |k: usize| (x[k + 1] - x[k]) / (t[k + 1] - t[k]);
+            let inner = |k: usize| {
+                let (left, right) = (t[k] - t[k - 1], t[k + 1] - t[k]);
+                (right * s(k - 1) + left * s(k)) / (left + right)
+            };
+            vec![s(0), inner(1), inner(2), inner(3), s(3)]
+        };
+        for i in 0..5 {
+            let mut y = [0.0; 5];
+            y[i] = 2.0;
+            let adjoint = np_gradient_adjoint_uneven(&y, &t);
+            for j in 0..5 {
+                let mut x = [0.0; 5];
+                x[j] = 1.0;
+                let expected = 2.0 * slopes(&x)[i];
+                assert!(
+                    (adjoint[j] - expected).abs() < 1e-12,
+                    "{i} {j}: {adjoint:?}"
+                );
+            }
+        }
+    }
+}

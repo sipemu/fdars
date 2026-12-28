@@ -455,7 +455,7 @@ fn shifted_and_stretched_time_axis() {
                 .collect::<Vec<_>>()
         };
         assert_eq!(windows(&p), windows(&q));
-        for power in [0.5, 0.9, 1.0, 1.1, 2.0] {
+        for power in [0.02, 0.5, 0.9, 1.0, 1.1, 2.0, 30.0] {
             let g: Vec<f64> = t.iter().map(|s| s.powf(power)).collect();
             let accepted = p.phase_set_contains(&g).unwrap();
             assert_eq!(accepted, q.phase_set_contains(&map(&g)).unwrap(), "{power}");

@@ -63,10 +63,10 @@ fn mean_warp_of_two_warps() {
 
 #[test]
 fn pointwise_statistics_by_hand() {
-    let t = [0.0, 1.0, 2.0];
-    let g = vec![0.0, 0.0, 0.0, 0.5, 0.8, 1.7, 2.0, 2.0, 2.0];
+    let t = [2.0, 3.0, 4.0];
+    let g = vec![2.0, 2.0, 2.0, 2.5, 2.8, 3.7, 4.0, 4.0, 4.0];
     let gammas = FdMatrix::from_column_major(g, 3, 3).unwrap();
-    // Mean 1, squares of the differences 0.25, 0.04 and 0.49
+    // Mean 3, squares of the differences 0.25, 0.04 and 0.49
     let sd = 0.39f64.sqrt();
     // The quantiles are an approximation with errors up to 4.5e-4.
     for (level, z) in [
@@ -76,12 +76,12 @@ fn pointwise_statistics_by_hand() {
         (0.1, 0.125_661),
     ] {
         let s = warp_statistics(&gammas, &t, level).unwrap();
-        assert!((s.mean[1] - 1.0).abs() < 1e-15 && (s.variance[1] - 0.39).abs() < 1e-15);
-        assert!((s.std_dev[1] - sd).abs() < 1e-15);
+        assert!((s.mean[1] - 3.0).abs() < 1e-14 && (s.variance[1] - 0.39).abs() < 1e-14);
+        assert!((s.std_dev[1] - sd).abs() < 1e-14);
         let half = z * sd / 3.0f64.sqrt();
-        assert!((s.upper_band[1] - (1.0 + half)).abs() < 5e-4, "{level}");
-        assert!((s.lower_band[1] - (1.0 - half)).abs() < 5e-4, "{level}");
-        assert_eq!((s.lower_band[2], s.upper_band[2]), (2.0, 2.0));
+        assert!((s.upper_band[1] - (3.0 + half)).abs() < 5e-4, "{level}");
+        assert!((s.lower_band[1] - (3.0 - half)).abs() < 5e-4, "{level}");
+        assert_eq!((s.lower_band[2], s.upper_band[2]), (4.0, 4.0));
     }
 }
 

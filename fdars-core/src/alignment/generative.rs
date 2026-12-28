@@ -768,3 +768,21 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+
+    /// The last coefficient is the signed root of the value in the middle (GH #134).
+    #[test]
+    fn curve_from_its_square_root_slope_and_middle_value() {
+        let t = [0.0, 1.0, 2.0, 3.0, 4.0];
+        for (last, middle) in [(3.0, 9.0), (-2.0, -4.0)] {
+            // Slope 4
+            let f = reconstruct_curve_from_aug_srsf(&[2.0, 2.0, 2.0, 2.0, 2.0, last], &t, 5);
+            for (f, t) in f.iter().zip(t) {
+                assert!((f - (middle + 4.0 * (t - 2.0))).abs() < 1e-12, "{f}");
+            }
+        }
+    }
+}

@@ -536,7 +536,10 @@ mod definition_tests {
             config.proposal_variance = variance;
             let t: Vec<f64> = (0..m).map(|j| 10.0 + 5.0 * place(j)).collect();
             let res = bayesian_align_pair(&[1.0; 41], &[1.0; 41], &t, &config).unwrap();
-            assert_eq!(res.acceptance_rate, 1.0);
+            assert_eq!(
+                (res.acceptance_rate, res.posterior_gammas.nrows()),
+                (1.0, 6000)
+            );
             for j in [10, 20, 30] {
                 let u = place(j);
                 let column = res.posterior_gammas.column(j);
@@ -545,6 +548,57 @@ mod definition_tests {
                 let ratio = mean_square / expected;
                 assert!((ratio - 1.0).abs() < 0.15, "{j}: {ratio}");
             }
+        }
+    }
+
+    /// The posterior is the prior with the likelihood as weight, so the samples for flat curves with these
+    /// weights have the same means as the samples for the two curves.
+    #[test]
+    fn samples_are_the_weighted_prior() {
+        let config = BayesianAlignConfig {
+            n_samples: 12000,
+            burn_in: 200,
+            step_size: 0.8,
+            proposal_variance: 0.3,
+            seed: 5,
+        };
+        let t: Vec<f64> = (0..11).map(|j| 10.0 + 0.5 * j as f64).collect();
+        let bump = |center: f64| -> Vec<f64> {
+            t.iter()
+                .map(|t| 9.0 * (-((t - center) / 1.2).powi(2)).exp())
+                .collect()
+        };
+        let (f1, f2) = (bump(12.2), bump(12.6));
+        let res = bayesian_align_pair(&f1, &f2, &t, &config).unwrap();
+        assert!(res.acceptance_rate < 0.9 && res.posterior_gammas.nrows() == 12000);
+        let prior = bayesian_align_pair(&[1.0; 11], &[1.0; 11], &t, &config).unwrap();
+        let (q1, q2) = (srsf_single(&f1, &t), srsf_single(&f2, &t));
+        let weights = fpca_weights(&t);
+        let likelihood: Vec<f64> = (0..12000)
+            .map(|i| log_likelihood(&q1, &q2, &t, &prior.posterior_gammas.row(i), &weights).exp())
+            .collect();
+        let total: f64 = likelihood.iter().sum();
+        let moments = |x: &[f64], w: &dyn Fn(usize) -> f64| {
+            let mean: f64 = x.iter().enumerate().map(|(i, x)| w(i) * x).sum();
+            let var: f64 = x
+                .iter()
+                .enumerate()
+                .map(|(i, x)| w(i) * (x - mean).powi(2))
+                .sum();
+            (mean, var.sqrt())
+        };
+        let equal = |_: usize| 1.0 / 12000.0;
+        for j in [3, 5, 7] {
+            let samples = moments(res.posterior_gammas.column(j), &equal);
+            let before = prior.posterior_gammas.column(j);
+            let (mean, sd) = moments(before, &|i| likelihood[i] / total);
+            let wide = moments(before, &equal).1;
+            assert!(
+                (samples.0 - mean).abs() < 0.15 * sd,
+                "{j}: {samples:?} {mean}"
+            );
+            assert!((samples.1 / sd - 1.0).abs() < 0.12, "{j}: {samples:?} {sd}");
+            assert!(sd < 0.7 * wide, "{j}: {sd} {wide}");
         }
     }
 }

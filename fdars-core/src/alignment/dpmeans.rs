@@ -727,3 +727,60 @@ mod tests {
         assert!(elastic_dpmeans(&FdMatrix::zeros(3, 10), &t, &bad).is_err());
     }
 }
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+
+    /// Lines with these slopes: the square root slopes are constant, with the roots as values.
+    fn lines<'a>(slopes: &[f64], t: &'a [f64]) -> Problem<'a> {
+        let f: Vec<Vec<f64>> = slopes
+            .iter()
+            .map(|b| t.iter().map(|t| b * t).collect())
+            .collect();
+        Problem {
+            q: f.iter().map(|f| srsf_single(f, t)).collect(),
+            f,
+            t,
+            warp_cfg: WarpOptimConfig::classic_dp(0.0),
+            align: false,
+        }
+    }
+
+    /// (GH #134)
+    #[test]
+    fn penalty_is_the_largest_distance_to_one_of_four_centres() {
+        let t = [0.0, 0.25, 0.5, 0.75, 1.0];
+        let roots = [1.0, 1.5, 3.0, 3.2, 7.0, 7.9, 12.0];
+        let p = lines(&roots.map(|r| r * r), &t);
+        // All sets of 4 of the 7 lines
+        let mut possible = Vec::new();
+        for set in 0..128u32 {
+            if set.count_ones() == 4 {
+                let nearest = |x: f64| {
+                    let centres = (0..7).filter(|c| set >> c & 1 == 1).map(|c| roots[c]);
+                    centres.map(|c| (c - x).abs()).fold(f64::INFINITY, f64::min)
+                };
+                possible.push(roots.map(nearest).into_iter().fold(0.0, f64::max));
+            }
+        }
+        let mut mean = 0.0;
+        for seed in 0..60 {
+            let penalty = kpp_penalty(&p, seed);
+            let known = possible.iter().any(|d| (d - penalty).abs() < 1e-9);
+            assert!(known, "{seed}: {penalty}");
+            mean += penalty / 60.0;
+        }
+        // Far lines are more likely as centres, so the penalties are smaller than for sets of equal probability.
+        let equal = possible.iter().sum::<f64>() / possible.len() as f64;
+        assert!(mean < 0.6 * equal, "{mean} {equal}");
+    }
+
+    /// Square root slopes 1, 2 and 6 with the mean 3
+    #[test]
+    fn first_template_is_nearest_to_the_mean() {
+        let t = [0.0, 0.5, 1.0];
+        let p = lines(&[1.0, 4.0, 36.0], &t);
+        assert_eq!(initial_state(&p).templates[0], p.f[1]);
+    }
+}

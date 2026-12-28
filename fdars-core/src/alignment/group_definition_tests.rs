@@ -3,6 +3,7 @@
 use super::clustering::kmeans_pp_weighted_draw;
 use super::differentiable::{generic_linear_interp, generic_srsf_central_diff};
 use super::dpmeans::searchsorted_right;
+use super::outlier::tukey_fence;
 use super::persistence::{build_persistence_pairs, count_peaks};
 use super::srsf_smoothing::r_nknots;
 use super::*;
@@ -249,6 +250,8 @@ fn values_and_slopes_of_the_differentiable_distance() {
         );
     }
     // Slopes 4, (4 - 9) / 2, -9 per half unit
+    let q = generic_srsf_central_diff(&[3.0, 11.0, -7.0], &[1.0, 3.0, 5.0]);
+    close(&q, &[2.0, -(2.5f64.sqrt()), -3.0], 1e-14);
     let q = generic_srsf_central_diff(&[0.0, 4.0, -5.0], &[1.0, 1.5, 2.0]);
     close(
         &q,
@@ -502,5 +505,37 @@ fn common_interface_of_the_means() {
     for (j, value) in mean.iter().enumerate() {
         let sum: f64 = karcher.aligned_data.column(j).iter().sum();
         assert!((value - sum / 3.0).abs() < 1e-12);
+    }
+}
+
+/// Without a bandwidth the band uses 5 % of the length of the domain, wherever it starts.
+#[test]
+fn local_differences_on_a_shifted_time_axis() {
+    let (t, x) = (grid(31), bumps(8, 31));
+    let s: Vec<f64> = t.iter().map(|t| 10.0 + 5.0 * t).collect();
+    let mut cfg = LocalDifferenceConfig::default();
+    cfg.method = LocalTestMethod::Scb;
+    cfg.max_iter = 3;
+    let run = |t: &[f64]| {
+        let res = elastic_local_difference_test(&x, t, &[0, 1, 0, 1, 0, 1, 0, 1], &cfg);
+        res.unwrap().amplitude
+    };
+    let (a, b) = (run(&t), run(&s));
+    close(&b.effect, &a.effect, 1e-6);
+    close(&b.lower.unwrap(), &a.lower.unwrap(), 1e-6);
+    close(&b.upper.unwrap(), &a.upper.unwrap(), 1e-6);
+}
+
+#[test]
+fn landmarks_without_a_value_and_fences_of_few_values() {
+    for bad in [f64::NAN, f64::INFINITY] {
+        assert!(landmark_shift_deltas(&[0.1, bad], LandmarkLocation::Fixed(0.2)).is_err());
+        let all = [vec![0.1, 0.2], vec![0.1, bad]];
+        assert!(landmark_shift_deltas_multi(&all, Some(&[0.1, 0.2])).is_err());
+        assert!(landmark_shift_deltas_multi(&all[..1], Some(&[0.1, bad])).is_err());
+    }
+    // With less than 4 values none is outside, also if they are negative.
+    for values in [&[1.0, 9.0, 2.0][..], &[-7.0, -2.0, -8.0]] {
+        assert!(values.iter().all(|v| *v < tukey_fence(values, 0.1)));
     }
 }
