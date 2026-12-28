@@ -115,7 +115,12 @@ fn unit(x: &FdMatrix, grid: &Grid) -> FdMatrix {
 /// of `qᵢ − q_med`. Returns positions in `region`, reproducing R's
 /// `which(energy == max(energy), arr.ind = TRUE)[1, ]` (first maximum in
 /// column-major order of the zero-initialised matrix).
-fn quartile_pair(region: &[usize], dirs: &[FdMatrix], dist: &[f64], grid: &Grid) -> (usize, usize) {
+pub(super) fn quartile_pair(
+    region: &[usize],
+    dirs: &[FdMatrix],
+    dist: &[f64],
+    grid: &Grid,
+) -> (usize, usize) {
     const LAM: f64 = 0.5;
     let rmax = region
         .iter()

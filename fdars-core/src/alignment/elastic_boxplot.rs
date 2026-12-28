@@ -1039,3 +1039,5 @@ impl ElasticBoxplots {
 #[cfg(test)]
 #[path = "elastic_boxplot_tests.rs"]
 mod tests;
+#[cfg(test)]
+pub(super) use tests::PAIRS_BY_HAND;

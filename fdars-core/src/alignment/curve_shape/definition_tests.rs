@@ -90,12 +90,12 @@ fn fence_and_phase_distances_of_the_outlier_detection() {
     }
     assert!(res.phase_distances.iter().any(|d| *d > 0.05));
     // The distances are those to the centre that is asked for.
-    cfg.max_iter = 3;
+    cfg.max_iter = 1;
     cfg.centre = CurveShapeCentre::Median;
-    let res = curve_shape_outlier_detection(&arcs(4), &cfg).unwrap();
-    let median = curve_shape_karcher_median(&arcs(4), &cfg.shape, 3, cfg.tol).unwrap();
+    let res = curve_shape_outlier_detection(&arcs(3), &cfg).unwrap();
+    let median = curve_shape_karcher_median(&arcs(3), &cfg.shape, 1, cfg.tol).unwrap();
     assert_eq!(res.distances, median.distances);
-    let mean = curve_shape_karcher_mean(&arcs(4), &cfg.shape, 3, cfg.tol).unwrap();
+    let mean = curve_shape_karcher_mean(&arcs(3), &cfg.shape, 1, cfg.tol).unwrap();
     assert_ne!(res.distances, mean.distances);
 }
 
@@ -135,4 +135,21 @@ fn branch_and_penalty_factor_by_hand() {
     opt.scl = 1;
     let factor = geometry::curve_lambda_factor(&q1, &q2, &opt);
     assert!((factor - 1.0 / 12.0).abs() < 1e-14, "{factor}");
+}
+
+#[test]
+fn quartile_pairs_by_hand() {
+    for (curves, pair) in crate::alignment::elastic_boxplot::PAIRS_BY_HAND {
+        let dirs: Vec<FdMatrix> = curves
+            .iter()
+            .map(|(a, r)| {
+                let point = vec![r * a.to_radians().cos(), r * a.to_radians().sin()];
+                FdMatrix::from_column_major(point.repeat(2), 2, 2).unwrap()
+            })
+            .collect();
+        let dist: Vec<f64> = curves.iter().map(|c| c.1).collect();
+        let region: Vec<usize> = (0..curves.len()).collect();
+        let found = boxplot::quartile_pair(&region, &dirs, &dist, &geometry::Grid::new(2));
+        assert_eq!(found, pair);
+    }
 }

@@ -410,3 +410,42 @@ fn elastic_boxplots_end_to_end() {
     assert_eq!(out.gammas.shape(), (2, M));
     assert_eq!(out.phase.regions.len(), 2);
 }
+
+/// Directions in a plane (angle in degrees) with their distances from the median, and the pair with the largest
+/// (sum of the distances) / (largest distance) - (cosine of the angle between) - 1, if one is above 0 (GH #134)
+pub(in crate::alignment) const PAIRS_BY_HAND: [(&[(f64, f64)], (usize, usize)); 4] = [
+    // 0.5 for (0, 1), 1.2 for (0, 2), 0.7 for (1, 2)
+    (&[(0.0, 1.0), (60.0, 1.0), (180.0, 0.2)], (0, 2)),
+    // 0.5 for (0, 1), 0.2 for (0, 2), -0.67 for (1, 2)
+    (&[(0.0, 1.0), (60.0, 1.0), (90.0, 0.2)], (0, 1)),
+    // 1.45 for (0, 3), 1.4 for (1, 2)
+    (
+        &[(0.0, 1.0), (90.0, 0.7), (270.0, 0.7), (154.16, 0.55)],
+        (0, 3),
+    ),
+    // -0.5 at most
+    (&[(0.0, 1.0), (0.0, 0.5), (0.0, 0.25)], (0, 0)),
+];
+
+#[test]
+fn quartile_pairs_by_hand() {
+    for (curves, pair) in PAIRS_BY_HAND {
+        let dirs: Vec<Vec<f64>> = curves
+            .iter()
+            .map(|(a, r)| vec![r * a.to_radians().cos(), r * a.to_radians().sin()])
+            .collect();
+        let dist: Vec<f64> = curves.iter().map(|c| c.1).collect();
+        let region: Vec<usize> = (0..curves.len()).collect();
+        assert_eq!(quartile_pair(&region, &dirs, &dist, &[0.0, 1.0]), pair);
+    }
+}
+
+/// Constants 1, -2, 2.5 and 8 with whiskers at 3 and -3
+#[test]
+fn extremes_are_the_curves_next_to_the_whiskers() {
+    let pts: Vec<Vec<f64>> = [1.0, -2.0, 2.5, 8.0].iter().map(|v| vec![*v; 2]).collect();
+    let (upper, lower) = ([3.0; 2], [-3.0; 2]);
+    let dist = [1.0, 2.0, 2.5, 8.0];
+    let res = outliers_and_extremes(&dist, &[0, 1, 2, 3], 3.0, &pts, &upper, &lower, &[0.0, 1.0]);
+    assert_eq!(res, (vec![3], 2, 1));
+}
