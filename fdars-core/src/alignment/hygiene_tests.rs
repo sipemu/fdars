@@ -5,9 +5,9 @@
 #![allow(clippy::field_reassign_with_default)]
 
 use crate::alignment::{
-    elastic_align_pair_closed_with_config, elastic_outlier_detection,
-    karcher_mean_closed_with_config, karcher_mean_with_config, ElasticOutlierConfig,
-    WarpOptimConfig,
+    elastic_align_pair_closed_with_options, elastic_outlier_detection,
+    karcher_mean_closed_with_options, karcher_mean_with_config, ClosedAlignConfig, ClosedEndPoint,
+    ElasticOutlierConfig, WarpOptimConfig,
 };
 use crate::elastic_fpca::{horiz_fpca, joint_fpca, vert_fpca};
 use crate::matrix::FdMatrix;
@@ -62,6 +62,15 @@ fn periodic_data(n: usize, m: usize) -> (FdMatrix, Vec<f64>) {
 
 // ─── 1. Closed-curve rotation search: hoisting is bit-identical ─────────────
 
+/// `cfg` with [`ClosedEndPoint::Separate`]. The curves of `periodic_data` repeat their first point at the end, which is
+/// detected by default since GH #175, but the recorded values are those of rotations of all points.
+fn all_points(cfg: &WarpOptimConfig) -> ClosedAlignConfig {
+    let mut options = ClosedAlignConfig::default();
+    options.warp_optim = cfg.clone();
+    options.end_point = ClosedEndPoint::Separate;
+    options
+}
+
 /// FNV-1a hashes recorded on the pre-change code (commit ce810d5f) with the
 /// exact same probes. Since GH #102 they are reproduced through the config
 /// entry points with the legacy DP ([`WarpOptimConfig::legacy`]); the plain
@@ -81,14 +90,16 @@ fn closed_curve_hoist_is_bit_identical_to_pre_change() {
     for (lam, h_pair, h_k) in expected {
         let mut legacy = WarpOptimConfig::legacy();
         legacy.lambda = lam;
-        let r = elastic_align_pair_closed_with_config(&d.row(0), &d.row(3), &t, &legacy).unwrap();
+        let r =
+            elastic_align_pair_closed_with_options(&d.row(0), &d.row(3), &t, &all_points(&legacy))
+                .unwrap();
         let mut h = FNV0;
         fnv(&mut h, &r.gamma);
         fnv(&mut h, &r.f_aligned);
         fnv(&mut h, &[r.distance, r.optimal_rotation as f64]);
         assert_eq!(h, h_pair, "closed pair lam={lam}: got {h:#x}");
 
-        let k = karcher_mean_closed_with_config(&d, &t, 4, 1e-6, &legacy).unwrap();
+        let k = karcher_mean_closed_with_options(&d, &t, 4, 1e-6, &all_points(&legacy)).unwrap();
         let rots: Vec<f64> = k.rotations.iter().map(|&r| r as f64).collect();
         let state = [k.n_iter as f64, f64::from(u8::from(k.converged))];
         let fields: [&[f64]; 6] = [

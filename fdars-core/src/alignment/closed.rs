@@ -7,8 +7,7 @@
 //! The curve is rotated by whole grid points. On an uneven grid a rotation also changes the spacing
 //! that a sample sees, and `gamma` contains the compensating change of parameter.
 //!
-//! The samples are one period, so the first point should not be repeated at the end. For curves that repeat it use
-//! [`ClosedEndPoint::Detect`].
+//! The samples are one period. Whether the first point is repeated at the end is detected, see [`ClosedEndPoint`].
 
 use super::checks::{check_alignment_grid, check_curve_set};
 use super::dp_alignment_core;
@@ -122,7 +121,7 @@ pub struct ClosedAlignConfig {
     /// shift, DP: from 0.38 / 0.31 / 0.20 to 3.6e-4 / 7.0e-5 / 2.2e-5 at
     /// m = 30 / 45 / 60). Default `false` (results unchanged).
     pub seed_refine: bool,
-    /// Whether the last point of a curve may repeat the first one. Default [`ClosedEndPoint::Separate`].
+    /// Whether the last point of a curve may repeat the first one. Default [`ClosedEndPoint::Detect`].
     pub end_point: ClosedEndPoint,
 }
 
@@ -134,11 +133,11 @@ pub enum ClosedEndPoint {
     /// Every sample is a point of its own. A curve that repeats its first point at the end gets a doubled point
     /// inside when it is rotated: the distance between a sine and the same sine with another start is 0.049
     /// instead of 0 with 81 points.
-    #[default]
     Separate,
     /// If the last value of the rotated curve is the first one, up to rounding errors, the rotation of the other
     /// `m − 1` points is tried as well, and the result with the smaller distance is used. This doubles the time for
     /// such curves. For others the results are those of `Separate`.
+    #[default]
     Detect,
 }
 
@@ -227,15 +226,7 @@ where
 /// the result is bit-identical to recomputing them per candidate. Candidate
 /// rotations are evaluated in parallel (see [`candidate_distances`]).
 ///
-/// Returns `(best_rotation, best_distance)`.
-fn find_best_rotation(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) -> (usize, f64) {
-    find_best_rotation_with(f1, f2, argvals, f2.len(), |q1, q2| {
-        dp_alignment_core(q1, q2, argvals, lambda)
-    })
-}
-
-/// [`find_best_rotation`] with an arbitrary warp optimiser
-/// `warp(q1, q2) -> γ` (the plain DP closure reproduces it exactly).
+/// `warp(q1, q2) -> γ` is the warp optimiser. Returns `(best_rotation, best_distance)`.
 fn find_best_rotation_with<W>(
     f1: &[f64],
     f2: &[f64],
@@ -428,9 +419,10 @@ fn store_align_results(
 /// searches over circular shifts of `f2` to find the rotation that minimizes
 /// the elastic distance, then performs full elastic alignment at that rotation.
 ///
-/// The `m` samples are one period, so the last point must not repeat the first one. A curve that repeats it gets
-/// a doubled sample inside after the rotation. For such curves use [`elastic_align_pair_closed_with_options`] with
-/// [`ClosedEndPoint::Detect`].
+/// The `m` samples are one period. If `f2` repeats its first point at the end, the rotation of the other `m - 1`
+/// points is tried as well, and the result with the smaller distance is returned (see [`ClosedEndPoint::Detect`]);
+/// `rotation_period` says which one it is. [`elastic_align_pair_closed_with_options`] with
+/// [`ClosedEndPoint::Separate`] rotates all points.
 ///
 /// # Arguments
 /// * `f1` - Target curve (length m)
@@ -487,19 +479,21 @@ pub fn elastic_align_pair_closed(
     check_finite_input(f2, "f2")?;
     check_not_negative(lambda, "lambda")?;
 
-    let (best_k, _) = find_best_rotation(f1, f2, argvals, lambda);
-
-    // Full alignment at the best rotation
-    let f2_rotated = rotate(f2, best_k, m);
-    let result = elastic_align_pair(f1, &f2_rotated, argvals, lambda);
-
-    Ok(ClosedAlignmentResult {
-        gamma: result.gamma,
-        f_aligned: result.f_aligned,
-        distance: result.distance,
-        optimal_rotation: best_k,
-        rotation_offset: 0.0,
-        rotation_period: m,
+    align_best_period(f2, ClosedEndPoint::Detect, |period| {
+        let (best_k, _) = find_best_rotation_with(f1, f2, argvals, period, |q1, q2| {
+            dp_alignment_core(q1, q2, argvals, lambda)
+        });
+        // Full alignment at the best rotation
+        let f2_rotated = rotate(f2, best_k, period);
+        let result = elastic_align_pair(f1, &f2_rotated, argvals, lambda);
+        Ok(ClosedAlignmentResult {
+            gamma: result.gamma,
+            f_aligned: result.f_aligned,
+            distance: result.distance,
+            optimal_rotation: best_k,
+            rotation_offset: 0.0,
+            rotation_period: period,
+        })
     })
 }
 
@@ -570,7 +564,9 @@ pub fn elastic_align_pair_closed_with_config(
     check_grid(argvals, f1.len(), "f1")?;
     check_grid(argvals, f2.len(), "f2")?;
     config.validate()?;
-    align_rotated(f1, f2, argvals, config, f2.len())
+    align_best_period(f2, ClosedEndPoint::Detect, |period| {
+        align_rotated(f1, f2, argvals, config, period)
+    })
 }
 
 /// Rotation search over the first `period` points of `f2`, and the alignment at the best rotation.

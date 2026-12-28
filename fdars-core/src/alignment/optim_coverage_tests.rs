@@ -11,8 +11,9 @@
 use super::*;
 use crate::alignment::{
     align_to_target, curve_shape_align_pair, elastic_align_pair_constrained, elastic_align_pair_nd,
-    elastic_align_pair_with_config, karcher_mean_closed, karcher_mean_nd, karcher_mean_with_config,
-    karcher_median, robust_karcher_mean, CurveShapeConfig, RobustKarcherConfig,
+    elastic_align_pair_with_config, karcher_mean_closed, karcher_mean_closed_with_options,
+    karcher_mean_nd, karcher_mean_with_config, karcher_median, robust_karcher_mean,
+    ClosedAlignConfig, ClosedEndPoint, CurveShapeConfig, RobustKarcherConfig,
 };
 use crate::matrix::{FdCurveSet, FdMatrix};
 use crate::test_helpers::ValuePin;
@@ -151,7 +152,11 @@ fn pre_change_pin() -> ValuePin {
 
         // Closed Karcher.
         let (pd, pt) = periodic_data(4, 40);
-        let kc = karcher_mean_closed_with_config(&pd, &pt, 3, 1e-4, &legacy).unwrap();
+        // The curves repeat their first point, and the recorded values are those of rotations of all points.
+        let mut all_points = ClosedAlignConfig::default();
+        all_points.warp_optim = legacy.clone();
+        all_points.end_point = ClosedEndPoint::Separate;
+        let kc = karcher_mean_closed_with_options(&pd, &pt, 3, 1e-4, &all_points).unwrap();
         out.push(&kc.mean);
         out.push(kc.gammas.as_slice());
         out.push(&kc.rotations.iter().map(|&r| r as f64).collect::<Vec<_>>());

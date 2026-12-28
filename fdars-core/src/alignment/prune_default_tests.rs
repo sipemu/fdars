@@ -33,14 +33,14 @@ use super::optim::{DpEdgeCost, WarpObjectivePenalty, WarpOptimConfig, WarpOptimM
 use super::{
     coprime_nbhd, curve_geodesic, curve_shape_align_pair, dp_grid_solve_moves, dp_prune_is_exact,
     elastic_align_pair, elastic_align_pair_banded, elastic_align_pair_closed,
-    elastic_align_pair_closed_with_config, elastic_align_pair_constrained,
-    elastic_align_pair_constrained_with_config, elastic_align_pair_nd,
-    elastic_align_pair_nd_with_config, elastic_align_pair_with_config,
+    elastic_align_pair_closed_with_config, elastic_align_pair_closed_with_options,
+    elastic_align_pair_constrained, elastic_align_pair_constrained_with_config,
+    elastic_align_pair_nd, elastic_align_pair_nd_with_config, elastic_align_pair_with_config,
     elastic_cross_distance_matrix_with_config, elastic_partial_match, elastic_self_distance_matrix,
     elastic_self_distance_matrix_with_band, elastic_self_distance_matrix_with_config, karcher_mean,
-    karcher_mean_closed, karcher_mean_closed_with_config, karcher_mean_nd,
-    karcher_mean_nd_with_config, karcher_mean_with_band, karcher_mean_with_config,
-    CurveShapeConfig, DpMoves, PartialMatchConfig,
+    karcher_mean_closed, karcher_mean_closed_with_config, karcher_mean_closed_with_options,
+    karcher_mean_nd, karcher_mean_nd_with_config, karcher_mean_with_band, karcher_mean_with_config,
+    ClosedAlignConfig, ClosedEndPoint, CurveShapeConfig, DpMoves, PartialMatchConfig,
 };
 use crate::matrix::{FdCurveSet, FdMatrix};
 use crate::test_helpers::ValuePin;
@@ -475,9 +475,19 @@ const NO_CONFIG_EXPECTED: &[(&str, u64)] = &[
     ("geodesic/lam=0.2", 0x1bc5_e651_5a2e_22a9),
 ];
 
+/// `cfg` with [`ClosedEndPoint::Separate`]. The curves of `periodic_data` repeat their first point at the end, which is
+/// detected by default since GH #175, but the recorded values are those of rotations of all points.
+fn all_points(cfg: &WarpOptimConfig) -> ClosedAlignConfig {
+    let mut options = ClosedAlignConfig::default();
+    options.warp_optim = cfg.clone();
+    options.end_point = ClosedEndPoint::Separate;
+    options
+}
+
 /// Closed, R^d, curve-shape and constrained probes: the plain functions
 /// (`cfg = None`) or their config twins under `cfg` (with `lambda` set).
-fn other_probes(cfg: Option<&WarpOptimConfig>) -> Vec<(String, u64)> {
+/// With `separate`, the closed ones rotate all points ([`all_points`]).
+fn other_probes(cfg: Option<&WarpOptimConfig>, separate: bool) -> Vec<(String, u64)> {
     let mut out = Vec::new();
     let (pd, pt) = periodic_data(4, 40);
     let with = |lam: f64| {
@@ -489,6 +499,9 @@ fn other_probes(cfg: Option<&WarpOptimConfig>) -> Vec<(String, u64)> {
     };
     for lam in [0.0, 0.3] {
         let r = match with(lam) {
+            Some(c) if separate => {
+                elastic_align_pair_closed_with_options(&pd.row(0), &pd.row(2), &pt, &all_points(&c))
+            }
             Some(c) => elastic_align_pair_closed_with_config(&pd.row(0), &pd.row(2), &pt, &c),
             None => elastic_align_pair_closed(&pd.row(0), &pd.row(2), &pt, lam),
         }
@@ -502,6 +515,9 @@ fn other_probes(cfg: Option<&WarpOptimConfig>) -> Vec<(String, u64)> {
             ]),
         ));
         let k = match with(lam) {
+            Some(c) if separate => {
+                karcher_mean_closed_with_options(&pd, &pt, 3, 1e-6, &all_points(&c))
+            }
             Some(c) => karcher_mean_closed_with_config(&pd, &pt, 3, 1e-6, &c),
             None => karcher_mean_closed(&pd, &pt, 3, 1e-6, lam),
         }
@@ -655,7 +671,7 @@ fn no_config_probes() -> Vec<(String, u64)> {
 /// The probe `closed_karcher/lam=0` as values.
 fn closed_karcher_pin(cfg: &WarpOptimConfig) -> ValuePin {
     let (d, t) = periodic_data(4, 40);
-    let k = karcher_mean_closed_with_config(&d, &t, 3, 1e-6, cfg).unwrap();
+    let k = karcher_mean_closed_with_options(&d, &t, 3, 1e-6, &all_points(cfg)).unwrap();
     let rots: Vec<f64> = k.rotations.iter().map(|&r| r as f64).collect();
     let mut pin = ValuePin::new();
     pin.push(&k.mean);
@@ -692,8 +708,8 @@ const CLOSED_KARCHER_PIN: &[f64] = &[
 
 #[test]
 fn other_dp_paths_bit_identical_to_unpruned() {
-    let mut legacy = other_probes(Some(&WarpOptimConfig::legacy()));
-    assert_eq!(legacy, other_probes(Some(&unpruned_legacy())));
+    let mut legacy = other_probes(Some(&WarpOptimConfig::legacy()), true);
+    assert_eq!(legacy, other_probes(Some(&unpruned_legacy()), true));
     legacy.retain(|(name, _)| name != "closed_karcher/lam=0");
     check_all(&legacy, OTHER_EXPECTED);
     closed_karcher_pin(&WarpOptimConfig::legacy()).assert_close(
@@ -701,9 +717,12 @@ fn other_dp_paths_bit_identical_to_unpruned() {
         1e-10,
         "closed_karcher/lam=0",
     );
-    let plain = other_probes(None);
-    assert_eq!(plain, other_probes(Some(&WarpOptimConfig::default())));
-    assert_eq!(plain, other_probes(Some(&unpruned_default())));
+    let plain = other_probes(None, false);
+    assert_eq!(
+        plain,
+        other_probes(Some(&WarpOptimConfig::default()), false)
+    );
+    assert_eq!(plain, other_probes(Some(&unpruned_default()), false));
     check_all(&no_config_probes(), NO_CONFIG_EXPECTED);
 }
 
