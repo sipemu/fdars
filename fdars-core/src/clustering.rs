@@ -6,7 +6,7 @@
 use crate::error::FdarError;
 use crate::grid::{fpca_weights, validate_norm_grid};
 use crate::helpers::{l2_distance, NUMERICAL_EPS};
-use crate::linalg::check_finite_input;
+use crate::linalg::{check_finite_input, is_constant, sum_of_squares};
 use crate::matrix::FdMatrix;
 use crate::{iter_maybe_parallel, maybe_par_chunks_mut_enumerate, slice_maybe_parallel};
 use rand::prelude::*;
@@ -320,6 +320,15 @@ fn cluster_member_indices(cluster: &[usize], k: usize) -> Vec<Vec<usize>> {
         indices[c].push(i);
     }
     indices
+}
+
+/// The labels with the numbers 0, 1, .. in the same order and without gaps, and how many there are.
+fn labels_without_gaps(cluster: &[usize]) -> (Vec<usize>, usize) {
+    let mut used = cluster.to_vec();
+    used.sort_unstable();
+    used.dedup();
+    let numbers = cluster.iter().map(|c| used.partition_point(|u| u < c));
+    (numbers.collect(), used.len())
 }
 
 /// Number of labels that occur. A label without members is not a cluster.
@@ -1066,8 +1075,8 @@ fn silhouette_core(
     let weights = fpca_weights(argvals);
     let curves = data.to_row_major();
 
-    let k = cluster.iter().copied().max().unwrap_or(0) + 1;
-    let members = cluster_member_indices(cluster, k);
+    let (cluster, k) = labels_without_gaps(cluster);
+    let members = cluster_member_indices(&cluster, k);
 
     iter_maybe_parallel!(0..n)
         .map(|i| {
@@ -1203,8 +1212,8 @@ fn silhouette_from_distances_core(
     singleton: SingletonSilhouette,
 ) -> Vec<f64> {
     let n = dist_mat.nrows();
-    let k = cluster.iter().copied().max().unwrap_or(0) + 1;
-    let members = cluster_member_indices(cluster, k);
+    let (cluster, k) = labels_without_gaps(cluster);
+    let members = cluster_member_indices(&cluster, k);
 
     (0..n)
         .map(|i| {
@@ -1254,7 +1263,8 @@ fn silhouette_from_distances_core(
 /// Only labels that occur count as clusters, as in scikit-learn. The index does not depend on the numbers of
 /// the clusters.
 ///
-/// The index is 0 for empty `data` and for a single cluster. It is NaN if `argvals` is not an
+/// The index is 0 for empty `data` and for a single cluster, and infinite if no curve differs from the center of its
+/// cluster. It is NaN if `argvals` is not an
 /// increasing grid with one point per column or repeats a point so that it has no valid integration weights, `data` has a NaN or infinite value, or `cluster`
 /// has the wrong length or a label that is not smaller than the number of observations.
 /// [`try_calinski_harabasz`] returns an error for empty `data` and instead of NaN.
@@ -1315,6 +1325,12 @@ pub fn try_calinski_harabasz(
     Ok(ch_core(data, argvals, cluster))
 }
 
+/// Sum of the squared L2 norms of the curves.
+fn weighted_sum_of_squares(data: &FdMatrix, weights: &[f64]) -> f64 {
+    let squares = |(j, w): (usize, &f64)| w * sum_of_squares(data.column(j));
+    weights.iter().enumerate().map(squares).sum()
+}
+
 fn ch_core(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> f64 {
     let n = data.nrows();
     let m = data.ncols();
@@ -1341,7 +1357,8 @@ fn ch_core(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> f64 {
     let wgss_vec = compute_within_ss(&curves, n, m, &centers, cluster, n_labels, &weights);
     let wgss: f64 = wgss_vec.iter().sum();
 
-    if wgss < NUMERICAL_EPS {
+    // No variance within the clusters, up to the rounding errors of the centers.
+    if wgss < NUMERICAL_EPS && is_constant(wgss, weighted_sum_of_squares(data, &weights)) {
         return f64::INFINITY;
     }
 

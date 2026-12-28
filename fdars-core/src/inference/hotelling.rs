@@ -1,18 +1,17 @@
 //! FPC-basis Hotelling-T² two-sample mean test.
 //!
 //! [`two_sample_mean_test`] projects both samples onto a shared FPC basis
-//! (fitted on the pooled data via [`crate::regression::fdata_to_pc`]),
-//! forms the Hotelling-T² statistic on the difference of the two group
-//! score-means (reusing [`crate::spm::stats::hotelling_t2`]), and converts it
-//! to a p-value via the asymptotic chi-square(`ncomp`) upper tail.
+//! (fitted on the pooled data via [`crate::regression::fdata_to_pc`]) and
+//! applies Hotelling's two-sample test to the scores: the difference of the
+//! two group score-means relative to the covariance within the groups, with
+//! the p-value of the F distribution.
 
-use super::dist::chi_square_sf;
+use super::dist::f_sf;
 use super::TestResult;
 use crate::error::FdarError;
 use crate::linalg::small_unit;
 use crate::matrix::FdMatrix;
 use crate::regression::fdata_to_pc;
-use crate::spm::stats::hotelling_t2;
 
 /// Mean score vector (length ncomp) over the rows of a score matrix.
 fn mean_scores(scores: &FdMatrix) -> Vec<f64> {
@@ -28,8 +27,7 @@ fn mean_scores(scores: &FdMatrix) -> Vec<f64> {
     mean
 }
 
-/// Smallest variance of a component that is not a rounding error. Components without variance get this
-/// one, so that the rounding errors of their scores do not count.
+/// Largest variance of a component that can be a rounding error. Such components are left out.
 ///
 /// The errors of the scores grow with the largest component and with the level of the curves.
 fn eigenvalue_floor(singular_values: &[f64], pooled: &FdMatrix, weights: &[f64]) -> f64 {
@@ -43,25 +41,67 @@ fn eigenvalue_floor(singular_values: &[f64], pooled: &FdMatrix, weights: &[f64])
     (1e-15 * unit).max(1e-24 * raw / dof)
 }
 
-/// Functional two-sample mean-equality test via Hotelling-T² on a shared FPC
-/// basis (`fda.usc`-style mean equality).
+/// The rows of `a`, then those of `b`.
+fn stack_rows(a: &FdMatrix, b: &FdMatrix) -> FdMatrix {
+    let mut stacked = FdMatrix::zeros(a.nrows() + b.nrows(), a.ncols());
+    for j in 0..a.ncols() {
+        let (first, second) = stacked.column_mut(j).split_at_mut(a.nrows());
+        first.copy_from_slice(a.column(j));
+        second.copy_from_slice(b.column(j));
+    }
+    stacked
+}
+
+/// Numbers of the components whose variance is more than a rounding error.
+fn components_with_variance(
+    singular_values: &[f64],
+    pooled: &FdMatrix,
+    weights: &[f64],
+) -> Vec<usize> {
+    let floor = eigenvalue_floor(singular_values, pooled, weights);
+    let dof = pooled.nrows() as f64 - 1.0;
+    (0..singular_values.len())
+        .filter(|&k| singular_values[k].powi(2) / dof > floor)
+        .collect()
+}
+
+/// Share of the difference `d` of the mean scores in the sums of squares of the pooled scores: `c d' T⁻¹ d` with
+/// `c = n_a n_b / n` and the diagonal matrix `T` of the squared singular values.
+fn share_of_means(
+    mean_a: &[f64],
+    mean_b: &[f64],
+    c: f64,
+    used: &[usize],
+    singular_values: &[f64],
+) -> f64 {
+    let term = |&k: &usize| (c.sqrt() * (mean_a[k] - mean_b[k]) / singular_values[k]).powi(2);
+    used.iter().map(term).sum()
+}
+
+/// Functional two-sample mean-equality test: Hotelling's T² test on a shared FPC basis.
 ///
-/// Both samples are projected onto a common FPC basis fitted on the pooled
-/// data. The Hotelling-T² statistic is formed on the difference of the two
-/// group score-means, scaled by the effective sample size
-/// `sqrt(n_a · n_b / (n_a + n_b))` so that under the null the statistic is
-/// asymptotically χ²(`ncomp`). The p-value is the χ²(`ncomp`) upper-tail
-/// probability of the observed statistic.
+/// Both samples are projected onto a common FPC basis fitted on the pooled data. With the difference `d` of the
+/// mean scores of the groups and the covariance matrix `S` of the scores within the groups (divisor `n − 2` with
+/// `n = n_a + n_b`), the statistic is
 ///
-/// The eigenvalues fed to [`hotelling_t2`] are derived from the pooled FPCA
-/// singular values via `eigenvalue = sv² / (n_pooled − 1)` (the mfpca
-/// convention).
+/// ```text
+/// T² = n_a n_b / n · d' S⁻¹ d,      (n − p − 1) / ((n − 2) p) · T² ~ F(p, n − p − 1)
+/// ```
+///
+/// for `p` components. This is `manova` in R for the scores, and the pooled two-sample t-test for `p = 1`. The basis
+/// contains the difference of the means, so a difference in a direction without variance within the groups is
+/// found, too. It depends only on the pooled curves, so for Gaussian curves with the same covariance in both groups the
+/// p-value is exact for every sample size. With many curves T² is about χ²(`p`), as in chapter 5 of Horváth and
+/// Kokoszka (2012), *Inference for Functional Data with Applications*.
+///
+/// Components without variance, up to rounding errors, are left out and do not count in `p`. If no curve differs from
+/// the mean of its group but the means differ, the statistic is infinite, or very large because of rounding errors.
 ///
 /// # Arguments
 /// * `data_a` - First sample (`n_a x m`).
 /// * `data_b` - Second sample (`n_b x m`).
 /// * `argvals` - Evaluation points (length `m`).
-/// * `ncomp` - Number of FPC components for the shared basis.
+/// * `ncomp` - Number of FPC components for the shared basis, at most `n_a + n_b − 2`.
 ///
 /// Returns a [`TestResult`] with `n_perm = 0` (non-permutation path).
 ///
@@ -70,8 +110,8 @@ fn eigenvalue_floor(singular_values: &[f64], pooled: &FdMatrix, weights: &[f64])
 /// Returns [`FdarError::InvalidDimension`] if the two samples have unequal or
 /// zero column counts, if `argvals.len()` does not match the column count, or
 /// if either sample has fewer than 2 rows. Returns
-/// [`FdarError::InvalidParameter`] if `ncomp < 1`. Propagates errors from
-/// [`fdata_to_pc`] / [`hotelling_t2`].
+/// [`FdarError::InvalidParameter`] if `ncomp < 1`, or if more than `n_a + n_b − 2` components with variance are
+/// used: the covariance within the groups is then singular. Propagates errors from [`fdata_to_pc`].
 ///
 /// # Examples
 ///
@@ -143,57 +183,50 @@ pub fn two_sample_mean_test(
 
     // Pool the two samples (data_a rows first, then data_b rows).
     let n_pooled = n_a + n_b;
-    let m = m_a;
-    let mut pooled = FdMatrix::zeros(n_pooled, m);
-    for j in 0..m {
-        for i in 0..n_a {
-            pooled[(i, j)] = data_a[(i, j)];
-        }
-        for i in 0..n_b {
-            pooled[(n_a + i, j)] = data_b[(i, j)];
-        }
-    }
+    let pooled = stack_rows(data_a, data_b);
+    let c = (n_a as f64) * (n_b as f64) / (n_pooled as f64);
 
     // Fit a shared FPC basis on the pooled data.
     let fpca = fdata_to_pc(&pooled, ncomp, argvals)?;
-    // fdata_to_pc clamps ncomp to min(n, m); use the realized component count.
-    let eff_ncomp = fpca.singular_values.len();
+    // The pooled scores of different components are uncorrelated.
+    let used = components_with_variance(&fpca.singular_values, &pooled, &fpca.weights);
+    let p = used.len();
+    if p == 0 {
+        return Ok(TestResult {
+            statistic: 0.0,
+            p_value: 1.0,
+            n_perm: 0,
+        });
+    }
+    if p + 2 > n_pooled {
+        return Err(FdarError::InvalidParameter {
+            parameter: "ncomp",
+            message: format!(
+                "{n_pooled} curves allow at most {} components, got {p}",
+                n_pooled - 2
+            ),
+        });
+    }
 
     // Express both samples in the shared coordinate system.
-    let scores_a = fpca.project(data_a)?;
-    let scores_b = fpca.project(data_b)?;
-    let mean_a = mean_scores(&scores_a);
-    let mean_b = mean_scores(&scores_b);
+    let mean_a = mean_scores(&fpca.project(data_a)?);
+    let mean_b = mean_scores(&fpca.project(data_b)?);
 
-    // Effective sample-size scaling: under H0 the scaled mean-difference has
-    // unit-variance components (in eigenvalue units), giving an asymptotic
-    // χ²(ncomp) statistic.
-    let scale = ((n_a as f64) * (n_b as f64) / (n_pooled as f64)).sqrt();
-    let diff: Vec<f64> = (0..eff_ncomp)
-        .map(|k| scale * (mean_a[k] - mean_b[k]))
-        .collect();
-    let diff_row = FdMatrix::from_column_major(diff, 1, eff_ncomp)?;
-
-    // Eigenvalues from pooled singular values (mfpca convention sv^2/(n-1)).
-    let floor = eigenvalue_floor(&fpca.singular_values, &pooled, &fpca.weights);
-    let eigenvalues: Vec<f64> = fpca
-        .singular_values
-        .iter()
-        .map(|&sv| (sv * sv / (n_pooled as f64 - 1.0)).max(floor))
-        .collect();
-
-    let t2 = hotelling_t2(&diff_row, &eigenvalues)?[0];
-    let p_value = chi_square_sf(t2, eff_ncomp);
-
+    // Within the groups the sums of squares and products are T - c d d', so that
+    // c d' (T - c d d')^-1 d = share / (1 - share).
+    let share = share_of_means(&mean_a, &mean_b, c, &used, &fpca.singular_values);
+    let ratio = share / (1.0 - share).max(0.0);
+    let df_within = (n_pooled - p - 1) as f64;
     Ok(TestResult {
-        statistic: t2,
-        p_value,
+        statistic: (n_pooled - 2) as f64 * ratio,
+        p_value: f_sf(ratio * df_within / p as f64, p as f64, df_within),
         n_perm: 0,
     })
 }
 
 #[cfg(test)]
 mod tests {
+    use super::super::dist::chi_square_sf;
     use super::*;
     use crate::test_helpers::uniform_grid;
 

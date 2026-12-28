@@ -14,6 +14,8 @@ Changed below).
 ## [Unreleased]
 
 ### Added
+- **Closed curves that repeat the first point at the end** (GH #175): new option `ClosedAlignConfig::end_point` with `ClosedEndPoint::Detect`, for `elastic_align_pair_closed_with_options`, `elastic_distance_closed_with_options` and `karcher_mean_closed_with_options`. The rotation of such a curve doubled the repeated point inside: the distance between a sine and the same
+  sine with another start was 0.049 instead of 0 with 81 points. The default `ClosedEndPoint::Separate` keeps this, so no result changes. New fields `rotation_period` and `rotation_periods` of the results: the number of points that were rotated.
 - **Conventions that differ from other packages: options and strict variants** (GH #128). No default result changes.
   - `silhouette_score_with` and `silhouette_score_from_distances_with` with the new `SingletonSilhouette`: `Zero` gives 0 to a curve that is alone in its cluster, as scikit-learn and R do. The other silhouette functions keep the value 1.
   - `conformal_prediction_band_strict`, `conformal_prediction_residuals_strict` and `jackknife_plus_regression_strict` return an error if the calibration set is too small for the coverage. The functions without `_strict` then use the largest score, and the guarantee does not hold: with 5 calibration curves and a coverage of 0.95, a band
@@ -45,6 +47,14 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Results change: `two_sample_mean_test`** (GH #175). The variance of the scores contained the difference between the groups, and the p-value came from the χ² distribution. So the statistic could not exceed n - 1, and small samples hardly reached significance: with 2 + 2 curves and 2 components the p-value was at least 0.22. Now it is Hotelling's test with the covariance within
+  the groups and the F distribution, the same as `manova` in R for the scores. The statistic T becomes (n - 2) T / (n - 1 - T). In simulations at the 5 % level with 5 + 5 curves and 4 components, 5.1 % instead of 0 % were rejected without a difference and 77 % instead of 0 % with one; with 10 + 10 curves 5.5 % instead of 2.9 %, and with 100 + 100 curves almost nothing changes.
+  Components without variance no longer count for the degrees of freedom. **New error** if more than n - 2 components are used, because the test does not exist then; the p-value did not depend on the curves.
+- **Results change: `calinski_harabasz` for small units** (GH #175). The index was infinite if the sum of squares within the clusters was below 1e-10, for example for curves in units of 1e-6. Now it is infinite only if the curves of a cluster are the same up to rounding errors. Other results keep their bits.
+- **Results change: `seasonal_strength_spectral`, `seasonal_strength_windowed` with `StrengthMethod::Spectral`, `detect_amplitude_modulation` and `detect_amplitude_modulation_wavelet` for small units** (GH #175). The strength was 0 if the variance of the curve was below 1e-15, and score and trend of the modulation were 0 if the amplitude was below 1e-10. Constant curves
+  still give 0, and other results keep their bits.
+- **`silhouette_score` and its variants with very large labels** (GH #175). They reserved memory for all numbers up to the largest label and panicked for labels near `usize::MAX`. The scores do not depend on the numbers.
+- **New error: `Shapelet::from_source` with NaN or infinite values in the window** (GH #175). The shapelet had only NaN values.
 - **Results change: `ShapeQuotient::ReparameterizationTranslationScale`** in `shape_distance`, `shape_self_distance_matrix`, `shape_mean` and `orbit_representative` (GH #119). The scale was not removed completely: a curve was divided by the norm of its SRSF, which grows only with the root of the scale. So the distance between a curve and 3 times the curve was 0.44 in an example.
   Now the curve is divided by the square of the norm, its total variation, and this distance is 0. The field `scale` of `OrbitRepresentative` is that square. The other two quotients keep their bits.
 - Documentation: runnable examples with known results for 83 more functions, mostly in `alignment`, `metric`, `depth`, `seasonal` and `explain` (GH #119). `AleResult::ale_values` belong to the upper edges of the bins, not to the midpoints; closed curves for `elastic_align_pair_closed` must not repeat the first point at the end.

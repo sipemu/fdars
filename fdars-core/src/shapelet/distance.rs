@@ -164,7 +164,8 @@ impl Shapelet {
     /// # Errors
     ///
     /// Returns [`FdarError::InvalidDimension`] if `length == 0` or the window
-    /// `[start, start + length)` does not lie within `series`.
+    /// `[start, start + length)` does not lie within `series`, and
+    /// [`FdarError::InvalidParameter`] if a value in the window is NaN or infinite.
     pub fn from_source(
         series: &[f64],
         series_idx: usize,
@@ -192,6 +193,7 @@ impl Shapelet {
                 actual: end.to_string(),
             });
         }
+        check_finite_input(&series[start..end], "series")?;
         Ok(Self {
             values: z_normalize_window(&series[start..end]),
             series_idx,

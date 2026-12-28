@@ -7,7 +7,7 @@
 //! Numerical-Recipes style so the crate takes on **no new dependency** for
 //! distribution tails.
 //!
-//! Consumers: `hotelling.rs` (χ² tail for the Hotelling-T² p-value),
+//! Consumers: `hotelling.rs` (F tail for the Hotelling-T² p-value),
 //! `flm.rs` (F tail for the FLM significance / goodness-of-fit tests), and
 //! `anova.rs` (χ² tail for the scaled-χ² V-statistic p-value).
 //!

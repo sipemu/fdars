@@ -131,7 +131,7 @@ pub use closed::{
     elastic_align_pair_closed_with_options, elastic_distance_closed,
     elastic_distance_closed_with_config, elastic_distance_closed_with_options, karcher_mean_closed,
     karcher_mean_closed_with_config, karcher_mean_closed_with_options, ClosedAlignConfig,
-    ClosedAlignmentResult, ClosedKarcherMeanResult,
+    ClosedAlignmentResult, ClosedEndPoint, ClosedKarcherMeanResult,
 };
 pub use clustering::{
     cut_dendrogram, hierarchical_from_distances, kmedoids_from_distances, Dendrogram,

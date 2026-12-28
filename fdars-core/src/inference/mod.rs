@@ -13,8 +13,8 @@
 //!
 //! * [`t_perm_test`] / [`f_perm_test`] — `fda::tperm.fd` / `fda::Fperm.fd`
 //!   (permutation two-sample mean tests).
-//! * [`two_sample_mean_test`] — the FPC-basis Hotelling-T² mean-equality test
-//!   in the spirit of `fda.usc` mean/covariance equality tests.
+//! * [`two_sample_mean_test`] — Hotelling's two-sample T² test of the FPC scores,
+//!   as `manova` gives it for the scores.
 //! * [`mean_scb`] / [`scb_two_sample_test`] — `SCBmeanfd`-style simultaneous
 //!   confidence bands for the mean and the mean difference.
 //!

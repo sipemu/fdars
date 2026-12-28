@@ -2,6 +2,7 @@ use super::checks::{check_any_curves, check_even_curves};
 use crate::basis::fourier_basis_with_period;
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
+use crate::linalg::is_constant;
 use crate::matrix::FdMatrix;
 use crate::utility::{check_not_zero, check_positive};
 #[cfg(feature = "parallel")]
@@ -218,7 +219,8 @@ fn compute_seasonal_strength_spectral(data: &FdMatrix, argvals: &[f64], period: 
     let (seasonal_power, total_power) =
         sum_harmonic_power(&frequencies, &power, fundamental_freq, 0.1);
 
-    if total_power < 1e-15 {
+    // A constant curve has only the power of rounding errors.
+    if total_power < 1e-15 && is_constant(total_power, total_power + power[0]) {
         return 0.0;
     }
 

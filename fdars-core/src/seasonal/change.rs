@@ -1,4 +1,5 @@
 use crate::error::FdarError;
+use crate::linalg::{is_constant, sum_of_squares};
 use crate::matrix::FdMatrix;
 use crate::utility::{check_finite_value, check_not_negative, check_positive};
 use std::f64::consts::PI;
@@ -361,6 +362,16 @@ pub fn try_detect_amplitude_modulation(
     ))
 }
 
+/// Root mean square of the curve without its mean, if that is below 1 and more than a rounding error. Otherwise 1.
+fn small_size(detrended: &[f64], curve: &[f64]) -> f64 {
+    let centered = sum_of_squares(detrended);
+    if is_constant(centered, sum_of_squares(curve)) {
+        1.0
+    } else {
+        (centered / detrended.len() as f64).sqrt().min(1.0)
+    }
+}
+
 fn compute_detect_amplitude_modulation(
     data: &FdMatrix,
     argvals: &[f64],
@@ -445,7 +456,7 @@ fn compute_detect_amplitude_modulation(
         &smoothed_envelope[interior_start..interior_end],
         &argvals[interior_start..interior_end],
         modulation_threshold,
-        1e-10,
+        1e-10 * small_size(&detrended, &mean_curve),
     );
 
     AmplitudeModulationResult {
@@ -616,7 +627,7 @@ fn compute_detect_amplitude_modulation_wavelet(
         &argvals[interior_start..interior_end],
         modulation_threshold,
         // The wavelet amplitude of a sine is proportional to the root of the scale.
-        1e-10 * scale.sqrt().min(1.0),
+        1e-10 * scale.sqrt().min(1.0) * small_size(&detrended, &mean_curve),
     );
 
     WaveletAmplitudeResult {

@@ -6,6 +6,9 @@
 //!
 //! The curve is rotated by whole grid points. On an uneven grid a rotation also changes the spacing
 //! that a sample sees, and `gamma` contains the compensating change of parameter.
+//!
+//! The samples are one period, so the first point should not be repeated at the end. For curves that repeat it use
+//! [`ClosedEndPoint::Detect`].
 
 use super::checks::{check_alignment_grid, check_curve_set};
 use super::dp_alignment_core;
@@ -43,6 +46,10 @@ pub struct ClosedAlignmentResult {
     /// (periodic cubic-spline interpolation). Always `0.0` without the
     /// refinement.
     pub rotation_offset: f64,
+    /// Number of points that were rotated: `m`, or `m − 1` if the curve repeats its first point at the end and the
+    /// rotation without the repeated point has a smaller distance. The curve that was warped is
+    /// `f2[(j + optimal_rotation) % rotation_period]` for `j = 0, .., m − 1`.
+    pub rotation_period: usize,
 }
 
 /// Result of computing the Karcher mean for closed curves.
@@ -64,6 +71,8 @@ pub struct ClosedKarcherMeanResult {
     /// `i` is `rotations[i] + rotation_offsets[i]`. All `0.0` without the
     /// refinement.
     pub rotation_offsets: Vec<f64>,
+    /// Per-curve number of rotated points, see [`ClosedAlignmentResult::rotation_period`].
+    pub rotation_periods: Vec<usize>,
     /// Number of iterations used.
     pub n_iter: usize,
     /// Whether the algorithm converged.
@@ -113,6 +122,24 @@ pub struct ClosedAlignConfig {
     /// shift, DP: from 0.38 / 0.31 / 0.20 to 3.6e-4 / 7.0e-5 / 2.2e-5 at
     /// m = 30 / 45 / 60). Default `false` (results unchanged).
     pub seed_refine: bool,
+    /// Whether the last point of a curve may repeat the first one. Default [`ClosedEndPoint::Separate`].
+    pub end_point: ClosedEndPoint,
+}
+
+/// Meaning of the last point of a closed curve, for [`ClosedAlignConfig::end_point`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+pub enum ClosedEndPoint {
+    /// Every sample is a point of its own. A curve that repeats its first point at the end gets a doubled point
+    /// inside when it is rotated: the distance between a sine and the same sine with another start is 0.049
+    /// instead of 0 with 81 points.
+    #[default]
+    Separate,
+    /// If the last value of the rotated curve is the first one, up to rounding errors, the rotation of the other
+    /// `m − 1` points is tried as well, and the result with the smaller distance is used. This doubles the time for
+    /// such curves. For others the results are those of `Separate`.
+    Detect,
 }
 
 impl ClosedAlignConfig {
@@ -128,13 +155,57 @@ impl ClosedAlignConfig {
 // ─── Helpers ────────────────────────────────────────────────────────────────
 
 /// Circularly shift a curve by `k` positions.
+#[cfg(test)]
 fn circular_shift(f: &[f64], k: usize) -> Vec<f64> {
-    let m = f.len();
-    if m == 0 || k == 0 {
+    rotate(f, k, f.len())
+}
+
+/// Circularly shift the first `period` points of a curve by `k` positions. With `period = m − 1` the last point repeats
+/// the new first one.
+fn rotate(f: &[f64], k: usize, period: usize) -> Vec<f64> {
+    if period == 0 || k == 0 {
         return f.to_vec();
     }
-    let k = k % m;
-    (0..m).map(|j| f[(j + k) % m]).collect()
+    (0..f.len()).map(|j| f[(j + k) % period]).collect()
+}
+
+/// Whether the last value is the first one, up to rounding errors of a computed curve.
+fn repeats_first_point(f: &[f64]) -> bool {
+    let (Some(first), Some(last)) = (f.first(), f.last()) else {
+        return false;
+    };
+    let (low, high) = f
+        .iter()
+        .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &v| {
+            (l.min(v), h.max(v))
+        });
+    let rounding = 4.0 * f64::EPSILON * low.abs().max(high.abs());
+    f.len() > 2 && (last - first).abs() <= 1e-10 * (high - low) + rounding
+}
+
+/// Align with all `m` points of `f2` as one period, and for [`ClosedEndPoint::Detect`] without the last one if it
+/// repeats the first.
+///
+/// Equal values at both ends do not prove that the point is repeated, so the smaller distance decides.
+fn align_best_period<A>(
+    f2: &[f64],
+    end_point: ClosedEndPoint,
+    align: A,
+) -> Result<ClosedAlignmentResult, FdarError>
+where
+    A: Fn(usize) -> Result<ClosedAlignmentResult, FdarError>,
+{
+    let all = align(f2.len())?;
+    if end_point == ClosedEndPoint::Separate || !repeats_first_point(f2) {
+        return Ok(all);
+    }
+    let without_last = align(f2.len() - 1)?;
+    let rotated = without_last.optimal_rotation != 0 || without_last.rotation_offset != 0.0;
+    if rotated && without_last.distance < all.distance {
+        Ok(without_last)
+    } else {
+        Ok(all)
+    }
 }
 
 /// Evaluate `dist(k)` for every candidate rotation, in parallel when the
@@ -158,26 +229,31 @@ where
 ///
 /// Returns `(best_rotation, best_distance)`.
 fn find_best_rotation(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) -> (usize, f64) {
-    find_best_rotation_with(f1, f2, argvals, |q1, q2| {
+    find_best_rotation_with(f1, f2, argvals, f2.len(), |q1, q2| {
         dp_alignment_core(q1, q2, argvals, lambda)
     })
 }
 
 /// [`find_best_rotation`] with an arbitrary warp optimiser
 /// `warp(q1, q2) -> γ` (the plain DP closure reproduces it exactly).
-fn find_best_rotation_with<W>(f1: &[f64], f2: &[f64], argvals: &[f64], warp: W) -> (usize, f64)
+fn find_best_rotation_with<W>(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    period: usize,
+    warp: W,
+) -> (usize, f64)
 where
     W: Fn(&[f64], &[f64]) -> Vec<f64> + Sync,
 {
-    let m = f1.len();
-    if m < 2 {
+    if period < 2 {
         return (0, 0.0);
     }
 
     let q1 = srsf_single(f1, argvals);
     let weights = fpca_weights(argvals);
     let rotation_distance = |k: usize| -> f64 {
-        let f2_rot = circular_shift(f2, k);
+        let f2_rot = rotate(f2, k, period);
         let q2 = srsf_single(&f2_rot, argvals);
         let gamma = warp(&q1, &q2);
         let f_aligned = reparameterize_curve_unchecked(&f2_rot, argvals, &gamma);
@@ -185,12 +261,12 @@ where
         l2_distance(&q1, &q_aligned, &weights)
     };
 
-    // Coarse search: try m/step_size evenly spaced rotations
-    let step_size = (m / 20).max(1);
+    // Coarse search: try period/step_size evenly spaced rotations
+    let step_size = (period / 20).max(1);
     let mut best_k = 0;
     let mut best_dist = f64::INFINITY;
 
-    let coarse: Vec<usize> = (0..m).step_by(step_size).collect();
+    let coarse: Vec<usize> = (0..period).step_by(step_size).collect();
     let coarse_d = candidate_distances(&coarse, &rotation_distance);
     for (&k, &dist) in coarse.iter().zip(&coarse_d) {
         if dist < best_dist {
@@ -201,7 +277,7 @@ where
 
     // Fine search: refine around best coarse rotation
     let search_start = best_k.saturating_sub(step_size);
-    let search_end = (best_k + step_size).min(m);
+    let search_end = (best_k + step_size).min(period);
 
     // Skip rotations already checked in the coarse pass.
     let fine: Vec<usize> = (search_start..search_end)
@@ -231,9 +307,9 @@ fn refine_rotation(
     integer: ClosedAlignmentResult,
 ) -> ClosedAlignmentResult {
     let k = integer.optimal_rotation;
+    let period = integer.rotation_period;
     let eval = |delta: f64| -> Option<ClosedAlignmentResult> {
-        // `circular_shift(f2, k)[j] = f2[j + k]`, i.e. a spline shift by −k.
-        let f2_frac = periodic_spline_shift(f2, -(k as f64 + delta));
+        let f2_frac = spline_rotate(f2, k as f64 + delta, period);
         let r = elastic_align_pair_with_config(f1, &f2_frac, argvals, config).ok()?;
         Some(ClosedAlignmentResult {
             gamma: r.gamma,
@@ -241,6 +317,7 @@ fn refine_rotation(
             distance: r.distance,
             optimal_rotation: k,
             rotation_offset: delta,
+            rotation_period: period,
         })
     };
     let dist = |c: &Option<ClosedAlignmentResult>| c.as_ref().map_or(f64::INFINITY, |c| c.distance);
@@ -251,13 +328,22 @@ fn refine_rotation(
 }
 
 /// Restart `f` at the (possibly fractional) circular shift `k + offset`:
-/// the exact [`circular_shift`] when `offset == 0`, else periodic spline.
-fn rotate_frac(f: &[f64], k: usize, offset: f64) -> Vec<f64> {
+/// the exact [`rotate`] when `offset == 0`, else periodic spline.
+fn rotate_frac(f: &[f64], k: usize, offset: f64, period: usize) -> Vec<f64> {
     if offset == 0.0 {
-        circular_shift(f, k)
+        rotate(f, k, period)
     } else {
-        periodic_spline_shift(f, -(k as f64 + offset))
+        spline_rotate(f, k as f64 + offset, period)
     }
+}
+
+/// [`rotate`] by a fractional shift: `rotate(f, k)[j] = f[j + k]` is a spline shift by −k.
+fn spline_rotate(f: &[f64], shift: f64, period: usize) -> Vec<f64> {
+    let mut rotated = periodic_spline_shift(&f[..period], -shift);
+    if period < f.len() {
+        rotated.push(rotated[0]);
+    }
+    rotated
 }
 
 // ─── Karcher Mean Helpers ────────────────────────────────────────────────────
@@ -305,6 +391,7 @@ fn store_align_results(
     gammas: &mut FdMatrix,
     rotations: &mut [usize],
     offsets: &mut [f64],
+    periods: &mut [usize],
     align_results: &[(ClosedAlignmentResult, Vec<f64>)],
     m: usize,
 ) {
@@ -314,6 +401,7 @@ fn store_align_results(
         }
         rotations[i] = res.optimal_rotation;
         offsets[i] = res.rotation_offset;
+        periods[i] = res.rotation_period;
     }
 }
 
@@ -326,7 +414,8 @@ fn store_align_results(
 /// the elastic distance, then performs full elastic alignment at that rotation.
 ///
 /// The `m` samples are one period, so the last point must not repeat the first one. A curve that repeats it gets
-/// a doubled sample inside after the rotation.
+/// a doubled sample inside after the rotation. For such curves use [`elastic_align_pair_closed_with_options`] with
+/// [`ClosedEndPoint::Detect`].
 ///
 /// # Arguments
 /// * `f1` - Target curve (length m)
@@ -386,7 +475,7 @@ pub fn elastic_align_pair_closed(
     let (best_k, _) = find_best_rotation(f1, f2, argvals, lambda);
 
     // Full alignment at the best rotation
-    let f2_rotated = circular_shift(f2, best_k);
+    let f2_rotated = rotate(f2, best_k, m);
     let result = elastic_align_pair(f1, &f2_rotated, argvals, lambda);
 
     Ok(ClosedAlignmentResult {
@@ -395,6 +484,7 @@ pub fn elastic_align_pair_closed(
         distance: result.distance,
         optimal_rotation: best_k,
         rotation_offset: 0.0,
+        rotation_period: m,
     })
 }
 
@@ -465,10 +555,21 @@ pub fn elastic_align_pair_closed_with_config(
     check_grid(argvals, f1.len(), "f1")?;
     check_grid(argvals, f2.len(), "f2")?;
     config.validate()?;
-    let (best_k, _) = find_best_rotation_with(f1, f2, argvals, |q1, q2| {
+    align_rotated(f1, f2, argvals, config, f2.len())
+}
+
+/// Rotation search over the first `period` points of `f2`, and the alignment at the best rotation.
+fn align_rotated(
+    f1: &[f64],
+    f2: &[f64],
+    argvals: &[f64],
+    config: &WarpOptimConfig,
+    period: usize,
+) -> Result<ClosedAlignmentResult, FdarError> {
+    let (best_k, _) = find_best_rotation_with(f1, f2, argvals, period, |q1, q2| {
         optimal_warp(q1, q2, argvals, config, None)
     });
-    let f2_rotated = circular_shift(f2, best_k);
+    let f2_rotated = rotate(f2, best_k, period);
     let result = elastic_align_pair_with_config(f1, &f2_rotated, argvals, config)?;
     Ok(ClosedAlignmentResult {
         gamma: result.gamma,
@@ -476,6 +577,7 @@ pub fn elastic_align_pair_closed_with_config(
         distance: result.distance,
         optimal_rotation: best_k,
         rotation_offset: 0.0,
+        rotation_period: period,
     })
 }
 
@@ -495,8 +597,9 @@ pub fn elastic_distance_closed_with_config(
 }
 
 /// [`elastic_align_pair_closed_with_config`] with [`ClosedAlignConfig`]
-/// options, in particular the opt-in sub-sample circular-shift refinement
-/// [`ClosedAlignConfig::seed_refine`]. With `seed_refine = false` this is
+/// options: the opt-in sub-sample circular-shift refinement
+/// [`ClosedAlignConfig::seed_refine`] and curves that repeat the first point at the end
+/// ([`ClosedAlignConfig::end_point`]). With the default options this is
 /// exactly [`elastic_align_pair_closed_with_config`]`(f1, f2, argvals,
 /// &options.warp_optim)`; with it, the distance is never larger and the
 /// total shift is `optimal_rotation + rotation_offset`.
@@ -528,12 +631,18 @@ pub fn elastic_align_pair_closed_with_options(
     argvals: &[f64],
     options: &ClosedAlignConfig,
 ) -> Result<ClosedAlignmentResult, FdarError> {
-    let res = elastic_align_pair_closed_with_config(f1, f2, argvals, &options.warp_optim)?;
-    if options.seed_refine {
-        Ok(refine_rotation(f1, f2, argvals, &options.warp_optim, res))
-    } else {
-        Ok(res)
-    }
+    let config = &options.warp_optim;
+    check_grid(argvals, f1.len(), "f1")?;
+    check_grid(argvals, f2.len(), "f2")?;
+    config.validate()?;
+    align_best_period(f2, options.end_point, |period| {
+        let integer = align_rotated(f1, f2, argvals, config, period)?;
+        if options.seed_refine {
+            Ok(refine_rotation(f1, f2, argvals, config, integer))
+        } else {
+            Ok(integer)
+        }
+    })
 }
 
 /// Elastic distance between two closed curves with [`ClosedAlignConfig`]
@@ -730,6 +839,7 @@ where
     let mut gammas = FdMatrix::zeros(n, m);
     let mut rotations = vec![0usize; n];
     let mut offsets = vec![0.0f64; n];
+    let mut periods = vec![m; n];
     let mut converged = false;
     let mut n_iter = 0;
 
@@ -738,7 +848,14 @@ where
 
         // Align all curves to current mean and accumulate new SRSF mean
         let (mu_q_new, align_results) = karcher_iter_step(data, &mu, argvals, align, n, m);
-        store_align_results(&mut gammas, &mut rotations, &mut offsets, &align_results, m);
+        store_align_results(
+            &mut gammas,
+            &mut rotations,
+            &mut offsets,
+            &mut periods,
+            &align_results,
+            m,
+        );
 
         // Check convergence
         let diff_norm: f64 = mu_q
@@ -765,7 +882,7 @@ where
     let mut aligned_data = FdMatrix::zeros(n, m);
     for i in 0..n {
         let fi = data.row(i);
-        let f_rotated = rotate_frac(&fi, rotations[i], offsets[i]);
+        let f_rotated = rotate_frac(&fi, rotations[i], offsets[i], periods[i]);
         let gamma_i: Vec<f64> = (0..m).map(|j| gammas[(i, j)]).collect();
         let f_aligned = reparameterize_curve_unchecked(&f_rotated, argvals, &gamma_i);
         for j in 0..m {
@@ -783,6 +900,7 @@ where
         aligned_data,
         rotations,
         rotation_offsets: offsets,
+        rotation_periods: periods,
         n_iter,
         converged,
     }

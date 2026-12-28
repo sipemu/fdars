@@ -353,7 +353,7 @@ pub use alignment::{
 };
 pub use alignment::{
     elastic_align_pair_closed_with_options, elastic_distance_closed_with_options,
-    karcher_mean_closed_with_options, ClosedAlignConfig,
+    karcher_mean_closed_with_options, ClosedAlignConfig, ClosedEndPoint,
 };
 pub use alignment::{
     elastic_local_difference_test, elastic_phase_amplitude_test, AmplitudeMetric,
