@@ -353,7 +353,7 @@ fn resolve_widths(widths: &[usize], m: usize) -> Result<Vec<usize>, FdarError> {
 
 /// Conformal rank `k`, checking that the calibration set is large enough.
 fn conformal_rank(n_cal: usize, alpha: f64) -> Result<usize, FdarError> {
-    let k = ((n_cal as f64 + 1.0) * (1.0 - alpha)).ceil() as usize;
+    let k = crate::conformal::ceil_rank((n_cal as f64 + 1.0) * (1.0 - alpha));
     if n_cal < 3 || k > n_cal {
         return Err(FdarError::InvalidDimension {
             parameter: "data",

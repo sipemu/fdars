@@ -6,10 +6,10 @@ use crate::matrix::FdMatrix;
 use crate::new_data::check_grid_length;
 
 use super::{
-    argmax, build_classification_result, build_regression_result, check_scalar_covariates,
-    compute_cal_scores, conformal_quantile, conformal_rank, empirical_coverage, subset_vec_usize,
-    vstack, vstack_opt, ClassificationScore, ConformalClassificationResult, ConformalMethod,
-    ConformalRegressionResult,
+    argmax, build_classification_result, build_regression_result, ceil_rank,
+    check_scalar_covariates, compute_cal_scores, conformal_quantile, conformal_rank,
+    empirical_coverage, subset_vec_usize, vstack, vstack_opt, ClassificationScore,
+    ConformalClassificationResult, ConformalMethod, ConformalRegressionResult,
 };
 
 /// Require test curves on the training grid and matching scalar covariates.
@@ -653,7 +653,6 @@ pub fn jackknife_plus_regression(
 
     // For each test point: construct interval from the distribution of
     // y_{-i}(x_test) +/- R_i across all i
-    let q_lo = alpha / 2.0;
     let q_hi = 1.0 - alpha / 2.0;
 
     let mut predictions = vec![0.0; n_test];
@@ -675,7 +674,8 @@ pub fn jackknife_plus_regression(
                 .unwrap_or_else(|| b.is_nan().cmp(&a.is_nan()))
         });
         // Lower bound: floor((n+1)*q_lo) as rank (Barber et al. 2021, Corollary 2)
-        let lo_k = ((n + 1) as f64 * q_lo).floor() as usize;
+        // The mirror image of the upper rank
+        let lo_k = (n + 1) - ceil_rank((n + 1) as f64 * q_hi);
         if lo_k == 0 {
             lower[j] = f64::NEG_INFINITY;
         } else {
@@ -687,7 +687,7 @@ pub fn jackknife_plus_regression(
             .map(|i| test_preds_all[j][i] + loo_residuals[i])
             .collect();
         crate::helpers::sort_nan_safe(&mut upper_vals);
-        let hi_k = ((n + 1) as f64 * q_hi).ceil() as usize;
+        let hi_k = ceil_rank((n + 1) as f64 * q_hi);
         let hi_idx = if hi_k > n {
             n.saturating_sub(1)
         } else {

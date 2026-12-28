@@ -541,7 +541,7 @@ fn validate_anomaly_input(
 /// (insufficient calibration data to form a threshold at level `alpha`).
 fn calibrated_threshold(sorted_scores: &[f64], alpha: f64) -> f64 {
     let n = sorted_scores.len();
-    let k = ((n + 1) as f64 * (1.0 - alpha)).ceil() as usize;
+    let k = crate::conformal::ceil_rank((n + 1) as f64 * (1.0 - alpha));
     if k > n {
         f64::INFINITY
     } else {

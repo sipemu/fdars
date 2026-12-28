@@ -178,7 +178,9 @@ pub(crate) fn conformal_quantile_and_coverage(
     cal_n: usize,
     alpha: f64,
 ) -> (f64, f64) {
-    let q_level = (((cal_n + 1) as f64 * (1.0 - alpha)).ceil() / cal_n as f64).min(1.0);
+    let q_level = (crate::conformal::ceil_rank((cal_n + 1) as f64 * (1.0 - alpha)) as f64
+        / cal_n as f64)
+        .min(1.0);
     let mut sorted_scores = calibration_scores.to_vec();
     crate::helpers::sort_nan_safe(&mut sorted_scores);
     let residual_quantile = quantile_sorted(&sorted_scores, q_level);

@@ -187,6 +187,11 @@ pub(super) fn conformal_split(n: usize, cal_fraction: f64, seed: u64) -> (Vec<us
     (proper_idx, cal_idx)
 }
 
+/// `⌈x⌉` as a rank, without the last digits of `x`, so that rounding does not lift an integer to the next one.
+pub(crate) fn ceil_rank(x: f64) -> usize {
+    (x * (1.0 - 4.0 * f64::EPSILON)).ceil() as usize
+}
+
 /// Rank of the calibration score that bounds a conformal prediction: `k = ⌈(n_cal + 1) (1 - alpha)⌉`.
 ///
 /// The `k`-th smallest of `n_cal` calibration scores covers a new score with a probability of at least `1 - alpha`
@@ -216,9 +221,7 @@ pub fn conformal_rank(n_cal: usize, alpha: f64) -> Result<usize, FdarError> {
             message: format!("must be in (0, 1), got {alpha}"),
         });
     }
-    // Without the last digits, so that rounding does not lift an integer to the next one.
-    let ceil = |x: f64| (x * (1.0 - 4.0 * f64::EPSILON)).ceil() as usize;
-    let k = ceil((n_cal as f64 + 1.0) * (1.0 - alpha)).max(1);
+    let k = ceil_rank((n_cal as f64 + 1.0) * (1.0 - alpha)).max(1);
     if k <= n_cal {
         return Ok(k);
     }
@@ -226,7 +229,7 @@ pub fn conformal_rank(n_cal: usize, alpha: f64) -> Result<usize, FdarError> {
         parameter: "data",
         expected: format!(
             "at least {} calibration curves for a coverage of {}",
-            ceil(1.0 / alpha - 1.0).max(1),
+            ceil_rank(1.0 / alpha - 1.0).max(1),
             1.0 - alpha
         ),
         actual: format!("{n_cal} calibration curves"),
@@ -255,7 +258,7 @@ pub(super) fn conformal_quantile(scores: &mut [f64], alpha: f64) -> f64 {
         return 0.0;
     }
     crate::helpers::sort_nan_safe(scores);
-    let k = ((n + 1) as f64 * (1.0 - alpha)).ceil() as usize;
+    let k = ceil_rank((n + 1) as f64 * (1.0 - alpha));
     if k > n {
         return f64::INFINITY;
     }
