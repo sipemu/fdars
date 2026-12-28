@@ -190,7 +190,7 @@ fn kpp_penalty(p: &Problem<'_>, seed: u64) -> f64 {
 }
 
 /// `numpy.searchsorted(cumsum(w), target, "right")`, clamped to `len - 1`.
-fn searchsorted_right(w: &[f64], target: f64) -> usize {
+pub(super) fn searchsorted_right(w: &[f64], target: f64) -> usize {
     let mut cum = 0.0;
     for (j, &wj) in w.iter().enumerate() {
         cum += wj;

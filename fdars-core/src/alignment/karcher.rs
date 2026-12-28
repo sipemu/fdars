@@ -89,7 +89,7 @@ pub(crate) fn sqrt_mean_inverse(gammas: &FdMatrix, argvals: &[f64]) -> Vec<f64> 
 ///
 /// Returns `‖q_new - q_old‖₂ / ‖q_old‖₂`, matching R's fdasrvf
 /// `time_warping` convergence metric (unweighted discrete L2 norm).
-fn relative_change(q_old: &[f64], q_new: &[f64]) -> f64 {
+pub(super) fn relative_change(q_old: &[f64], q_new: &[f64]) -> f64 {
     let diff_norm: f64 = q_old
         .iter()
         .zip(q_new.iter())
@@ -175,7 +175,11 @@ fn accumulate_alignments(
 }
 
 /// Select the SRSF closest to the pointwise mean as template. Returns (mu_q, mu_f).
-fn select_template(srsf_mat: &FdMatrix, data: &FdMatrix, argvals: &[f64]) -> (Vec<f64>, Vec<f64>) {
+pub(super) fn select_template(
+    srsf_mat: &FdMatrix,
+    data: &FdMatrix,
+    argvals: &[f64],
+) -> (Vec<f64>, Vec<f64>) {
     let (n, m) = srsf_mat.shape();
     let mnq = mean_1d(srsf_mat);
     let widths = uneven_cell_widths(argvals);
@@ -258,7 +262,11 @@ fn post_center_results(
 }
 
 /// Downsample argvals and signal by `factor`, keeping first and last points.
-fn downsample_uniform(signal: &[f64], argvals: &[f64], factor: usize) -> (Vec<f64>, Vec<f64>) {
+pub(super) fn downsample_uniform(
+    signal: &[f64],
+    argvals: &[f64],
+    factor: usize,
+) -> (Vec<f64>, Vec<f64>) {
     let m = signal.len();
     if factor <= 1 || m <= 2 {
         return (signal.to_vec(), argvals.to_vec());

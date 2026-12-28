@@ -170,7 +170,7 @@ fn rotate(f: &[f64], k: usize, period: usize) -> Vec<f64> {
 }
 
 /// Whether the last value is the first one, up to rounding errors of a computed curve.
-fn repeats_first_point(f: &[f64]) -> bool {
+pub(super) fn repeats_first_point(f: &[f64]) -> bool {
     let (Some(first), Some(last)) = (f.first(), f.last()) else {
         return false;
     };

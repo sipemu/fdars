@@ -422,3 +422,36 @@ pub(super) fn model_based_ci(
         model: Some(model_out),
     })
 }
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+
+    /// Transport along the sphere keeps the length and gives a tangent vector (GH #134).
+    #[test]
+    fn transport_keeps_the_length() {
+        let m = 41;
+        let grid = Grid::new(m);
+        let cfg = CurveShapeConfig::default();
+        let field = |f: &dyn Fn(f64) -> [f64; 2]| {
+            let mut q = FdMatrix::zeros(2, m);
+            for j in 0..m {
+                let v = f(j as f64 / (m - 1) as f64);
+                (q[(0, j)], q[(1, j)]) = (v[0], v[1]);
+            }
+            q
+        };
+        let unit = |q: &FdMatrix| geometry::scaled(q, 1.0 / geometry::norm(q, &grid));
+        let q1 = unit(&field(&|t| [(6.0 * t).cos(), (6.0 * t).sin()]));
+        let q2 = unit(&field(&|t| [(6.0 * t).cos() + 0.6 * t, (5.0 * t).sin()]));
+        let v = field(&|t| [t * t, (3.0 * t).cos()]);
+        let w = geometry::axpby(1.0, &v, -geometry::inner(&v, &q1, &grid), &q1);
+        let moved = parallel_translate(&w, &q1, &q2, &cfg, &grid);
+        let (before, after) = (geometry::norm(&w, &grid), geometry::norm(&moved, &grid));
+        assert!((before - after).abs() < 1e-12, "{before} {after}");
+        assert!(geometry::inner(&moved, &q2, &grid).abs() < 1e-12);
+        // Without any way to go only the tangent space matters.
+        let stay = parallel_translate(&w, &q1, &q1, &cfg, &grid);
+        assert!((geometry::norm(&stay, &grid) - before).abs() < 1e-12);
+    }
+}

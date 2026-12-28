@@ -327,7 +327,7 @@ fn pearson_distance(grid: &[f64], v1: &[f64], v2: &[f64]) -> f64 {
 }
 
 /// Dissimilarity of `v1` and `v2` sampled on `grid`.
-fn metric_value(metric: AffineMetric, grid: &[f64], v1: &[f64], v2: &[f64]) -> f64 {
+pub(super) fn metric_value(metric: AffineMetric, grid: &[f64], v1: &[f64], v2: &[f64]) -> f64 {
     let diff_sq: Vec<f64> = v1.iter().zip(v2).map(|(a, b)| (a - b) * (a - b)).collect();
     match metric {
         AffineMetric::L2 => trapz(grid, &diff_sq).max(0.0).sqrt(),

@@ -443,3 +443,44 @@ mod tests {
         assert!(result.explained_variance[0] >= 0.0);
     }
 }
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+
+    /// (GH #134)
+    #[test]
+    fn longest_row_without_its_part_along_a_vector() {
+        // Remainders: (3.2, -2.4), (0, 0) and (-2.88, 2.16)
+        let x = FdMatrix::from_column_major(vec![5.0, 3.0, 0.0, 0.0, 4.0, 6.0], 3, 2).unwrap();
+        let rest = longest_remainder(&x, &[0.6, 0.8]);
+        assert!(
+            (rest[0] - 3.2).abs() < 1e-14 && (rest[1] + 2.4).abs() < 1e-14,
+            "{rest:?}"
+        );
+        let sum = sum_of_squares_along(&x, &[0.6, 0.8]);
+        assert!((sum - (9.0 + 25.0 + 4.8 * 4.8)).abs() < 1e-12, "{sum}");
+    }
+
+    /// The first row is orthogonal to the top vector (0.6, 0.8, 0), and the iteration stays there.
+    #[test]
+    fn top_vector_that_the_first_row_does_not_have() {
+        let rows = [
+            [0.0, 0.0, 1.0],
+            [0.6, 0.8, 0.0],
+            [-1.2, -1.6, 0.0],
+            [0.08, -0.06, 0.0],
+        ];
+        let mut x = FdMatrix::zeros(4, 3);
+        for (i, row) in rows.iter().enumerate() {
+            for (j, v) in row.iter().enumerate() {
+                x[(i, j)] = *v;
+            }
+        }
+        let u = top_singular_vector(&x, 4, 3);
+        let sign = u[0].signum();
+        for (a, b) in u.iter().zip([0.6, 0.8, 0.0]) {
+            assert!((a * sign - b).abs() < 1e-9, "{u:?}");
+        }
+    }
+}

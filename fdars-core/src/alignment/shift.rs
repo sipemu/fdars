@@ -101,7 +101,7 @@ where
 ///
 /// For each grid point j, evaluates `linear_interp(argvals, row, argvals[j] − delta)`,
 /// which applies boundary clamping for out-of-domain arguments.
-fn l2_shift_objective(
+pub(super) fn l2_shift_objective(
     row: &[f64],
     argvals: &[f64],
     mean: &[f64],

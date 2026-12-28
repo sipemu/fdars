@@ -709,7 +709,7 @@ pub(super) fn optimal_warp(
 /// Curve-shape DP → RBFGS λ factor `φ = scl/(e1·e2)` (`e_i` the total
 /// Euclidean norm of the SRVF resampled `scl` times finer): the R^d DP works
 /// on the raw SRVFs, see [`WarpLambdaScale`].
-fn curve_lambda_factor(q1: &FdMatrix, q2: &FdMatrix, opt: &WarpOptimConfig) -> f64 {
+pub(super) fn curve_lambda_factor(q1: &FdMatrix, q2: &FdMatrix, opt: &WarpOptimConfig) -> f64 {
     let d = q1.nrows();
     let rows1: Vec<Vec<f64>> = (0..d).map(|k| q1.row(k)).collect();
     let rows2: Vec<Vec<f64>> = (0..d).map(|k| q2.row(k)).collect();

@@ -183,7 +183,7 @@ fn box_filter(data: &FdMatrix, passes: usize) -> FdMatrix {
 }
 
 /// Knot count of R's `smooth.spline` (`.nknots.smspl`, all knots below 50).
-fn r_nknots(m: usize) -> usize {
+pub(super) fn r_nknots(m: usize) -> usize {
     if m < 50 {
         return m;
     }

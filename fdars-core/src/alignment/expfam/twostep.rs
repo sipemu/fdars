@@ -517,3 +517,48 @@ pub(super) fn latent_covariance(
     let cov = cov_hall(&g, cfg.kt, family)?;
     Ok((g.grid, cov))
 }
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+
+    fn data(t: &[&[f64]]) -> Gridded {
+        let t: Vec<Vec<f64>> = t.iter().map(|v| v.to_vec()).collect();
+        let y = t.clone();
+        grid_data(&CurveData { t, y }, None, ExpFamily::Gaussian)
+    }
+
+    /// Products of the centred values within the curves, by hand (GH #134).
+    #[test]
+    fn products_within_the_curves() {
+        // All times differ: each ordered pair of a curve is one row.
+        let g = data(&[&[0.1, 0.3, 0.4], &[0.2, 0.5]]);
+        let rows = crossprods(&g, &[vec![2.0, 3.0, 5.0], vec![7.0, -1.0]]);
+        let pairs = [
+            (0.1, 0.3, 6.0),
+            (0.1, 0.4, 10.0),
+            (0.3, 0.1, 6.0),
+            (0.3, 0.4, 15.0),
+            (0.4, 0.1, 10.0),
+            (0.4, 0.3, 15.0),
+            (0.2, 0.5, -7.0),
+            (0.5, 0.2, -7.0),
+        ];
+        assert_eq!(rows, pairs);
+        // Common times: means over the curves that have both points
+        let g = data(&[&[0.0, 1.0], &[0.0, 1.0, 2.0], &[0.0, 1.0]]);
+        let centred = [vec![1.0, 2.0], vec![3.0, 4.0, 5.0], vec![0.0, 9.0]];
+        let mut rows = crossprods(&g, &centred);
+        rows.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        let mean = 14.0 / 3.0;
+        let pairs = [
+            (0.0, 1.0, mean),
+            (0.0, 2.0, 15.0),
+            (1.0, 0.0, mean),
+            (1.0, 2.0, 20.0),
+            (2.0, 0.0, 15.0),
+            (2.0, 1.0, 20.0),
+        ];
+        assert_eq!(rows, pairs);
+    }
+}

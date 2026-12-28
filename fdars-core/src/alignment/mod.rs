@@ -99,7 +99,11 @@ mod wfda;
 #[cfg(test)]
 mod closed_refine_tests;
 #[cfg(test)]
+mod definition_tests;
+#[cfg(test)]
 mod dp_linear_tests;
+#[cfg(test)]
+mod group_definition_tests;
 #[cfg(test)]
 mod hygiene_tests;
 #[cfg(test)]
@@ -108,6 +112,8 @@ mod issue114_tests;
 mod legacy_dp_tests;
 #[cfg(test)]
 mod prune_default_tests;
+#[cfg(test)]
+mod registration_definition_tests;
 #[cfg(test)]
 mod tests;
 

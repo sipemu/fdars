@@ -358,7 +358,7 @@ fn alignment_quality_unchecked(
 }
 
 /// Generate triplet indices (i,j,k) with i<j<k, capped at `max_triplets` (0 = all).
-fn triplet_indices(n: usize, max_triplets: usize) -> Vec<(usize, usize, usize)> {
+pub(super) fn triplet_indices(n: usize, max_triplets: usize) -> Vec<(usize, usize, usize)> {
     let total = n * (n - 1) * (n - 2) / 6;
     let cap = if max_triplets > 0 {
         max_triplets.min(total)

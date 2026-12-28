@@ -307,7 +307,7 @@ fn normalise_rows(raw: &[Vec<f64>]) -> Result<Vec<Vec<f64>>, FdarError> {
 }
 
 /// fdapace's default penalty `10⁻⁴ · √(Σᵢ ∫(ỹᵢ − μ̃)² / (n − 1))`.
-fn default_lambda(ynorm: &[Vec<f64>], argvals: &[f64]) -> f64 {
+pub(super) fn default_lambda(ynorm: &[Vec<f64>], argvals: &[f64]) -> f64 {
     let n = ynorm.len();
     let m = argvals.len();
     let mu: Vec<f64> = (0..m)
@@ -337,7 +337,7 @@ fn pwl_warp(knots: &[f64], x: &[f64], w: &[f64]) -> Vec<f64> {
 }
 
 /// Pairwise objective `Σ (ỹ_k(h) − ỹ_i)² + λ Σ (h − w)²`.
-fn warp_cost(yi: &[f64], yk: &[f64], w: &[f64], h: &[f64], lambda: f64) -> f64 {
+pub(super) fn warp_cost(yi: &[f64], yk: &[f64], w: &[f64], h: &[f64], lambda: f64) -> f64 {
     let mut fit = 0.0;
     let mut pen = 0.0;
     for j in 0..w.len() {
@@ -564,7 +564,7 @@ fn pair_distance(measure: WfdaCostMeasure, prep: &Prepared, i: usize, c: usize, 
 }
 
 /// R `quantile(x, p, type = 7)`.
-fn quantile_type7(values: &[f64], p: f64) -> f64 {
+pub(super) fn quantile_type7(values: &[f64], p: f64) -> f64 {
     let mut v = values.to_vec();
     v.sort_by(f64::total_cmp);
     let h = (v.len() - 1) as f64 * p;

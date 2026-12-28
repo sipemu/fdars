@@ -73,6 +73,8 @@ mod ab_closed_tests;
 #[cfg(test)]
 mod ab_tests;
 mod boxplot;
+#[cfg(test)]
+mod definition_tests;
 mod downstream;
 #[cfg(test)]
 mod downstream_tests;

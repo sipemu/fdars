@@ -598,3 +598,62 @@ pub fn ab_elastic_distance_pl_with(
 ) -> Result<f64, FdarError> {
     ab_elastic_match_pl_with(c1, c2, a, b, cfg).map(|r| r.distance)
 }
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+
+    /// Two sides of the lengths 4 and 2 against two of 1 and 2 (GH #134)
+    #[test]
+    fn matching_of_two_polygons_by_hand() {
+        let s1 = [vec![4.0, 0.0], vec![0.0, 2.0]];
+        let s2 = [vec![0.0, 1.0], vec![2.0, 0.0]];
+        let path = proportional_path(&s1, &s2);
+        assert_eq!(path.len(), 4);
+        for (p, x) in path.iter().zip([0.0, 1.0 / 3.0, 2.0 / 3.0, 1.0]) {
+            assert!(
+                (p.0 - x).abs() < 1e-14 && (p.1 - x).abs() < 1e-14,
+                "{path:?}"
+            );
+        }
+        // Three pieces, each 2 of the first and 1 of the second: right and up, right twice, up and right
+        let a = cross_cov(&s1, &s2, &path);
+        let root = 2.0f64.sqrt();
+        for (at, value) in [
+            ((0, 0), root),
+            ((0, 1), root),
+            ((1, 0), root),
+            ((1, 1), 0.0),
+        ] {
+            assert!((a[at] - value).abs() < 1e-12, "{a}");
+        }
+    }
+
+    /// Rotations that leave no large gap: from every rotation of the test one of 60 is at most 60 degrees away.
+    #[test]
+    fn rotations_of_the_spiral() {
+        let all = so3_spiral(60);
+        for r in &all {
+            let r = r.to_dmatrix();
+            let gap = (r.transpose() * &r - nalgebra::DMatrix::identity(3, 3))
+                .abs()
+                .max();
+            assert!(gap < 1e-12, "{gap}");
+            assert!((r.determinant() - 1.0).abs() < 1e-12);
+        }
+        for k in 0..200 {
+            let angles = [1.7, 2.3, 0.9].map(|f| f * k as f64);
+            let target = nalgebra::Rotation3::from_euler_angles(angles[0], angles[1], angles[2]);
+            let nearest = all.iter().map(|r| {
+                let r = r.to_dmatrix();
+                let trace: f64 = (0..3)
+                    .flat_map(|i| (0..3).map(move |j| (i, j)))
+                    .map(|(i, j)| r[(i, j)] * target[(i, j)])
+                    .sum();
+                ((trace - 1.0) / 2.0).clamp(-1.0, 1.0).acos().to_degrees()
+            });
+            let nearest = nearest.fold(f64::INFINITY, f64::min);
+            assert!(nearest < 60.0, "{k}: {nearest}");
+        }
+    }
+}

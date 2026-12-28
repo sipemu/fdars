@@ -27,7 +27,7 @@ pub struct PersistenceDiagramResult {
 /// A local maximum at index j (1 <= j < m-1) is counted when
 /// `mean[j-1] < mean[j] && mean[j] > mean[j+1]` and the prominence
 /// (relative to the curve's range) exceeds a small threshold.
-fn count_peaks(mean: &[f64], prominence_frac: f64) -> usize {
+pub(super) fn count_peaks(mean: &[f64], prominence_frac: f64) -> usize {
     let m = mean.len();
     if m < 3 {
         return 0;
@@ -52,7 +52,7 @@ fn count_peaks(mean: &[f64], prominence_frac: f64) -> usize {
 }
 
 /// Build persistence pairs from peak counts: maximal constant intervals.
-fn build_persistence_pairs(peak_counts: &[usize]) -> Vec<(usize, usize)> {
+pub(super) fn build_persistence_pairs(peak_counts: &[usize]) -> Vec<(usize, usize)> {
     if peak_counts.is_empty() {
         return Vec::new();
     }

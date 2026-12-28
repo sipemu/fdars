@@ -117,7 +117,7 @@ fn kmeans_pp_fallback_center(centers: &[usize], n: usize) -> usize {
 /// Draw the next center index via weighted sampling on min_dist_sq.
 ///
 /// Consumes exactly one `rng.gen::<f64>()` draw. Returns the chosen index.
-fn kmeans_pp_weighted_draw(min_dist_sq: &[f64], total: f64, rng: &mut StdRng) -> usize {
+pub(super) fn kmeans_pp_weighted_draw(min_dist_sq: &[f64], total: f64, rng: &mut StdRng) -> usize {
     let threshold = rng.gen::<f64>() * total;
     let mut cum = 0.0;
     let mut chosen = min_dist_sq.len() - 1;

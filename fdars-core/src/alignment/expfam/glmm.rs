@@ -661,3 +661,28 @@ fn assemble(
         converged,
     }
 }
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+
+    /// `Gamma()$aic(y, 3, mu, 1, dev)` in R for the y and mu below (GH #134)
+    #[test]
+    fn likelihood_of_the_gamma_family() {
+        let t: Vec<f64> = (0..12).map(|i| i as f64 / 11.0).collect();
+        let data = GlmmData {
+            y: vec![1.0, 2.0, 4.0],
+            t: t[..3].to_vec(),
+            psi: vec![vec![]; 3],
+            curves: vec![0..3],
+            family: ExpFamily::Gamma,
+        };
+        let model = Model {
+            data: &data,
+            design: Design::new(&t, 8).unwrap(),
+            npc: 0,
+        };
+        let value = model.minus2_loglik(&[1.5, 2.0, 3.0]);
+        assert!((value - 7.078638831703943).abs() < 1e-9, "{value}");
+    }
+}

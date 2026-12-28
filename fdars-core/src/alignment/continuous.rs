@@ -1020,7 +1020,7 @@ fn registered_rows(
     (reg, warps)
 }
 
-fn rel_change(new: &[f64], old: &[f64]) -> f64 {
+pub(super) fn rel_change(new: &[f64], old: &[f64]) -> f64 {
     let num: f64 = new.iter().zip(old).map(|(a, b)| (a - b).powi(2)).sum();
     let den: f64 = old.iter().map(|v| v * v).sum();
     if den > 0.0 {

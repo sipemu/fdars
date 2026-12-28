@@ -679,3 +679,29 @@ pub fn sparse_elastic_mean(
         start_indices: vec![0; polys.len()],
     })
 }
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+
+    /// A polygon has one square root velocity for each side (GH #134).
+    #[test]
+    fn velocities_of_a_polygon() {
+        let mean = SparseElasticMeanResult {
+            mean_type: SparseMeanType::Polygon,
+            knots: vec![0.0, 0.25, 0.5, 1.0],
+            coefs: FdMatrix::from_column_major(vec![1.0, 2.0, 3.0, 4.0, 5.0, 6.0], 2, 3).unwrap(),
+            curves: vec![],
+            params: vec![],
+            params_optim: vec![],
+            distances: vec![],
+            n_iter: 0,
+            converged: true,
+            closed: false,
+            start_indices: vec![],
+        };
+        let q = mean.srv_eval(&[0.0, 0.2, 0.3, 0.5, 0.9, 1.0]);
+        let sides = [1.0, 2.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0, 5.0, 6.0, 5.0, 6.0];
+        assert_eq!(q.as_slice(), sides);
+    }
+}

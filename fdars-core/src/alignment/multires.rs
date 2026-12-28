@@ -503,3 +503,34 @@ mod tests {
         assert!(dev(&r.gamma) <= dev(&coarse.gamma) + 1e-12);
     }
 }
+
+#[cfg(test)]
+mod definition_tests {
+    use super::*;
+
+    /// (GH #134)
+    #[test]
+    fn objective_and_coarse_points_by_hand() {
+        let t = [10.0, 11.0, 13.0];
+        let line = [0.0, 4.0, 12.0];
+        let w = [0.5, 1.5, 1.0];
+        // The square root slope is 2, and the penalty of the identity 0.
+        let value = refine_objective(&line, &t, &[0.0; 3], &w, 4.0, &t);
+        assert!((value - 12.0).abs() < 1e-9, "{value}");
+        // Slopes 2 and 0.5 on lengths 1 and 2: the penalty is 1 + 0.5.
+        let warp = [10.0, 12.0, 13.0];
+        let moved = reparameterize_curve_unchecked(&line, &t, &warp);
+        let q = srsf_single(&moved, &t);
+        let value = refine_objective(&line, &t, &q, &w, 4.0, &warp);
+        assert!((value - 6.0).abs() < 1e-9, "{value}");
+        assert_eq!(refine_objective(&line, &t, &q, &w, 0.0, &warp), 0.0);
+
+        let points = [0.0, 1.0, 2.0, 3.0, 7.0];
+        assert_eq!(subsample_grid(&points, 3), [0.0, 2.0, 7.0]);
+        assert_eq!(subsample_grid(&points, 5), points);
+        let four = subsample_grid(&points, 4);
+        for (a, b) in four.iter().zip([0.0, 4.0 / 3.0, 8.0 / 3.0, 7.0]) {
+            assert!((a - b).abs() < 1e-12, "{four:?}");
+        }
+    }
+}
