@@ -46,7 +46,8 @@ pub(super) fn blend_scalar_depths(
 }
 
 /// Classify the curves `test_idx` by their depth in the classes formed by the curves `train_idx`,
-/// with the depths of [`fclassif_dd`]. `labels` has the class of every curve of `data`.
+/// with the depths of [`fclassif_dd`]. `labels` has the class of every curve of `data`. A class without
+/// training curves is never predicted.
 pub(super) fn dd_predict(
     data: &FdMatrix,
     scalar_covariates: Option<&FdMatrix>,
@@ -68,6 +69,9 @@ pub(super) fn dd_predict(
     let mut depth_scores = compute_class_depths(data, &class_indices, n);
     if let Some(cov) = scalar_covariates {
         blend_scalar_depths(&mut depth_scores, cov, &class_indices, n);
+    }
+    for c in (0..g).filter(|&c| class_indices[c].is_empty()) {
+        depth_scores.column_mut(c).fill(f64::NEG_INFINITY);
     }
     test_idx
         .iter()

@@ -19,6 +19,7 @@
 use crate::error::FdarError;
 use crate::helpers::seed_for_thread;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::shapelet::distance::{shapelet_distance, Shapelet};
 use rand::Rng;
@@ -511,6 +512,7 @@ fn greedy_select_shapelets(
 /// - [`FdarError::InvalidParameter`] if fewer than 2 distinct classes are
 ///   present, if `min_length < 1`, `min_length > max_length`,
 ///   `max_length > ncols`, or the resolved `max_shapelets < 1`.
+/// - [`FdarError::InvalidParameter`] if `data` has NaN or infinite values.
 ///
 /// # Examples
 ///
@@ -556,6 +558,7 @@ pub fn discover_shapelets(
         max_length,
         max_shapelets,
     } = validate_and_resolve(n_series, ncols, labels, config)?;
+    check_finite_input(data.as_slice(), "data")?;
 
     // --- candidate generation (seed-fixed, order-deterministic) ---
     let candidates = generate_candidates(

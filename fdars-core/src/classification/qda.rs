@@ -82,7 +82,7 @@ pub(crate) fn build_qda_params(
     Ok((class_means, class_chols, class_log_dets, priors))
 }
 
-/// QDA prediction: per-class covariance.
+/// QDA prediction: per-class covariance. A class with prior 0 has no mean and is never predicted.
 pub(crate) fn qda_predict(
     features: &FdMatrix,
     class_means: &[Vec<f64>],
@@ -99,7 +99,7 @@ pub(crate) fn qda_predict(
             let xi: Vec<f64> = (0..d).map(|j| features[(i, j)]).collect();
             let mut best_class = 0;
             let mut best_score = f64::NEG_INFINITY;
-            for c in 0..g {
+            for c in (0..g).filter(|&c| priors[c] > 0.0) {
                 let maha = mahalanobis_sq(&xi, &class_means[c], &class_chols[c], d);
                 let score = priors[c].max(1e-15).ln() - 0.5 * (class_log_dets[c] + maha);
                 if score > best_score {
@@ -206,6 +206,6 @@ pub fn fclassif_qda_with_argvals(
         accuracy,
         confusion,
         n_classes: g,
-        ncomp: features.ncols().min(ncomp),
+        ncomp: features.ncols() - covariate_count(scalar_covariates),
     })
 }

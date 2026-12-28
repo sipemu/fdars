@@ -5,8 +5,8 @@ use crate::grid::unit_grid;
 use crate::matrix::FdMatrix;
 
 use super::{
-    build_feature_matrix, check_distances, compute_accuracy, confusion_matrix, no_neighbours,
-    remap_labels, ClassifResult,
+    build_feature_matrix, check_distances, check_not_negative, compute_accuracy, confusion_matrix,
+    covariate_count, no_neighbours, remap_labels, ClassifResult,
 };
 
 /// FPC + k-NN classification.
@@ -127,7 +127,7 @@ pub fn fclassif_knn_with_argvals(
         accuracy,
         confusion,
         n_classes: g,
-        ncomp: d.min(ncomp),
+        ncomp: d - covariate_count(scalar_covariates),
     })
 }
 
@@ -142,8 +142,8 @@ pub fn fclassif_knn_with_argvals(
 /// * `k_nn` — Number of nearest neighbors
 ///
 /// # Errors
-/// Returns errors if `dist_mat` is not square or has NaN, `y.len() != n`, `k_nn == 0`, or fewer than
-/// 2 classes.
+/// Returns errors if `dist_mat` is not square, has NaN or a negative distance between two curves,
+/// `y.len() != n`, `k_nn == 0`, or fewer than 2 classes.
 /// Returns [`FdarError::ComputationFailed`] if a curve is infinitely far from all others.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn knn_classify_from_distances(
@@ -182,6 +182,7 @@ pub fn knn_classify_from_distances(
     }
 
     check_distances(dist_mat.as_slice(), "dist_mat")?;
+    check_not_negative(n, |i, j| dist_mat[(i, j)], "dist_mat")?;
 
     let k_nn = k_nn.min(n - 1);
     let predicted = (0..n)

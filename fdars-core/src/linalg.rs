@@ -147,6 +147,14 @@ pub(crate) fn cholesky_d(mat: &[f64], d: usize) -> Result<Vec<f64>, FdarError> {
             sum += l[j * d + k] * l[j * d + k];
         }
         let diag = mat[j * d + j] - sum;
+        if diag.is_nan() {
+            return Err(FdarError::ComputationFailed {
+                operation: "cholesky_d",
+                detail: format!(
+                    "NaN on the diagonal at index {j}; the matrix has NaN or infinite values"
+                ),
+            });
+        }
         if diag <= 0.0 {
             return Err(FdarError::ComputationFailed {
                 operation: "cholesky_d",
@@ -356,6 +364,18 @@ mod tests {
 
     fn bits(xs: &[f64]) -> Vec<u64> {
         xs.iter().map(|v| v.to_bits()).collect()
+    }
+
+    #[test]
+    fn cholesky_d_rejects_nan() {
+        let valid = [4.0, 2.0, 2.0, 5.0];
+        assert_eq!(cholesky_d(&valid, 2).unwrap(), [2.0, 0.0, 1.0, 2.0]);
+        // The upper triangle is not read.
+        for k in [0, 2, 3] {
+            let mut mat = valid;
+            mat[k] = f64::NAN;
+            assert!(cholesky_d(&mat, 2).is_err(), "NaN at {k}");
+        }
     }
 
     #[test]

@@ -27,6 +27,7 @@
 
 use crate::error::FdarError;
 use crate::iter_maybe_parallel;
+use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 use crate::shapelet::discovery::{discover_shapelets, ShapeletDiscoveryConfig, ShapeletSet};
 use crate::shapelet::distance::shapelet_distance;
@@ -55,6 +56,7 @@ use rayon::iter::ParallelIterator;
 ///   zero-column feature matrix carries no information.
 /// - [`FdarError::InvalidDimension`] (propagated from [`shapelet_distance`]) if
 ///   any series is shorter than a shapelet — no valid sliding window exists.
+/// - [`FdarError::InvalidParameter`] if `data` has NaN or infinite values.
 ///
 /// All returned entries are finite (guaranteed by the Phase 57 z-normalization
 /// constant-window guard).
@@ -103,6 +105,8 @@ pub fn shapelet_transform(shapelets: &ShapeletSet, data: &FdMatrix) -> Result<Fd
                 .to_string(),
         });
     }
+
+    check_finite_input(data.as_slice(), "data")?;
 
     let (n, ncols) = data.shape();
     let shp = shapelets.shapelets();
@@ -182,9 +186,10 @@ impl ShapeletTransformFit {
     ///
     /// Same as [`shapelet_transform`]: [`FdarError::InvalidDimension`] if a
     /// series is shorter than a shapelet, [`FdarError::InvalidParameter`] if the
-    /// stored set is empty.
+    /// stored set is empty or `new_data` has NaN or infinite values.
     #[must_use = "the transformed feature matrix should not be discarded"]
     pub fn transform(&self, new_data: &FdMatrix) -> Result<FdMatrix, FdarError> {
+        check_finite_input(new_data.as_slice(), "new_data")?;
         shapelet_transform(self.shapelets(), new_data)
     }
 }

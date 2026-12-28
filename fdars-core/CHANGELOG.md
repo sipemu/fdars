@@ -26,6 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Classifiers: classes missing from a fold, number of components, and input that is not valid** (GH #150). Results for ordinary data keep their bits.
+  - **Results change: `fclassif_cv` never predicts a class without training curves in a fold**, for "lda", "qda" and "dd". Such a class had a mean of 0 (or a depth of 0) and could be predicted, so the error rate could be 0 for a class with a single curve.
+    "lda" also divides the variance by the number of curves minus the number of classes that have curves. The folds are not stratified; this is documented now.
+  - **Results change: `ncomp` of `fclassif_lda`, `fclassif_qda` and `fclassif_knn`** with covariates, if fewer components exist than requested. The covariates were counted as components. The predictions are the same.
+  - **Results change: the confusion matrix of `cv_fdata` is empty if a label or a prediction is above 4095.** The accuracy is still there. The matrix has a row and a column for each class up to the largest one, so a single prediction of 1e6 needed 8 TB. `create_stratified_folds`
+    needs no memory for unused labels any more, with the same folds.
+  - **New errors:** NaN and infinite values in `discover_shapelets`, `shapelet_transform`, `shapelet_transform_fit` and `ShapeletTransformFit::transform` (windows with NaN were skipped, or the distance was NaN); negative distances in `knn_classify_from_distances`;
+    "kernel" in `fclassif_cv`, if a curve is infinitely far from all training curves (it went to the last class); an infinite variance in `generate_gaussian_process` (the sample was infinite and NaN).
 - **Limits in units of time, and clearer errors** (GH #149). Results for ordinary time spans keep their bits.
   - **Results change for very small or very large units of time**, where absolute limits had an effect: `lomb_scargle` for time spans below 1e-10 (the period was that of a span of 1e-10); the amplitude trends of `detect_amplitude_modulation` and `detect_amplitude_modulation_wavelet`, which were 0 for time spans of about 1e-6 and below;
     `autoperiod` for spans below about 1e-8 (trend not removed); `estimate_period_acf` and `estimate_period_regression` for periods below 1e-15 (frequency 0); `estimate_period_fft` and `sazed` for periods above 1e15 (infinite or missing);

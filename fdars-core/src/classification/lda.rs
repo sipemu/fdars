@@ -10,7 +10,8 @@ use super::{
     covariate_count, factor_covariance, feature_ridges, remap_labels, ClassifResult,
 };
 
-/// Compute pooled within-class covariance (symmetric, regularized).
+/// Compute pooled within-class covariance (symmetric, regularized). Classes without members take no degree
+/// of freedom.
 fn pooled_within_cov(
     features: &FdMatrix,
     labels: &[usize],
@@ -34,7 +35,8 @@ fn pooled_within_cov(
             }
         }
     }
-    let scale = (n - g).max(1) as f64;
+    let present = (0..g).filter(|c| labels.contains(c)).count();
+    let scale = (n - present).max(1) as f64;
     for v in &mut cov {
         *v /= scale;
     }
@@ -56,7 +58,8 @@ pub(crate) fn lda_params(
     (class_means, cov, priors)
 }
 
-/// LDA prediction: assign to class minimizing Mahalanobis distance (with prior).
+/// LDA prediction: assign to class minimizing Mahalanobis distance (with prior). A class with prior 0 has
+/// no mean and is never predicted.
 pub(crate) fn lda_predict(
     features: &FdMatrix,
     class_means: &[Vec<f64>],
@@ -72,7 +75,7 @@ pub(crate) fn lda_predict(
             let xi: Vec<f64> = (0..d).map(|j| features[(i, j)]).collect();
             let mut best_class = 0;
             let mut best_score = f64::NEG_INFINITY;
-            for c in 0..g {
+            for c in (0..g).filter(|&c| priors[c] > 0.0) {
                 let maha = mahalanobis_sq(&xi, &class_means[c], cov_chol, d);
                 let score = priors[c].max(1e-15).ln() - 0.5 * maha;
                 if score > best_score {
@@ -194,6 +197,28 @@ pub fn fclassif_lda_with_argvals(
         accuracy,
         confusion,
         n_classes: g,
-        ncomp: features.ncols().min(ncomp),
+        ncomp: d - covariate_count(scalar_covariates),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Sum of squares 2 + 8 = 10 and 5 - 2 degrees of freedom, wherever the empty class is.
+    #[test]
+    fn an_empty_class_takes_no_degree_of_freedom() {
+        let x = FdMatrix::from_column_major(vec![0.0, 2.0, 10.0, 12.0, 14.0], 5, 1).unwrap();
+        for (labels, g) in [
+            ([0, 0, 1, 1, 1], 2),
+            ([0, 0, 1, 1, 1], 3),
+            ([1, 1, 2, 2, 2], 3),
+            ([0, 0, 2, 2, 2], 3),
+        ] {
+            let (means, cov, priors) = lda_params(&x, &labels, g, &[0.0]);
+            assert!((cov[0] - 10.0 / 3.0).abs() < 1e-14, "{labels:?}");
+            let chol = [cov[0].sqrt()];
+            assert_eq!(lda_predict(&x, &means, &chol, &priors, g), labels);
+        }
+    }
 }

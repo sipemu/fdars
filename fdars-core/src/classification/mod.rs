@@ -157,6 +157,23 @@ fn check_distances(distances: &[f64], parameter: &'static str) -> Result<(), Fda
     }
 }
 
+/// Reject negative distances `dist(i, j)` between two of `n` curves. The diagonal does not enter
+/// leave-one-out predictions.
+fn check_not_negative(
+    n: usize,
+    dist: impl Fn(usize, usize) -> f64,
+    parameter: &'static str,
+) -> Result<(), FdarError> {
+    let mut pairs = (0..n * n).map(|k| (k / n, k % n));
+    match pairs.find(|&(i, j)| i != j && dist(i, j) < 0.0) {
+        None => Ok(()),
+        Some((i, j)) => Err(FdarError::InvalidParameter {
+            parameter,
+            message: format!("must not contain negative distances, found one at ({i}, {j})"),
+        }),
+    }
+}
+
 /// Error for a curve that is infinitely far from all curves that could decide its class.
 fn no_neighbours(operation: &'static str, curve: usize) -> FdarError {
     FdarError::ComputationFailed {

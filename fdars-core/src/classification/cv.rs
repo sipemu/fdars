@@ -33,6 +33,11 @@ use super::{
 /// * `nfold` — Number of CV folds
 /// * `seed` — Random seed for fold assignment
 ///
+/// # Classes missing from a fold
+///
+/// The folds are random and not stratified. If a class has no training curves in a fold, no curve is
+/// assigned to it, so its held-out curves count as errors.
+///
 /// # Failed folds
 ///
 /// If the classifier cannot be fitted to the training curves of a fold, there is no error rate:
@@ -222,13 +227,13 @@ fn cv_fold_predict(
     ncomp: usize,
 ) -> Result<Vec<usize>, FdarError> {
     if method == "kernel" {
-        return Ok(kernel_predict(
+        return kernel_predict(
             (train_data, train_cov),
             (test_data, test_cov),
             argvals,
             train_labels,
             g,
-        ));
+        );
     }
     let fpca = fdata_to_pc(train_data, ncomp, argvals)?;
     match method {

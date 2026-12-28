@@ -10,7 +10,7 @@ use crate::matrix::FdMatrix;
 use crate::utility::{check_length, check_not_zero};
 use rand::prelude::*;
 use std::any::Any;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 // ─── Fold Utilities ─────────────────────────────────────────────────────────
 
@@ -47,20 +47,17 @@ pub fn create_stratified_folds(n: usize, y: &[usize], n_folds: usize, seed: u64)
     }
     let n_folds = n_folds.max(1);
     let mut rng = StdRng::seed_from_u64(seed);
-    let n_classes = y.iter().copied().max().unwrap_or(0) + 1;
 
     let mut folds = vec![0usize; n];
 
     // Group indices by class
-    let mut class_indices: Vec<Vec<usize>> = vec![Vec::new(); n_classes];
+    let mut class_indices: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
     for i in 0..n {
-        if y[i] < n_classes {
-            class_indices[y[i]].push(i);
-        }
+        class_indices.entry(y[i]).or_default().push(i);
     }
 
     // Shuffle within each class, then assign folds round-robin
-    for indices in &mut class_indices {
+    for indices in class_indices.values_mut() {
         indices.shuffle(&mut rng);
         for (rank, &idx) in indices.iter().enumerate() {
             folds[idx] = rank % n_folds;
@@ -129,7 +126,9 @@ pub enum CvType {
 pub enum CvMetrics {
     /// Regression metrics.
     Regression { rmse: f64, mae: f64, r_squared: f64 },
-    /// Classification metrics.
+    /// Classification metrics. `confusion[t][p]` counts the curves of class `t` with the prediction `p`. It
+    /// is empty if the accuracy is NaN or a class is above 4095: the matrix has a row and a column for
+    /// every class from 0 to the largest one, so it would need too much memory.
     Classification {
         accuracy: f64,
         confusion: Vec<Vec<usize>>,
@@ -912,6 +911,9 @@ where
     (result, error)
 }
 
+/// Classes in a confusion matrix, at most: 128 MB of counts.
+const MAX_CONFUSION_CLASSES: usize = 4096;
+
 /// Compute metrics from true and predicted values.
 fn compute_metrics(y_true: &[f64], y_pred: &[f64], cv_type: CvType) -> CvMetrics {
     let n = y_true.len();
@@ -957,11 +959,13 @@ fn compute_metrics(y_true: &[f64], y_pred: &[f64], cv_type: CvType) -> CvMetrics
         }
         Some((truth, preds)) => {
             let n_classes = truth.iter().chain(&preds).max().map_or(0, |&c| c + 1);
-            let mut confusion = vec![vec![0usize; n_classes]; n_classes];
-            let mut correct = 0usize;
-            for (&true_c, &pred_c) in truth.iter().zip(&preds) {
-                confusion[true_c][pred_c] += 1;
-                correct += usize::from(true_c == pred_c);
+            let correct = truth.iter().zip(&preds).filter(|(t, p)| t == p).count();
+            let mut confusion = Vec::new();
+            if n_classes <= MAX_CONFUSION_CLASSES {
+                confusion = vec![vec![0usize; n_classes]; n_classes];
+                for (&true_c, &pred_c) in truth.iter().zip(&preds) {
+                    confusion[true_c][pred_c] += 1;
+                }
             }
             let accuracy = correct as f64 / n as f64;
             CvMetrics::Classification {

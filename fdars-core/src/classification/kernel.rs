@@ -8,8 +8,8 @@ use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
 
 use super::{
-    check_class_covariates, check_distances, compute_accuracy, confusion_matrix, no_neighbours,
-    remap_labels, ClassifResult,
+    check_class_covariates, check_distances, check_not_negative, compute_accuracy,
+    confusion_matrix, no_neighbours, remap_labels, ClassifResult,
 };
 
 /// Kernel sums below this have terms that underflow or are subnormal and lose digits.
@@ -269,17 +269,7 @@ pub fn kernel_classify_from_distances(
     }
 
     check_distances(func_dists, "func_dists")?;
-    // The diagonal does not enter leave-one-out predictions.
-    if let Some(k) = (0..n * n).find(|&k| k / n != k % n && func_dists[k] < 0.0) {
-        return Err(FdarError::InvalidParameter {
-            parameter: "func_dists",
-            message: format!(
-                "must not contain negative distances, found one at ({}, {})",
-                k / n,
-                k % n
-            ),
-        });
-    }
+    check_not_negative(n, |i, j| func_dists[i * n + j], "func_dists")?;
     check_class_covariates(scalar_covariates, n)?;
 
     let scalar_dists = scalar_covariates.map(compute_pairwise_scalar);
@@ -383,14 +373,15 @@ pub(super) fn select_bandwidth_loo(
 ///
 /// Both bandwidths are selected on the training curves as in [`fclassif_kernel`]. The class
 /// weights of a new curve are scaled by its largest kernel weight, so a curve far from all
-/// training curves goes to the nearest class instead of a tie of zeros.
+/// training curves goes to the nearest class instead of a tie of zeros. A new curve that is infinitely far
+/// from all training curves is an error, as in [`fclassif_kernel`].
 pub(super) fn kernel_predict(
     train: (&FdMatrix, Option<&FdMatrix>),
     new: (&FdMatrix, Option<&FdMatrix>),
     argvals: &[f64],
     labels: &[usize],
     g: usize,
-) -> Vec<usize> {
+) -> Result<Vec<usize>, FdarError> {
     let n = labels.len();
     let weights = fpca_weights(argvals);
     let h_func = select_bandwidth_loo(&compute_pairwise_l2(train.0, &weights), labels, g, n, true);
@@ -418,11 +409,14 @@ pub(super) fn kernel_predict(
                 .iter()
                 .copied()
                 .fold(f64::NEG_INFINITY, f64::max);
+            if largest == f64::NEG_INFINITY {
+                return Err(no_neighbours("kernel classifier", i));
+            }
             let mut votes = vec![0.0; g];
             for (lw, &label) in log_weights.iter().zip(labels) {
                 votes[label] += (lw - largest).exp();
             }
-            argmax_class(&votes)
+            Ok(argmax_class(&votes))
         })
         .collect()
 }
