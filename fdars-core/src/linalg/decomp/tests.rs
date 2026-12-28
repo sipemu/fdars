@@ -254,3 +254,35 @@ fn zero_matrix_has_orthonormal_vectors() {
         assert_svd("zero", &zero, &jacobi_svd(&zero), &[0.0; 3]);
     }
 }
+
+/// The checks reject matrices that are not orthonormal, and accept rounding errors.
+#[test]
+fn checks_of_orthonormal_vectors() {
+    let tol = tolerance(6);
+    let q = random(6, 6, 11).qr().q();
+    let (rows, columns) = (q.rows(0, 3).into_owned(), q.columns(0, 3).into_owned());
+    assert!(has_orthonormal_columns(&columns, tol) && has_orthonormal_rows(&rows, tol));
+    for error in [0.1, 1e-3, 1e-9] {
+        let mut a = columns.clone();
+        a.column_mut(1).scale_mut(1.0 + error);
+        assert!(!has_orthonormal_columns(&a, tol), "{error}");
+        let mut a = rows.clone();
+        a.row_mut(2).scale_mut(1.0 - error);
+        assert!(!has_orthonormal_rows(&a, tol), "{error}");
+        // Unit length, but not orthogonal
+        let mut a = columns.clone();
+        let tilted = (a.column(0) + error * a.column(1)).normalize();
+        a.set_column(0, &tilted);
+        assert!(!has_orthonormal_columns(&a, tol), "{error}");
+        assert!(!has_orthonormal_rows(&a.transpose(), tol), "{error}");
+    }
+}
+
+#[test]
+fn numerical_rank_by_hand() {
+    // Rows below 2 eps |R| = 4.4e-13 do not count.
+    let r = |last: f64| DMatrix::from_diagonal(&DVector::from_vec(vec![1000.0, 1.0, last]));
+    assert_eq!(numerical_rank(&r(1e-13)), 2);
+    assert_eq!(numerical_rank(&r(1e-12)), 3);
+    assert_eq!(numerical_rank(&DMatrix::zeros(3, 3)), 0);
+}

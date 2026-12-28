@@ -2133,4 +2133,48 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn norm_of_the_curves_by_hand() {
+        let x = FdMatrix::from_column_major(vec![3.0, 4.0, 0.0, 5.0], 2, 2).unwrap();
+        // 1 (9 + 16) + 2 (0 + 25)
+        assert!((pls_curves_norm(&x, &[1.0, 2.0]) - 75.0f64.sqrt()).abs() < 1e-14);
+    }
+
+    /// Without a penalty and with a linear response, the fitted values are the response.
+    #[cfg(feature = "linalg")]
+    #[test]
+    fn ridge_fitted_values_of_a_linear_response() {
+        let x = FdMatrix::from_column_major(vec![0.0, 1.0, 2.0, 5.0, 1.0, 0.0, 3.0, 1.0], 4, 2);
+        let x = x.unwrap();
+        let y: Vec<f64> = (0..4)
+            .map(|i| 7.0 + 3.0 * x[(i, 0)] - 0.5 * x[(i, 1)])
+            .collect();
+        let fit = try_ridge_regression_fit(&x, &y, 0.0, true).unwrap();
+        for (a, b) in fit.fitted_values.iter().zip(&y) {
+            assert!((a - b).abs() < 1e-9, "{a} {b}");
+        }
+        assert!((fit.r_squared - 1.0).abs() < 1e-12);
+    }
+
+    /// Very small units of the curves or of y do not end the iteration early.
+    #[test]
+    fn pls_components_do_not_depend_on_the_units() {
+        let (n, m) = (12, 9);
+        let t: Vec<f64> = (0..m).map(|j| j as f64 / 8.0).collect();
+        let values = crate::test_helpers::lcg_values(n * m + n, 5);
+        let x = |unit: f64| {
+            let v = values[..n * m].iter().map(|v| v * unit).collect();
+            FdMatrix::from_column_major(v, n, m).unwrap()
+        };
+        let y = |unit: f64| -> Vec<f64> { values[n * m..].iter().map(|v| v * unit).collect() };
+        let fit = fdata_to_pls(&x(1.0), &y(1.0), 3, &t).unwrap();
+        for (ux, uy) in [(1.0, 1e-20), (1e-20, 1.0), (1e-30, 1e30)] {
+            let other = fdata_to_pls(&x(ux), &y(uy), 3, &t).unwrap();
+            assert_eq!(other.n_used(), 3);
+            for (a, b) in other.scores.as_slice().iter().zip(fit.scores.as_slice()) {
+                assert!((a / ux - b).abs() < 1e-9, "{ux} {uy}: {a} {b}");
+            }
+        }
+    }
 }

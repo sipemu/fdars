@@ -61,6 +61,8 @@ pub mod partial;
 pub mod regression;
 
 #[cfg(test)]
+mod definition_tests;
+#[cfg(test)]
 mod tests;
 
 // ═══════════════════════════════════════════════════════════════════════════

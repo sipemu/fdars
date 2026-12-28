@@ -421,4 +421,29 @@ mod tests {
             assert!(symmetric_eigen_checked(mat, "test").is_err());
         }
     }
+
+    /// The ridge is added in units of the mean square, but only if that is below 0.01.
+    #[test]
+    fn ridge_in_units_of_the_data() {
+        for (mean_square, unit) in [
+            (0.005, 0.005),
+            (0.01, 1.0),
+            (3.0, 1.0),
+            (0.0, 1.0),
+            (-0.005, 1.0),
+        ] {
+            assert_eq!(small_unit(mean_square), unit);
+        }
+        // n = 4: mean squares 0.005 and 2
+        let a = [0.02, 0.7, 0.7, 8.0];
+        let mut own = a;
+        add_ridge(&mut own, 2, 4, 0.5);
+        assert_eq!(own, [0.02 + 0.5 * 0.005, 0.7, 0.7, 8.5]);
+        let mut common = a;
+        add_common_ridge(&mut common, 2, 4, 0.5);
+        assert_eq!(common, [0.52, 0.7, 0.7, 8.5]);
+        let mut small = [0.004, 0.001, 0.001, 0.02];
+        add_common_ridge(&mut small, 2, 4, 0.5);
+        assert_eq!(small, [0.004 + 0.0025, 0.001, 0.001, 0.02 + 0.0025]);
+    }
 }

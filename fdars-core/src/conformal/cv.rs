@@ -673,8 +673,7 @@ pub fn jackknife_plus_regression(
             a.partial_cmp(b)
                 .unwrap_or_else(|| b.is_nan().cmp(&a.is_nan()))
         });
-        // Lower bound: floor((n+1)*q_lo) as rank (Barber et al. 2021, Corollary 2)
-        // The mirror image of the upper rank
+        // Lower bound: rank floor((n+1) alpha/2) (Barber et al. 2021, Corollary 2), the mirror image of the upper one
         let lo_k = (n + 1) - ceil_rank((n + 1) as f64 * q_hi);
         if lo_k == 0 {
             lower[j] = f64::NEG_INFINITY;

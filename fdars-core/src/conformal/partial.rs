@@ -2060,3 +2060,7 @@ mod sup_tests;
 #[cfg(test)]
 #[path = "partial_frag_tests.rs"]
 mod frag_tests;
+
+#[cfg(test)]
+#[path = "partial_definition_tests.rs"]
+mod definition_tests;
