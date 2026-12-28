@@ -105,6 +105,24 @@ fn detect_peaks_single_curve(
 /// * `smooth_first` - Whether to smooth data before peak detection using Fourier basis
 /// * `smooth_nbasis` - Number of Fourier basis functions. If None and smooth_first=true,
 ///   uses GCV to automatically select optimal nbasis (range 5-25).
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::detect_peaks;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // 8 periods of length 2.5, with 20 points each.
+/// let t: Vec<f64> = (0..160).map(|j| j as f64 / 8.0).collect();
+/// let x: Vec<f64> = t.iter().map(|t| 3.0 + (TAU * t / 2.5).sin()).collect();
+/// let data = FdMatrix::from_column_major(x, 1, 160).unwrap();
+/// let r = detect_peaks(&data, &t, None, None, false, None);
+/// // One peak of height 4 in each period, a quarter of a period after its start.
+/// assert_eq!(r.peaks[0].len(), 8);
+/// assert!((r.peaks[0][0].time - 0.625).abs() < 1e-9 && (r.peaks[0][0].value - 4.0).abs() < 1e-9);
+/// assert!((r.mean_period - 2.5).abs() < 1e-9);
+/// ```
 pub fn detect_peaks(
     data: &FdMatrix,
     argvals: &[f64],

@@ -140,6 +140,30 @@ pub(super) use crate::helpers::gaussian_kernel;
 /// `argvals.len() != m`, or `scalar_covariates` does not have one row per curve.
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes, `data` or
 /// `scalar_covariates` has NaN or infinite values, or `argvals` is not finite and increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::classification::fclassif_kernel;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Two groups of 10 curves around sin(2 pi t) and sin(2 pi t) + 2.
+/// let t: Vec<f64> = (0..31).map(|j| j as f64 / 30.0).collect();
+/// let mut data = FdMatrix::zeros(20, 31);
+/// for i in 0..20 {
+///     let (a, b) = (0.3 * (1.7 * i as f64).sin(), 0.3 * (2.9 * i as f64).cos());
+///     for j in 0..31 {
+///         let level = if i < 10 { 0.0 } else { 2.0 };
+///         data[(i, j)] = level + a + (1.0 + b) * (TAU * t[j]).sin();
+///     }
+/// }
+/// let y: Vec<usize> = (0..20).map(|i| i / 10).collect();
+/// // A bandwidth of 0 is selected by cross-validation.
+/// let r = fclassif_kernel(&data, &y, &t, None, 0.0, 0.0).unwrap();
+/// assert_eq!(r.accuracy, 1.0);
+/// assert_eq!(r.confusion, [[10, 0], [0, 10]]);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fclassif_kernel(
     data: &FdMatrix,

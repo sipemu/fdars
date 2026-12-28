@@ -58,6 +58,21 @@ pub(crate) fn fraiman_muniz_1d(data_obj: &FdMatrix, data_ori: &FdMatrix, scale: 
 ///
 /// Curves on a different grid than the reference or a NaN in the reference make every depth NaN.
 /// A NaN in an object makes its own depth NaN. [`try_fraiman_muniz`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::fraiman_muniz;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // Constant curves 0, 1, 2, 3 and 9.
+/// let data = FdMatrix::from_column_major([0.0, 1.0, 2.0, 3.0, 9.0].repeat(4), 5, 4).unwrap();
+/// let depth = fraiman_muniz(&data, &data, true, Dim::One);
+/// // With F = 1/5, ..., 5/5, the share of curves that are not above, the depth is 2 min(F, 1 - F).
+/// for (d, expected) in depth.iter().zip([0.4, 0.8, 0.8, 0.4, 0.0]) {
+///     assert!((d - expected).abs() < 1e-12);
+/// }
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fraiman_muniz(data_obj: &FdMatrix, data_ori: &FdMatrix, scale: bool, dim: Dim) -> Vec<f64> {
     match dim {

@@ -263,6 +263,30 @@ impl ArModel {
 /// Returns [`FdarError`] (never panics) for empty data / mismatched `argvals`
 /// ([`FdarError::InvalidDimension`]), `ncomp == 0`, `n <= ncomp`, or `n < 2`
 /// ([`FdarError::InvalidParameter`]), and propagates FPCA / AR failures.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::fts::{ftsm, ftsm_forecast};
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Curves 5 + s sin(2 pi t) whose s changes its sign from each to the next.
+/// let t: Vec<f64> = (0..41).map(|j| j as f64 / 40.0).collect();
+/// let mut data = FdMatrix::zeros(40, 41);
+/// for i in 0..40 {
+///     for j in 0..41 {
+///         data[(i, j)] = 5.0 + (-1.0_f64).powi(i as i32) * (TAU * t[j]).sin();
+///     }
+/// }
+/// let fit = ftsm(&data, 1, &t).unwrap();
+/// assert!(fit.mean.iter().all(|m| (m - 5.0).abs() < 1e-9));
+/// // One component is the whole variation.
+/// assert!((fit.fitted[(3, 10)] - 4.0).abs() < 1e-9);
+/// // The last curve has s = -1, so the next two have about 1 and -1.
+/// let next = ftsm_forecast(&fit, 2, &t).unwrap().forecast;
+/// assert!((next[(0, 10)] - 6.0).abs() < 0.2 && (next[(1, 10)] - 4.0).abs() < 0.2);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn ftsm(data: &FdMatrix, ncomp: usize, argvals: &[f64]) -> Result<FtsmResult, FdarError> {
     let (n, _m) = validate_fts_input(data, argvals)?;

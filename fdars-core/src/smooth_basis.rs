@@ -475,6 +475,24 @@ fn no_valid_lambda(criterion: &str) -> FdarError {
 /// * `lfd_order` — Derivative order for penalty
 /// * `log_lambda_range` — Range of log10(lambda) to search, e.g. (-8.0, 4.0)
 /// * `n_grid` — Number of grid points for the search
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::smooth_basis::{smooth_basis_gcv, BasisType};
+/// use fdars_core::FdMatrix;
+///
+/// let t: Vec<f64> = (0..41).map(|j| j as f64 / 40.0).collect();
+/// // sin(6t) with an alternating error of 0.1.
+/// let truth: Vec<f64> = t.iter().map(|t| (6.0 * t).sin()).collect();
+/// let noisy = truth.iter().enumerate().map(|(j, f)| f + 0.1 * (-1.0_f64).powi(j as i32)).collect();
+/// let data = FdMatrix::from_column_major(noisy, 1, 41).unwrap();
+/// let basis = BasisType::Bspline { order: 4 };
+/// let fit = smooth_basis_gcv(&data, &t, &basis, 15, 2, (-10.0, 0.0), 21).unwrap();
+/// // Most of the error is gone.
+/// let fitted = fit.fitted.row(0);
+/// assert!((3..38).all(|j| (fitted[j] - truth[j]).abs() < 0.05));
+/// ```
 pub fn smooth_basis_gcv(
     data: &FdMatrix,
     argvals: &[f64],

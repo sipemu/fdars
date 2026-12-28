@@ -32,6 +32,22 @@ use super::{
 ///
 /// # Returns
 /// Seasonal strength in [0, 1]
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::seasonal_strength_variance;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // 8 periods of length 2.5, with 20 points each.
+/// let t: Vec<f64> = (0..160).map(|j| j as f64 / 8.0).collect();
+/// let x: Vec<f64> = t.iter().map(|t| 3.0 + (TAU * t / 2.5).sin()).collect();
+/// let data = FdMatrix::from_column_major(x, 1, 160).unwrap();
+/// // The whole variance has the period 2.5, and none of it the period 4.
+/// assert!(seasonal_strength_variance(&data, &t, 2.5, 1) > 0.999);
+/// assert!(seasonal_strength_variance(&data, &t, 4.0, 1) < 1e-9);
+/// ```
 pub fn seasonal_strength_variance(
     data: &FdMatrix,
     argvals: &[f64],
@@ -151,6 +167,21 @@ fn compute_seasonal_strength_variance(
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
 /// * `period` - Seasonal period
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::seasonal_strength_spectral;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Sines with the periods 2.5 and 2.5 / 1.5 and the variances 4/2 and 1/2.
+/// let t: Vec<f64> = (0..160).map(|j| j as f64 / 8.0).collect();
+/// let x = t.iter().map(|t| 2.0 * (TAU * t / 2.5).sin() + (1.5 * TAU * t / 2.5).sin()).collect();
+/// let data = FdMatrix::from_column_major(x, 1, 160).unwrap();
+/// // The first one has 4/5 of the power.
+/// assert!((seasonal_strength_spectral(&data, &t, 2.5) - 0.8).abs() < 1e-9);
+/// ```
 pub fn seasonal_strength_spectral(data: &FdMatrix, argvals: &[f64], period: f64) -> f64 {
     try_seasonal_strength_spectral(data, argvals, period).unwrap_or(f64::NAN)
 }

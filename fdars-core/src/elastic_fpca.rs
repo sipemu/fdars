@@ -135,6 +135,30 @@ pub struct JointFpcaResult {
 /// * `karcher` — Pre-computed Karcher mean result (with aligned data and gammas)
 /// * `argvals` — Evaluation points (length m)
 /// * `ncomp` — Number of principal components to extract
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::karcher_mean;
+/// use fdars_core::elastic_fpca::vert_fpca;
+/// use fdars_core::FdMatrix;
+///
+/// // Peaks of different heights at different positions.
+/// let t: Vec<f64> = (0..61).map(|j| j as f64 / 60.0).collect();
+/// let mut data = FdMatrix::zeros(6, 61);
+/// for i in 0..6 {
+///     let (height, centre) = (1.0 + 0.2 * i as f64, 0.5 + 0.05 * (2.0 * i as f64).sin());
+///     for j in 0..61 {
+///         data[(i, j)] = height * (-((t[j] - centre) / 0.1).powi(2)).exp();
+///     }
+/// }
+/// let karcher = karcher_mean(&data, &t, 20, 1e-4, 0.0);
+/// let r = vert_fpca(&karcher, &t, 2).unwrap();
+/// // After the alignment only the height is left: one component, whose scores are in its order.
+/// assert!(r.cumulative_variance[0] > 0.9);
+/// let sign = (r.scores[(5, 0)] - r.scores[(0, 0)]).signum();
+/// assert!((1..6).all(|i| sign * (r.scores[(i, 0)] - r.scores[(i - 1, 0)]) > 0.0));
+/// ```
 pub fn vert_fpca(
     karcher: &KarcherMeanResult,
     argvals: &[f64],

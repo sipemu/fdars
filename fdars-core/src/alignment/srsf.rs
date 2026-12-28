@@ -115,6 +115,20 @@ fn srsf_transform_unchecked(data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
 ///
 /// If `argvals` has another length than `q` or is not strictly increasing, every value is NaN; a NaN
 /// in `q` makes the values from there on NaN. [`try_srsf_inverse`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{srsf_inverse, srsf_transform};
+/// use fdars_core::FdMatrix;
+///
+/// let t: Vec<f64> = (0..101).map(|j| j as f64 / 100.0).collect();
+/// let f: Vec<f64> = t.iter().map(|t| 2.0 + (6.0 * t).sin()).collect();
+/// let q = srsf_transform(&FdMatrix::from_column_major(f.clone(), 1, 101).unwrap(), &t);
+/// // The SRSF does not know the level of the curve, so the first value is passed.
+/// let back = srsf_inverse(&q.row(0), &t, f[0]);
+/// assert!(back.iter().zip(&f).all(|(a, b)| (a - b).abs() < 1e-2));
+/// ```
 pub fn srsf_inverse(q: &[f64], argvals: &[f64], f0: f64) -> Vec<f64> {
     if !q.is_empty() && validate_argvals(argvals, q.len()).is_err() {
         return vec![f64::NAN; q.len()];
@@ -165,6 +179,19 @@ pub fn try_srsf_inverse(q: &[f64], argvals: &[f64], f0: f64) -> Result<Vec<f64>,
 /// The result has the length of `gamma`. If `f` and `argvals` have different lengths, or `argvals`
 /// is not strictly increasing, every value is NaN; a NaN in `gamma` gives NaN at this point. [`try_reparameterize_curve`] returns an error
 /// instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::reparameterize_curve;
+///
+/// let t: Vec<f64> = (0..101).map(|j| j as f64 / 100.0).collect();
+/// let f: Vec<f64> = t.iter().map(|t| (6.0 * t).sin()).collect();
+/// let gamma: Vec<f64> = t.iter().map(|t| t * t).collect();
+/// let warped = reparameterize_curve(&f, &t, &gamma);
+/// // f(gamma(t)) = sin(6 t^2), up to the linear interpolation.
+/// assert!(warped.iter().zip(&t).all(|(w, t)| (w - (6.0 * t * t).sin()).abs() < 1e-3));
+/// ```
 pub fn reparameterize_curve(f: &[f64], argvals: &[f64], gamma: &[f64]) -> Vec<f64> {
     if validate_argvals(argvals, f.len()).is_err() {
         return vec![f64::NAN; gamma.len()];
@@ -214,6 +241,18 @@ pub fn try_reparameterize_curve(
 /// The result has the length of `gamma2`. If `gamma1` and `argvals` have different lengths, or
 /// `argvals` is not strictly increasing, every value is NaN; a NaN in `gamma2` gives NaN at this point. [`try_compose_warps`] returns an error
 /// instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::compose_warps;
+///
+/// let t: Vec<f64> = (0..101).map(|j| j as f64 / 100.0).collect();
+/// let square: Vec<f64> = t.iter().map(|t| t * t).collect();
+/// let composed = compose_warps(&square, &square, &t);
+/// // (t^2)^2 = t^4, up to the linear interpolation.
+/// assert!(composed.iter().zip(&t).all(|(c, t)| (c - t.powi(4)).abs() < 1e-4));
+/// ```
 pub fn compose_warps(gamma1: &[f64], gamma2: &[f64], argvals: &[f64]) -> Vec<f64> {
     if validate_argvals(argvals, gamma1.len()).is_err() {
         return vec![f64::NAN; gamma2.len()];
@@ -268,6 +307,19 @@ pub(crate) fn srsf_single(f: &[f64], argvals: &[f64]) -> Vec<f64> {
 /// # Errors
 /// Returns `FdarError::InvalidDimension` if lengths do not match or m < 2, and
 /// `FdarError::InvalidParameter` if a value is NaN or infinite or the domain is not positive.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::invert_warp;
+///
+/// let t: Vec<f64> = (0..101).map(|j| j as f64 / 100.0).collect();
+/// let gamma: Vec<f64> = t.iter().map(|t| (t + t * t) / 2.0).collect();
+/// let inverse = invert_warp(&gamma, &t).unwrap();
+/// // The solution of (s + s^2) / 2 = t.
+/// let exact = |t: f64| ((1.0 + 8.0 * t).sqrt() - 1.0) / 2.0;
+/// assert!(inverse.iter().zip(&t).all(|(s, &t)| (s - exact(t)).abs() < 1e-3));
+/// ```
 pub fn invert_warp(gamma: &[f64], argvals: &[f64]) -> Result<Vec<f64>, FdarError> {
     let m = gamma.len();
     if m != argvals.len() {

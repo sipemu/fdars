@@ -72,6 +72,32 @@ fn eigenvalue_floor(singular_values: &[f64], pooled: &FdMatrix, weights: &[f64])
 /// if either sample has fewer than 2 rows. Returns
 /// [`FdarError::InvalidParameter`] if `ncomp < 1`. Propagates errors from
 /// [`fdata_to_pc`] / [`hotelling_t2`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::inference::two_sample_mean_test;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Two groups of 10 curves around sin(2 pi t) and sin(2 pi t) + 2.
+/// let t: Vec<f64> = (0..31).map(|j| j as f64 / 30.0).collect();
+/// let mut data = FdMatrix::zeros(20, 31);
+/// for i in 0..20 {
+///     let (a, b) = (0.3 * (1.7 * i as f64).sin(), 0.3 * (2.9 * i as f64).cos());
+///     for j in 0..31 {
+///         let level = if i < 10 { 0.0 } else { 2.0 };
+///         data[(i, j)] = level + a + (1.0 + b) * (TAU * t[j]).sin();
+///     }
+/// }
+/// let first: Vec<usize> = (0..10).collect();
+/// let second: Vec<usize> = (10..20).collect();
+/// let (a, b) = (data.select_rows(&first), data.select_rows(&second));
+/// assert!(two_sample_mean_test(&a, &b, &t, 2).unwrap().p_value < 1e-3);
+/// // Two halves of one group.
+/// let (a, b) = (data.select_rows(&first[..5]), data.select_rows(&first[5..]));
+/// assert!(two_sample_mean_test(&a, &b, &t, 2).unwrap().p_value > 0.05);
+/// ```
 pub fn two_sample_mean_test(
     data_a: &FdMatrix,
     data_b: &FdMatrix,

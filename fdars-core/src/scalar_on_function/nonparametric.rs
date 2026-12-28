@@ -616,6 +616,22 @@ pub fn try_predict_fregre_np_from_distances(
 /// does not have one value per training curve, or if the covariates are given for only one of the
 /// two data sets, have different columns, or do not have one row per curve. Use
 /// [`try_predict_fregre_np`] to get an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::scalar_on_function::predict_fregre_np;
+/// use fdars_core::FdMatrix;
+///
+/// // Constant curves 0, 1 and 10 with the responses 2, 4 and 50.
+/// let t: Vec<f64> = (0..11).map(|j| j as f64 / 10.0).collect();
+/// let train = FdMatrix::from_column_major([0.0, 1.0, 10.0].repeat(11), 3, 11).unwrap();
+/// let y = [2.0, 4.0, 50.0];
+/// // A curve in the middle of the first two gets the mean of their responses.
+/// let new = FdMatrix::from_column_major(vec![0.5; 11], 1, 11).unwrap();
+/// let p = predict_fregre_np(&train, &y, None, &new, None, &t, 0.5, 1.0);
+/// assert!((p[0] - 3.0).abs() < 1e-9);
+/// ```
 pub fn predict_fregre_np(
     train_data: &FdMatrix,
     y: &[f64],

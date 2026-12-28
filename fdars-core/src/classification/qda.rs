@@ -126,6 +126,28 @@ pub(crate) fn qda_predict(
 /// Returns [`FdarError::InvalidParameter`] if `y` contains fewer than 2 distinct classes.
 /// Returns [`FdarError::ComputationFailed`] if the SVD decomposition in FPCA fails.
 /// Returns [`FdarError::ComputationFailed`] if a per-class covariance Cholesky factorization fails.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::classification::fclassif_qda;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Two groups of 10 curves around sin(2 pi t) and sin(2 pi t) + 2.
+/// let mut data = FdMatrix::zeros(20, 31);
+/// for i in 0..20 {
+///     let (a, b) = (0.3 * (1.7 * i as f64).sin(), 0.3 * (2.9 * i as f64).cos());
+///     for j in 0..31 {
+///         let level = if i < 10 { 0.0 } else { 2.0 };
+///         data[(i, j)] = level + a + (1.0 + b) * (TAU * j as f64 / 30.0).sin();
+///     }
+/// }
+/// let y: Vec<usize> = (0..20).map(|i| i / 10).collect();
+/// let r = fclassif_qda(&data, &y, None, 2).unwrap();
+/// assert_eq!(r.accuracy, 1.0);
+/// assert_eq!(r.confusion, [[10, 0], [0, 10]]);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fclassif_qda(
     data: &FdMatrix,

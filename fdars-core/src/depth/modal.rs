@@ -60,6 +60,18 @@ pub(crate) fn modal_1d(data_obj: &FdMatrix, data_ori: &FdMatrix, h: f64) -> Vec<
 ///
 /// Curves on a different grid than the reference, a bandwidth that is not finite and > 0, or a NaN in the reference make every depth NaN.
 /// A NaN in an object makes its own depth NaN. [`try_modal`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::modal;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // Three curves near 0 and one at 9: the depth is a kernel density, so it is high where curves are dense.
+/// let data = FdMatrix::from_column_major([0.0, 0.1, 0.2, 9.0].repeat(5), 4, 5).unwrap();
+/// let depth = modal(&data, &data, 0.5, Dim::One);
+/// assert!(depth[1] > depth[0] && depth[0] > 2.0 * depth[3]);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn modal(data_obj: &FdMatrix, data_ori: &FdMatrix, h: f64, dim: Dim) -> Vec<f64> {
     match dim {

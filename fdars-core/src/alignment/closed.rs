@@ -325,6 +325,9 @@ fn store_align_results(
 /// searches over circular shifts of `f2` to find the rotation that minimizes
 /// the elastic distance, then performs full elastic alignment at that rotation.
 ///
+/// The `m` samples are one period, so the last point must not repeat the first one. A curve that repeats it gets
+/// a doubled sample inside after the rotation.
+///
 /// # Arguments
 /// * `f1` - Target curve (length m)
 /// * `f2` - Curve to align (length m)
@@ -335,6 +338,23 @@ fn store_align_results(
 /// Returns `FdarError::InvalidDimension` if lengths do not match or m < 2.
 /// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
 /// increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::elastic_align_pair_closed;
+/// use std::f64::consts::TAU;
+///
+/// // One period. The first point is not repeated at the end.
+/// let t: Vec<f64> = (0..80).map(|j| j as f64 / 80.0).collect();
+/// let f1: Vec<f64> = t.iter().map(|t| (TAU * t).sin()).collect();
+/// // The same closed curve, starting a quarter of a period later.
+/// let f2: Vec<f64> = t.iter().map(|t| (TAU * (t + 0.25)).sin()).collect();
+/// let r = elastic_align_pair_closed(&f1, &f2, &t, 0.0).unwrap();
+/// assert_eq!(r.optimal_rotation, 60);
+/// assert!(r.distance < 1e-6);
+/// assert!(r.f_aligned.iter().zip(&f1).all(|(a, b)| (a - b).abs() < 1e-6));
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_align_pair_closed(
     f1: &[f64],

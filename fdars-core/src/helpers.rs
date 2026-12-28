@@ -191,6 +191,19 @@ pub fn try_l2_distance<T: Scalar>(
 ///
 /// # Returns
 /// Vector of integration weights
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::helpers::simpsons_weights;
+///
+/// // The weights 1, 4, 2, 4, 1 times h / 3, which integrate a parabola exactly.
+/// let t = [0.0, 0.5, 1.0, 1.5, 2.0];
+/// let w = simpsons_weights(&t);
+/// assert!((w[1] - 4.0 * 0.5 / 3.0).abs() < 1e-12);
+/// let integral: f64 = w.iter().zip(&t).map(|(w, t)| w * t * t).sum();
+/// assert!((integral - 8.0 / 3.0).abs() < 1e-12);
+/// ```
 pub fn simpsons_weights(argvals: &[f64]) -> Vec<f64> {
     let n = argvals.len();
     if n < 2 {

@@ -101,6 +101,21 @@ pub(crate) fn modified_epigraph_index_1d(data_obj: &FdMatrix, data_ori: &FdMatri
 ///
 /// Curves on a different grid than the reference or a NaN in the reference make every depth NaN.
 /// A NaN in an object makes its own depth NaN. [`try_band`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::band;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // Constant curves 0, 1, 2, 3 and 9.
+/// let data = FdMatrix::from_column_major([0.0, 1.0, 2.0, 3.0, 9.0].repeat(4), 5, 4).unwrap();
+/// let depth = band(&data, &data, Dim::One);
+/// // The share of the 10 pairs of curves that have the curve between them, or are the curve itself.
+/// for (d, expected) in depth.iter().zip([0.4, 0.7, 0.8, 0.7, 0.4]) {
+///     assert!((d - expected).abs() < 1e-12);
+/// }
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn band(data_obj: &FdMatrix, data_ori: &FdMatrix, dim: Dim) -> Vec<f64> {
     match dim {
@@ -117,6 +132,22 @@ pub fn band(data_obj: &FdMatrix, data_ori: &FdMatrix, dim: Dim) -> Vec<f64> {
 ///
 /// Curves on a different grid than the reference or a NaN in the reference make every depth NaN.
 /// A NaN in an object makes its own depth NaN. [`try_modified_band`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{band, modified_band};
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // Constant curves 0, 1 and 2, and one that is 1.5 and rises to 5 at the last of four points.
+/// let values = vec![0.0, 1.0, 2.0, 1.5, 0.0, 1.0, 2.0, 1.5, 0.0, 1.0, 2.0, 1.5, 0.0, 1.0, 2.0, 5.0];
+/// let data = FdMatrix::from_column_major(values, 4, 4).unwrap();
+/// // It is in the band of 5 of the 6 pairs at three points and of 3 pairs at the last one.
+/// let modified = modified_band(&data, &data, Dim::One);
+/// assert!((modified[3] - (3.0 * 5.0 + 3.0) / 24.0).abs() < 1e-12);
+/// // The band depth counts only the pairs that hold the whole curve.
+/// assert!((band(&data, &data, Dim::One)[3] - 0.5).abs() < 1e-12);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn modified_band(data_obj: &FdMatrix, data_ori: &FdMatrix, dim: Dim) -> Vec<f64> {
     match dim {

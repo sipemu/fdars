@@ -165,6 +165,21 @@ pub(crate) fn modified_half_region_depth_1d(
 ///
 /// The 2D path never diverged from the 1D one, so both [`Dim`] arms forward to
 /// `half_region_depth_1d`. The `dim` argument makes caller intent explicit.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::half_region_depth;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // Constant curves 0, 1, 2, 3 and 9.
+/// let data = FdMatrix::from_column_major([0.0, 1.0, 2.0, 3.0, 9.0].repeat(4), 5, 4).unwrap();
+/// let depth = half_region_depth(&data, &data, Dim::One).unwrap();
+/// // The smaller of the shares of curves above and below, both with the curve itself.
+/// for (d, expected) in depth.iter().zip([0.2, 0.4, 0.6, 0.4, 0.2]) {
+///     assert!((d - expected).abs() < 1e-12);
+/// }
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn half_region_depth(
     data_obj: &FdMatrix,

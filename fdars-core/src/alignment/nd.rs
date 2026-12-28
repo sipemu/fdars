@@ -394,6 +394,30 @@ fn optimal_warp_nd(
 ///
 /// Only the first curve of each set is aligned. Input that [`try_elastic_align_pair_nd`] rejects
 /// makes the warp, the aligned curve (`f2.ndim()` vectors) and the distance NaN.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::elastic_align_pair_nd;
+/// use fdars_core::matrix::{FdCurveSet, FdMatrix};
+///
+/// // The same half circle, passed with constant and with increasing speed.
+/// let t: Vec<f64> = (0..101).map(|j| j as f64 / 100.0).collect();
+/// let half_circle = |speed: fn(f64) -> f64| {
+///     let angle: Vec<f64> = t.iter().map(|&t| 3.0 * speed(t)).collect();
+///     let dim = |f: fn(f64) -> f64| angle.iter().map(|&a| f(a)).collect::<Vec<f64>>();
+///     let dim = |f| FdMatrix::from_column_major(dim(f), 1, 101).unwrap();
+///     FdCurveSet::from_dims(vec![dim(f64::cos), dim(f64::sin)]).unwrap()
+/// };
+/// let steady = half_circle(|t| t);
+/// let faster = half_circle(|t| (t + t * t) / 2.0);
+/// let r = elastic_align_pair_nd(&steady, &faster, &t, 0.0);
+/// assert!(r.distance < 0.1);
+/// for (d, aligned) in r.f_aligned.iter().enumerate() {
+///     let target = steady.dims[d].row(0);
+///     assert!(aligned.iter().zip(&target).all(|(a, b)| (a - b).abs() < 0.03));
+/// }
+/// ```
 pub fn elastic_align_pair_nd(
     f1: &FdCurveSet,
     f2: &FdCurveSet,

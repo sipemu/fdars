@@ -212,6 +212,20 @@ fn soft_dtw_distance_inner<S: Scalar>(x: &[S], y: &[S], gamma: f64) -> S {
 ///
 /// The series may have different lengths. An empty series, a NaN or infinite value and a `gamma`
 /// that is not finite and positive give NaN; [`try_soft_dtw_distance`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::metric::soft_dtw_distance;
+///
+/// // Three paths lead through a 2 x 2 table, with the costs 0, 1 and 1. Their soft minimum is
+/// // -gamma ln(1 + 2 exp(-1 / gamma)), which is negative, also for equal series.
+/// let d = soft_dtw_distance(&[0.0, 1.0], &[0.0, 1.0], 1.0);
+/// assert!((d + (1.0 + 2.0 * (-1.0_f64).exp()).ln()).abs() < 1e-12);
+/// // For a small gamma it is DTW with squared differences.
+/// let d = soft_dtw_distance(&[0.0, 3.0, 0.0], &[0.0, 0.0, 0.0], 1e-3);
+/// assert!((d - 9.0).abs() < 0.01);
+/// ```
 pub fn soft_dtw_distance(x: &[f64], y: &[f64], gamma: f64) -> f64 {
     try_soft_dtw_distance(x, y, gamma).unwrap_or(f64::NAN)
 }
@@ -289,6 +303,18 @@ pub fn try_soft_dtw_distance_generic<S: Scalar>(
 ///
 /// Invalid input gives NaN as in [`soft_dtw_distance`]; [`try_soft_dtw_divergence`] returns an
 /// error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::metric::{soft_dtw_distance, soft_dtw_divergence};
+///
+/// let (x, y) = ([0.0, 1.0, 2.0, 1.0], [0.0, 0.0, 2.0, 2.0]);
+/// // 0 for equal series, where the soft DTW distance itself is negative.
+/// assert!(soft_dtw_divergence(&x, &x, 1.0).abs() < 1e-12);
+/// assert!(soft_dtw_distance(&x, &x, 1.0) < 0.0);
+/// assert!(soft_dtw_divergence(&x, &y, 1.0) > 0.0);
+/// ```
 pub fn soft_dtw_divergence(x: &[f64], y: &[f64], gamma: f64) -> f64 {
     try_soft_dtw_divergence(x, y, gamma).unwrap_or(f64::NAN)
 }
@@ -1206,6 +1232,19 @@ pub(crate) fn soft_dtw_barycenter_multirestart(
 /// This function delegates to `soft_dtw_barycenter_multirestart` with `n_restarts=1, seed=0`,
 /// ensuring bit-identical output to `soft_dtw_barycenter_with_config` when `config.n_restarts=1`
 /// on all inputs, including NaN-valued data (SDTW-03 non-breaking parity guarantee).
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::metric::soft_dtw_barycenter;
+/// use fdars_core::FdMatrix;
+///
+/// // Between the constant series 0 and 2 lies the constant series 1.
+/// let data = FdMatrix::from_column_major([0.0, 2.0].repeat(8), 2, 8).unwrap();
+/// let r = soft_dtw_barycenter(&data, 0.1, 100, 1e-8);
+/// assert!(r.converged);
+/// assert!(r.barycenter.iter().all(|b| (b - 1.0).abs() < 1e-3));
+/// ```
 #[must_use]
 pub fn soft_dtw_barycenter(
     data: &FdMatrix,

@@ -49,6 +49,19 @@ fn dtw_dp_loop(x: &[f64], y: &[f64], w: usize, cost_fn: impl Fn(f64, f64) -> f64
 /// small for the difference of the lengths) the distance is `+inf`. An empty series, a NaN or
 /// infinite value and an order `p` that is not finite and positive give NaN;
 /// [`try_dtw_distance`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::metric::dtw_distance;
+///
+/// // The same steps at different times: the warping path matches them exactly.
+/// assert_eq!(dtw_distance(&[0.0, 0.0, 1.0, 2.0], &[0.0, 1.0, 2.0, 2.0], 1.0, 4), 0.0);
+/// // No path gets around the peak of height 3.
+/// assert_eq!(dtw_distance(&[0.0, 3.0, 0.0], &[0.0, 0.0, 0.0], 1.0, 3), 3.0);
+/// // The order p is the power of the pointwise distances. There is no root.
+/// assert_eq!(dtw_distance(&[0.0, 3.0, 0.0], &[0.0, 0.0, 0.0], 2.0, 3), 9.0);
+/// ```
 pub fn dtw_distance(x: &[f64], y: &[f64], p: f64, w: usize) -> f64 {
     try_dtw_distance(x, y, p, w).unwrap_or(f64::NAN)
 }
@@ -140,6 +153,26 @@ pub(crate) fn dtw_cross_1d(data1: &FdMatrix, data2: &FdMatrix, p: f64, w: usize)
 /// An order `p` that is not finite and > 0
 /// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
 /// NaN. [`try_dtw_self`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::metric::dtw_self;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // Two curves with the same step at different times, and a flat one.
+/// let data = FdMatrix::from_column_major(
+///     vec![0.0, 0.0, 0.0, 0.0, 1.0, 0.0, 1.0, 1.0, 0.0, 1.0, 1.0, 0.0],
+///     3,
+///     4,
+/// )
+/// .unwrap();
+/// let d = dtw_self(&data, 1.0, 4, Dim::One);
+/// assert_eq!(d[(0, 1)], 0.0);
+/// // The steps have 2 and 3 points at height 1.
+/// assert_eq!((d[(0, 2)], d[(1, 2)]), (2.0, 3.0));
+/// assert_eq!(d[(2, 1)], d[(1, 2)]);
+/// ```
 pub fn dtw_self(data: &FdMatrix, p: f64, w: usize, dim: Dim) -> FdMatrix {
     Distances::within(data, check_positive(p, "p")).matrix(|| match dim {
         Dim::One | Dim::Two => dtw_self_1d(data, p, w),

@@ -96,6 +96,20 @@ fn no_consensus() -> SazedResult {
 ///
 /// # Returns
 /// * `SazedResult` containing the consensus period and component details
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::sazed;
+/// use std::f64::consts::TAU;
+///
+/// // 8 periods of length 2.5, with 20 points each.
+/// let t: Vec<f64> = (0..160).map(|j| j as f64 / 8.0).collect();
+/// let x: Vec<f64> = t.iter().map(|t| 3.0 + (TAU * t / 2.5).sin()).collect();
+/// let r = sazed(&x, &t, None);
+/// assert!((r.period - 2.5).abs() < 0.05);
+/// assert!(r.agreeing_components >= 3);
+/// ```
 pub fn sazed(data: &[f64], argvals: &[f64], tolerance: Option<f64>) -> SazedResult {
     try_sazed(data, argvals, tolerance).unwrap_or_else(|_| no_consensus())
 }

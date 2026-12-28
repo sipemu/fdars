@@ -48,6 +48,22 @@ fn no_period() -> PeriodEstimate {
 ///
 /// # Returns
 /// Period estimate with confidence measure
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::estimate_period_fft;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // 8 periods of length 2.5, with 20 points each.
+/// let t: Vec<f64> = (0..160).map(|j| j as f64 / 8.0).collect();
+/// let x: Vec<f64> = t.iter().map(|t| 3.0 + (TAU * t / 2.5).sin()).collect();
+/// let data = FdMatrix::from_column_major(x, 1, 160).unwrap();
+/// let r = estimate_period_fft(&data, &t);
+/// assert!((r.period - 2.5).abs() < 1e-9);
+/// assert!((r.frequency - 0.4).abs() < 1e-9);
+/// ```
 pub fn estimate_period_fft(data: &FdMatrix, argvals: &[f64]) -> PeriodEstimate {
     try_estimate_period_fft(data, argvals).unwrap_or_else(|_| no_period())
 }
@@ -223,6 +239,19 @@ pub(super) fn refined_fft_period(
 /// * `m` - Number of evaluation points
 /// * `argvals` - Evaluation points
 /// * `max_lag` - Maximum lag to consider (in number of points)
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::estimate_period_acf;
+/// use std::f64::consts::TAU;
+///
+/// // 8 periods of length 2.5, with 20 points each.
+/// let t: Vec<f64> = (0..160).map(|j| j as f64 / 8.0).collect();
+/// let x: Vec<f64> = t.iter().map(|t| 3.0 + (TAU * t / 2.5).sin()).collect();
+/// let r = estimate_period_acf(&x, 1, 160, &t, 80);
+/// assert!((r.period - 2.5).abs() < 1e-9);
+/// ```
 pub fn estimate_period_acf(
     data: &[f64],
     n: usize,

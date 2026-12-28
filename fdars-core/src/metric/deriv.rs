@@ -248,6 +248,21 @@ pub(crate) fn deriv_cross_1d(
 /// `m - nderiv` or a value that is negative, NaN or infinite make every distance NaN. So does a
 /// repeated point in `argvals` for `nderiv` above 1, and for 0 or 1 if it has no valid integration weights. A NaN or infinite value in a curve makes the distances of this curve
 /// NaN. [`try_deriv_self`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::metric::deriv_self;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // The lines t, t + 5 and 4t have the slopes 1, 1 and 4.
+/// let t: Vec<f64> = (0..21).map(|j| j as f64 / 20.0).collect();
+/// let values = t.iter().flat_map(|&t| [t, t + 5.0, 4.0 * t]).collect();
+/// let data = FdMatrix::from_column_major(values, 3, 21).unwrap();
+/// let d = deriv_self(&data, &t, 1, &[], Dim::One);
+/// assert!(d[(0, 1)] < 1e-9);
+/// assert!((d[(0, 2)] - 3.0).abs() < 0.1);
+/// ```
 pub fn deriv_self(
     data: &FdMatrix,
     argvals: &[f64],

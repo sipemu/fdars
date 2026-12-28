@@ -45,6 +45,34 @@ pub struct SobolIndicesResult {
 /// Returns [`FdarError::ComputationFailed`] if the variance of `y` is zero.
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
 /// row per curve and one column per covariate of the fit.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::sobol_indices;
+/// use fdars_core::scalar_on_function::fregre_lm;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Curves a sin(2 pi t) + b cos(2 pi t) and responses 2a - b, plus an alternating error of 0.05.
+/// let n = 30;
+/// let a: Vec<f64> = (0..n).map(|i| (1.3 * i as f64).sin()).collect();
+/// let b: Vec<f64> = (0..n).map(|i| 0.5 * (2.1 * i as f64).cos()).collect();
+/// let mut data = FdMatrix::zeros(n, 41);
+/// for i in 0..n {
+///     for j in 0..41 {
+///         let (sin, cos) = (TAU * j as f64 / 40.0).sin_cos();
+///         data[(i, j)] = a[i] * sin + b[i] * cos;
+///     }
+/// }
+/// let y: Vec<f64> = (0..n).map(|i| 2.0 * a[i] - b[i] + 0.05 * (-1.0_f64).powi(i as i32)).collect();
+/// let fit = fregre_lm(&data, &y, None, 2).unwrap();
+/// let r = sobol_indices(&fit, &data, &y, None).unwrap();
+/// // The shares of the variance of y add up to R^2. The rest is the error.
+/// assert!((r.first_order.iter().sum::<f64>() - fit.r_squared).abs() < 1e-9);
+/// // A linear model has no interactions.
+/// assert_eq!(r.first_order, r.total_order);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn sobol_indices(
     fit: &FregreLmResult,

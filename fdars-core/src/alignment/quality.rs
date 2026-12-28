@@ -70,6 +70,18 @@ impl AlignmentQuality {
 ///
 /// This is `arccos(⟨ψ, ψ_id⟩)` on the Hilbert sphere. NaN for input that [`try_warp_complexity`]
 /// rejects.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::warp_complexity;
+///
+/// let t: Vec<f64> = (0..101).map(|j| j as f64 / 100.0).collect();
+/// assert!(warp_complexity(&t, &t) < 1e-6);
+/// // For gamma = t^2 it is arccos of the integral of sqrt(2t), which is sqrt(8) / 3.
+/// let gamma: Vec<f64> = t.iter().map(|t| t * t).collect();
+/// assert!((warp_complexity(&gamma, &t) - (8.0_f64.sqrt() / 3.0).acos()).abs() < 0.01);
+/// ```
 pub fn warp_complexity(gamma: &[f64], argvals: &[f64]) -> f64 {
     crate::warping::phase_distance(gamma, argvals)
 }
@@ -157,6 +169,28 @@ pub(super) fn warp_smoothness_unchecked(gamma: &[f64], argvals: &[f64]) -> f64 {
 /// * `argvals` — Evaluation points (length m)
 ///
 /// Input that [`try_alignment_quality`] rejects makes every value NaN.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{alignment_quality, karcher_mean};
+/// use fdars_core::FdMatrix;
+///
+/// // Five equal peaks at different positions.
+/// let t: Vec<f64> = (0..101).map(|j| j as f64 / 100.0).collect();
+/// let mut data = FdMatrix::zeros(5, 101);
+/// for i in 0..5 {
+///     for j in 0..101 {
+///         data[(i, j)] = (-((t[j] - 0.4 - 0.05 * i as f64) / 0.1).powi(2)).exp();
+///     }
+/// }
+/// let karcher = karcher_mean(&data, &t, 20, 1e-3, 0.0);
+/// let quality = alignment_quality(&data, &karcher, &t);
+/// // The curves differ by their phase only, so almost no variance is left after the alignment.
+/// assert!(quality.amplitude_variance < 0.05 * quality.total_variance);
+/// let sum = quality.amplitude_variance + quality.phase_variance;
+/// assert!((sum - quality.total_variance).abs() < 1e-12);
+/// ```
 #[allow(deprecated)] // populates the deprecated `phase_amplitude_ratio` field
 pub fn alignment_quality(
     data: &FdMatrix,

@@ -211,6 +211,26 @@ fn update_medoids(
 /// # Errors
 /// Returns [`FdarError::InvalidParameter`] if `k < 1` or `k > n`.
 /// Returns [`FdarError::InvalidDimension`] if `dist_mat` is not square.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{kmedoids_from_distances, KMedoidsConfig};
+/// use fdars_core::FdMatrix;
+///
+/// // Distances between the points 0, 1, 2, 10, 11 and 12.
+/// let x = [0.0_f64, 1.0, 2.0, 10.0, 11.0, 12.0];
+/// let d = (0..36).map(|k| (x[k % 6] - x[k / 6]).abs()).collect();
+/// let d = FdMatrix::from_column_major(d, 6, 6).unwrap();
+/// let mut config = KMedoidsConfig::default();
+/// config.k = 2;
+/// let r = kmedoids_from_distances(&d, &config).unwrap();
+/// // The medoids are the points in the middle, 1 and 11.
+/// let mut medoids = r.medoid_indices.clone();
+/// medoids.sort();
+/// assert_eq!(medoids, [1, 4]);
+/// assert_eq!(r.total_within_distance, 4.0);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn kmedoids_from_distances(
     dist_mat: &FdMatrix,
@@ -388,6 +408,24 @@ fn hierarchical_update_distances(
 ///
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `dist_mat` is not square or `n < 2`.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{cut_dendrogram, hierarchical_from_distances, Linkage};
+/// use fdars_core::FdMatrix;
+///
+/// // Distances between the points 0, 1, 2, 10, 11 and 12.
+/// let x = [0.0_f64, 1.0, 2.0, 10.0, 11.0, 12.0];
+/// let d = (0..36).map(|k| (x[k % 6] - x[k / 6]).abs()).collect();
+/// let d = FdMatrix::from_column_major(d, 6, 6).unwrap();
+/// let tree = hierarchical_from_distances(&d, Linkage::Single).unwrap();
+/// // The last merge joins both groups, at the distance between 2 and 10.
+/// assert_eq!(tree.merges.last().unwrap().2, 8.0);
+/// let labels = cut_dendrogram(&tree, 2).unwrap();
+/// assert!(labels[..3].iter().all(|&l| l == labels[0]));
+/// assert!(labels[3..].iter().all(|&l| l != labels[0]));
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn hierarchical_from_distances(
     dist_mat: &FdMatrix,

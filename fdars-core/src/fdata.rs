@@ -237,6 +237,17 @@ pub(crate) fn mean_1d(data: &FdMatrix) -> Vec<f64> {
 /// # Arguments
 /// * `data` - Functional data matrix (n x m)
 /// * `dim` - Dimensionality selector ([`Dim::One`] or [`Dim::Two`])
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::fdata::mean;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // The curves 1, 2, 3 and 3, 6, 9, one in each row.
+/// let data = FdMatrix::from_column_major(vec![1.0, 3.0, 2.0, 6.0, 3.0, 9.0], 2, 3).unwrap();
+/// assert_eq!(mean(&data, Dim::One), [2.0, 4.0, 6.0]);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn mean(data: &FdMatrix, dim: Dim) -> Vec<f64> {
     match dim {
@@ -1423,6 +1434,20 @@ fn check_median_input(
 /// * `max_iter` - Maximum iterations
 /// * `tol` - Convergence tolerance
 /// * `dim` - Dimensionality selector ([`Dim::One`] or [`Dim::Two`])
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::fdata::{geometric_median, mean};
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // Constant curves 0, 1, 2, 3 and 100: the outlier moves the mean, but not the median.
+/// let t: Vec<f64> = (0..11).map(|j| j as f64 / 10.0).collect();
+/// let data = FdMatrix::from_column_major([0.0, 1.0, 2.0, 3.0, 100.0].repeat(11), 5, 11).unwrap();
+/// let median = geometric_median(&data, &t, None, 1000, 1e-9, Dim::One);
+/// assert!(median.iter().all(|m| (m - 2.0).abs() < 0.01));
+/// assert!((mean(&data, Dim::One)[0] - 21.2).abs() < 1e-12);
+/// ```
 pub fn geometric_median(
     data: &FdMatrix,
     argvals: &[f64],

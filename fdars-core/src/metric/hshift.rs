@@ -86,6 +86,22 @@ pub(crate) fn hshift_cross_1d(
 /// Curves on different grids or `argvals` that are not an increasing grid of this length, or that
 /// repeat a point so that it has no valid integration weights, make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
 /// NaN. [`try_hshift_self`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::metric::hshift_self;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // The second curve is the first one, 3 points later.
+/// let t: Vec<f64> = (0..41).map(|j| j as f64 / 40.0).collect();
+/// let f = |j: f64| (-((j - 15.0) / 4.0).powi(2)).exp();
+/// let values = (0..41).flat_map(|j| [f(j as f64), f(j as f64 - 3.0)]).collect();
+/// let data = FdMatrix::from_column_major(values, 2, 41).unwrap();
+/// // It is found with shifts of up to 3 points, but not with 2.
+/// assert!(hshift_self(&data, &t, 3, Dim::One)[(0, 1)] < 1e-9);
+/// assert!(hshift_self(&data, &t, 2, Dim::One)[(0, 1)] > 0.05);
+/// ```
 pub fn hshift_self(data: &FdMatrix, argvals: &[f64], max_shift: usize, dim: Dim) -> FdMatrix {
     Distances::within(data, validate_norm_grid(argvals, data.ncols(), "argvals")).matrix(|| {
         match dim {

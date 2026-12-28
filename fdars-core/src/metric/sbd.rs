@@ -206,6 +206,25 @@ pub fn sbd(x: &[f64], y: &[f64]) -> Result<SbdResult, FdarError> {
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if `data` has no rows or no columns.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::metric::sbd_distance_matrix;
+/// use fdars_core::FdMatrix;
+///
+/// // A step up and down, the same three times as high and two points later, and the first upside down.
+/// let f = [0.0, 1.0, -1.0, 0.0, 0.0, 0.0, 0.0, 0.0];
+/// let values = (0..8)
+///     .flat_map(|j| [f[j], if j >= 2 { 3.0 * f[j - 2] } else { 0.0 }, -f[j]])
+///     .collect();
+/// let data = FdMatrix::from_column_major(values, 3, 8).unwrap();
+/// let d = sbd_distance_matrix(&data).unwrap();
+/// // Neither scale nor shift count, the sign does.
+/// assert!(d[(0, 1)].abs() < 1e-12);
+/// // The best overlap of the third is half of it, one point later.
+/// assert!((d[(0, 2)] - 0.5).abs() < 1e-12);
+/// ```
 #[must_use = "the SBD distance matrix is the whole point of calling this"]
 pub fn sbd_distance_matrix(data: &FdMatrix) -> Result<FdMatrix, FdarError> {
     let n = data.nrows();

@@ -173,6 +173,21 @@ pub(super) fn without_trend<'a>(data: &'a [f64], argvals: &[f64]) -> Cow<'a, [f6
 ///
 /// # Returns
 /// * `AutoperiodResult` containing the best period and validation details
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::autoperiod;
+/// use std::f64::consts::TAU;
+///
+/// // 8 periods of length 2.5, with 20 points each.
+/// let t: Vec<f64> = (0..160).map(|j| j as f64 / 8.0).collect();
+/// let x: Vec<f64> = t.iter().map(|t| 3.0 + (TAU * t / 2.5).sin()).collect();
+/// let r = autoperiod(&x, &t, None, None);
+/// assert!((r.period - 2.5).abs() < 0.05);
+/// // The autocorrelation confirms the period.
+/// assert!(r.acf_validation > 0.8);
+/// ```
 pub fn autoperiod(
     data: &[f64],
     argvals: &[f64],

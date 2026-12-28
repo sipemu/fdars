@@ -650,6 +650,27 @@ fn compute_robustness_weights(residuals: &[f64]) -> Vec<f64> {
 ///
 /// An uneven grid, or one of the wrong length, gives NaN parts, as does other input that
 /// [`stl_decompose`] cannot use. [`try_stl_fdata`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::detrend::stl_fdata;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // A line and a season of 12 points.
+/// let t: Vec<f64> = (0..120).map(f64::from).collect();
+/// let x = t.iter().map(|t| 0.1 * t + (TAU * t / 12.0).sin()).collect();
+/// let data = FdMatrix::from_column_major(x, 1, 120).unwrap();
+/// let r = stl_fdata(&data, &t, 12, None, None, false);
+/// for j in 0..120 {
+///     let sum = r.trend[(0, j)] + r.seasonal[(0, j)] + r.remainder[(0, j)];
+///     assert!((sum - data[(0, j)]).abs() < 1e-12);
+/// }
+/// // Away from the ends the parts are found.
+/// assert!((24..96).all(|j| (r.trend[(0, j)] - 0.1 * t[j]).abs() < 0.05));
+/// assert!((24..96).all(|j| (r.seasonal[(0, j)] - (TAU * t[j] / 12.0).sin()).abs() < 0.05));
+/// ```
 pub fn stl_fdata(
     data: &FdMatrix,
     argvals: &[f64],

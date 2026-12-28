@@ -577,6 +577,24 @@ fn identity_warps(n: usize, m: usize, argvals: &[f64]) -> FdMatrix {
 /// A NaN in a curve stays in this curve. Prefer [`try_landmark_register`],
 /// which returns a contextual [`FdarError`] instead and gives the same result
 /// on valid input. It is the candidate to replace this function at 1.0.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::landmark::landmark_register;
+/// use fdars_core::FdMatrix;
+///
+/// // Peaks at 0.3 and 0.6, moved to 0.5.
+/// let t: Vec<f64> = (0..101).map(|j| j as f64 / 100.0).collect();
+/// let f = |t: f64, c: f64| (-((t - c) / 0.1).powi(2)).exp();
+/// let values = t.iter().flat_map(|&t| [f(t, 0.3), f(t, 0.6)]).collect();
+/// let data = FdMatrix::from_column_major(values, 2, 101).unwrap();
+/// let r = landmark_register(&data, &t, &[vec![0.3], vec![0.6]], Some(&[0.5]));
+/// for i in 0..2 {
+///     assert!((r.registered[(i, 50)] - 1.0).abs() < 1e-9);
+///     assert!((0..101).all(|j| r.registered[(i, j)] <= r.registered[(i, 50)]));
+/// }
+/// ```
 pub fn landmark_register(
     data: &FdMatrix,
     argvals: &[f64],

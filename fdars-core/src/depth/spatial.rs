@@ -29,6 +29,21 @@ use rayon::iter::ParallelIterator;
 /// this length or repeat a point so that it has no valid integration weights, or a NaN in the
 /// reference make every depth NaN.
 /// A NaN in an object makes its own depth NaN. [`try_functional_spatial`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::functional_spatial;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // Constant curves 0, 1, 2, 3 and 9.
+/// let data = FdMatrix::from_column_major([0.0, 1.0, 2.0, 3.0, 9.0].repeat(4), 5, 4).unwrap();
+/// let depth = functional_spatial(&data, &data, None, Dim::One);
+/// // 1 minus the norm of the mean direction to the curves: all others are on one side of 0 and 9.
+/// for (d, expected) in depth.iter().zip([0.2, 0.6, 1.0, 0.6, 0.2]) {
+///     assert!((d - expected).abs() < 1e-12);
+/// }
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn functional_spatial(
     data_obj: &FdMatrix,

@@ -48,6 +48,21 @@ pub(crate) fn random_projection_1d(
 /// Curves on a different grid than the reference or a NaN or infinite value in the reference make every depth NaN.
 /// A NaN in an object makes its own depth NaN. [`try_random_projection_1d_seeded`] returns an error instead.
 /// `nproj = 0` gives an empty result.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::random_projection_1d_seeded;
+/// use fdars_core::FdMatrix;
+///
+/// // Constant curves 0, 1, 2, 3 and 9.
+/// let data = FdMatrix::from_column_major([0.0, 1.0, 2.0, 3.0, 9.0].repeat(4), 5, 4).unwrap();
+/// // Constant curves keep their order, up to the direction, in every projection.
+/// let depth = random_projection_1d_seeded(&data, &data, 50, Some(7));
+/// assert!(depth[2] > depth[1] && depth[1] > depth[0]);
+/// // The seed makes the result reproducible.
+/// assert_eq!(depth, random_projection_1d_seeded(&data, &data, 50, Some(7)));
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn random_projection_1d_seeded(
     data_obj: &FdMatrix,

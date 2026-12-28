@@ -164,6 +164,34 @@ pub fn gmm_cluster_with_config(
 /// valid GMM fit is found for any K in the given range.
 /// Returns [`FdarError::InvalidParameter`] if `data`, `covariates` or `cov_weight` are NaN or infinite.
 /// Returns [`FdarError::InvalidDimension`] if `covariates` does not have one row per curve.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::basis::ProjectionBasisType;
+/// use fdars_core::gmm::{gmm_cluster, CovType};
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Two groups of 10 curves around sin(2 pi t) and sin(2 pi t) + 2.
+/// let t: Vec<f64> = (0..31).map(|j| j as f64 / 30.0).collect();
+/// let mut data = FdMatrix::zeros(20, 31);
+/// for i in 0..20 {
+///     let (a, b) = (0.3 * (1.7 * i as f64).sin(), 0.3 * (2.9 * i as f64).cos());
+///     for j in 0..31 {
+///         let level = if i < 10 { 0.0 } else { 2.0 };
+///         data[(i, j)] = level + a + (1.0 + b) * (TAU * t[j]).sin();
+///     }
+/// }
+/// let r = gmm_cluster(
+///     &data, &t, None, &[1, 2, 3], 5, ProjectionBasisType::Fourier, CovType::Diagonal, 1.0, 100, 1e-6, 3, 42, false,
+/// )
+/// .unwrap();
+/// // The BIC finds the two groups.
+/// assert_eq!(r.best.k, 2);
+/// let c = &r.best.cluster;
+/// assert!((0..20).all(|i| (c[i] == c[0]) == (i < 10)));
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn gmm_cluster(
     data: &FdMatrix,

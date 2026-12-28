@@ -73,6 +73,23 @@ pub fn hilbert_transform(signal: &[f64]) -> Vec<Complex<f64>> {
 /// # Arguments
 /// * `data` - Column-major matrix (n x m)
 /// * `argvals` - Evaluation points
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::instantaneous_period;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // 8 periods of length 2.5, with 20 points each.
+/// let t: Vec<f64> = (0..160).map(|j| j as f64 / 8.0).collect();
+/// let x: Vec<f64> = t.iter().map(|t| 3.0 + (TAU * t / 2.5).sin()).collect();
+/// let data = FdMatrix::from_column_major(x, 1, 160).unwrap();
+/// let r = instantaneous_period(&data, &t);
+/// // The period is 2.5 and the amplitude 1 at each time. The ends are less exact.
+/// assert!(r.period[20..140].iter().all(|p| (p - 2.5).abs() < 1e-6));
+/// assert!(r.amplitude[20..140].iter().all(|a| (a - 1.0).abs() < 1e-6));
+/// ```
 pub fn instantaneous_period(data: &FdMatrix, argvals: &[f64]) -> InstantaneousPeriod {
     try_instantaneous_period(data, argvals).unwrap_or_else(|_| InstantaneousPeriod {
         period: Vec::new(),

@@ -550,6 +550,22 @@ fn elastic_distance_from_srsf(
 /// A NaN or infinite value in a curve makes the distances of this curve NaN; a grid that is not
 /// finite and strictly increasing with one point per column (at least 2), a negative `lambda` or a
 /// NaN band make every distance NaN. [`try_elastic_self_distance_matrix`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::elastic_self_distance_matrix;
+/// use fdars_core::FdMatrix;
+///
+/// // The lines t, 4t and 9t have the SRSFs 1, 2 and 3.
+/// let t: Vec<f64> = (0..51).map(|j| j as f64 / 50.0).collect();
+/// let values = t.iter().flat_map(|&t| [t, 4.0 * t, 9.0 * t]).collect();
+/// let data = FdMatrix::from_column_major(values, 3, 51).unwrap();
+/// let d = elastic_self_distance_matrix(&data, &t, 0.0);
+/// assert!((d[(0, 1)] - 1.0).abs() < 1e-6 && (d[(0, 2)] - 2.0).abs() < 1e-6);
+/// assert_eq!(d[(2, 0)], d[(0, 2)]);
+/// assert_eq!(d[(1, 1)], 0.0);
+/// ```
 pub fn elastic_self_distance_matrix(data: &FdMatrix, argvals: &[f64], lambda: f64) -> FdMatrix {
     elastic_self_distance_matrix_with_band(data, argvals, lambda, None)
 }
@@ -916,6 +932,22 @@ fn cross_distance_matrix_impl(
 /// Compute the amplitude distance between two curves (= elastic distance after alignment).
 ///
 /// Input that [`try_amplitude_distance`] rejects gives NaN.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::amplitude_distance;
+///
+/// let t: Vec<f64> = (0..101).map(|j| j as f64 / 100.0).collect();
+/// let bump = |c: f64| -> Vec<f64> { t.iter().map(|t| (-((t - c) / 0.1).powi(2)).exp()).collect() };
+/// let higher: Vec<f64> = bump(0.4).iter().map(|f| 4.0 * f).collect();
+/// // A shifted peak has the same amplitude, one that is 4 times as high has not.
+/// let shifted = amplitude_distance(&bump(0.4), &bump(0.5), &t, 0.0);
+/// let scaled = amplitude_distance(&bump(0.4), &higher, &t, 0.0);
+/// assert!(shifted < 0.15);
+/// // The SRSF is twice as large, so the distance is its norm, the root of the total variation 2.
+/// assert!((scaled - 2.0_f64.sqrt()).abs() < 0.02);
+/// ```
 pub fn amplitude_distance(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) -> f64 {
     elastic_distance(f1, f2, argvals, lambda)
 }
@@ -936,6 +968,23 @@ pub fn try_amplitude_distance(
 /// Compute the phase distance between two curves (geodesic distance of optimal warp from identity).
 ///
 /// Input that [`try_phase_distance_pair`] rejects gives NaN.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::phase_distance_pair;
+///
+/// let t: Vec<f64> = (0..101).map(|j| j as f64 / 100.0).collect();
+/// // Another height is no phase.
+/// let f: Vec<f64> = t.iter().map(|t| (6.0 * t).sin()).collect();
+/// let higher: Vec<f64> = f.iter().map(|f| 4.0 * f).collect();
+/// assert!(phase_distance_pair(&f, &higher, &t, 0.0) < 1e-6);
+/// // Another position of a peak is.
+/// let bump = |c: f64| -> Vec<f64> { t.iter().map(|t| (-((t - c) / 0.1).powi(2)).exp()).collect() };
+/// let near = phase_distance_pair(&bump(0.4), &bump(0.45), &t, 0.0);
+/// let far = phase_distance_pair(&bump(0.4), &bump(0.6), &t, 0.0);
+/// assert!(0.05 < near && near < far);
+/// ```
 pub fn phase_distance_pair(f1: &[f64], f2: &[f64], argvals: &[f64], lambda: f64) -> f64 {
     try_phase_distance_pair(f1, f2, argvals, lambda).unwrap_or(f64::NAN)
 }

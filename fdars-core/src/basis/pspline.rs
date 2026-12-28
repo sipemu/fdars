@@ -324,6 +324,23 @@ pub fn try_pspline_evaluate(
 /// The P-spline fit result with optimal lambda, or `None` if all
 /// lambda values produce invalid fits or the input is invalid (see [`pspline_fit`]).
 /// [`try_pspline_fit_gcv`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::basis::pspline_fit_gcv;
+/// use fdars_core::FdMatrix;
+///
+/// let t: Vec<f64> = (0..41).map(|j| j as f64 / 40.0).collect();
+/// // sin(6t) with an alternating error of 0.1.
+/// let truth: Vec<f64> = t.iter().map(|t| (6.0 * t).sin()).collect();
+/// let noisy = truth.iter().enumerate().map(|(j, f)| f + 0.1 * (-1.0_f64).powi(j as i32)).collect();
+/// let data = FdMatrix::from_column_major(noisy, 1, 41).unwrap();
+/// let fit = pspline_fit_gcv(&data, &t, 15, 2).unwrap();
+/// // Most of the error is gone.
+/// let fitted = fit.fitted.row(0);
+/// assert!((3..38).all(|j| (fitted[j] - truth[j]).abs() < 0.05));
+/// ```
 #[must_use]
 pub fn pspline_fit_gcv(
     data: &FdMatrix,

@@ -74,6 +74,22 @@ pub struct PartialMatchResult {
 /// Returns [`FdarError::InvalidParameter`] if `min_span` is not in (0, 1].
 /// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
 /// increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{elastic_partial_match, PartialMatchConfig};
+///
+/// // The template is the part of the target between 0.4 and 0.8.
+/// let t: Vec<f64> = (0..51).map(|j| j as f64 / 50.0).collect();
+/// let target: Vec<f64> = t.iter().map(|t| (9.0 * t * t).sin() + t).collect();
+/// // By default a match has to span half of the target.
+/// let mut config = PartialMatchConfig::default();
+/// config.min_span = 0.4;
+/// let r = elastic_partial_match(&target[20..41], &target, &t[20..41], &t, &config).unwrap();
+/// assert_eq!((r.start_index, r.end_index), (20, 40));
+/// assert!(r.distance < 1e-6);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_partial_match(
     template: &[f64],

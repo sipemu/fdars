@@ -828,6 +828,33 @@ impl FuzzyCmeansResult {
 /// * [`FdarError::InvalidParameter`] if `argvals` is not increasing or
 ///   repeats a point so that it has no valid integration weights, a value is NaN or infinite,
 ///   or `k` or `fuzziness` is out of range.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::clustering::fuzzy_cmeans_fd;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Two groups of 10 curves around sin(2 pi t) and sin(2 pi t) + 2.
+/// let t: Vec<f64> = (0..31).map(|j| j as f64 / 30.0).collect();
+/// let mut data = FdMatrix::zeros(20, 31);
+/// for i in 0..20 {
+///     let (a, b) = (0.3 * (1.7 * i as f64).sin(), 0.3 * (2.9 * i as f64).cos());
+///     for j in 0..31 {
+///         let level = if i < 10 { 0.0 } else { 2.0 };
+///         data[(i, j)] = level + a + (1.0 + b) * (TAU * t[j]).sin();
+///     }
+/// }
+/// let r = fuzzy_cmeans_fd(&data, &t, 2, 2.0, 100, 1e-6, 42).unwrap();
+/// assert!(r.converged);
+/// // The memberships of a curve add up to 1, and each group belongs to one of the clusters.
+/// let c = usize::from(r.membership[(0, 1)] > 0.5);
+/// for i in 0..20 {
+///     assert!((r.membership[(i, 0)] + r.membership[(i, 1)] - 1.0).abs() < 1e-12);
+///     assert!(r.membership[(i, if i < 10 { c } else { 1 - c })] > 0.8);
+/// }
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fuzzy_cmeans_fd(
     data: &FdMatrix,
@@ -1231,6 +1258,21 @@ fn silhouette_from_distances_core(
 /// increasing grid with one point per column or repeats a point so that it has no valid integration weights, `data` has a NaN or infinite value, or `cluster`
 /// has the wrong length or a label that is not smaller than the number of observations.
 /// [`try_calinski_harabasz`] returns an error for empty `data` and instead of NaN.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::clustering::calinski_harabasz;
+/// use fdars_core::FdMatrix;
+///
+/// // Constant curves 0, 1, 5 and 7. Between the clusters 30.25, within 2.5, n - k = 2.
+/// let t = [0.0, 0.5, 1.0];
+/// let data = FdMatrix::from_column_major([0.0, 1.0, 5.0, 7.0].repeat(3), 4, 3).unwrap();
+/// assert!((calinski_harabasz(&data, &t, &[0, 0, 1, 1]) - 24.2).abs() < 1e-9);
+/// // Other numbers for the clusters do not matter, a worse clustering does.
+/// assert!((calinski_harabasz(&data, &t, &[3, 3, 1, 1]) - 24.2).abs() < 1e-9);
+/// assert!(calinski_harabasz(&data, &t, &[0, 1, 0, 1]) < 1.0);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn calinski_harabasz(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> f64 {
     if data.is_empty() {

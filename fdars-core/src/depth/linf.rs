@@ -79,6 +79,21 @@ pub(crate) fn linfinity_depth_1d(
 ///
 /// The 2D path never diverged from the 1D one, so both [`Dim`] arms forward to
 /// `linfinity_depth_1d`. The `dim` argument makes caller intent explicit.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::linfinity_depth;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // Constant curves 0, 1, 2, 3 and 9.
+/// let data = FdMatrix::from_column_major([0.0, 1.0, 2.0, 3.0, 9.0].repeat(4), 5, 4).unwrap();
+/// let depth = linfinity_depth(&data, &data, Dim::One).unwrap();
+/// // 1 / (1 + mean distance to the curves), for example (2 + 1 + 0 + 1 + 7) / 5 for the third.
+/// for (d, expected) in depth.iter().zip([1.0 / 4.0, 1.0 / 3.4, 1.0 / 3.2, 1.0 / 3.4, 1.0 / 7.0]) {
+///     assert!((d - expected).abs() < 1e-12);
+/// }
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn linfinity_depth(
     data_obj: &FdMatrix,

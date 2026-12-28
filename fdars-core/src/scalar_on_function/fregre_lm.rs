@@ -349,6 +349,31 @@ fn oof_fold_predict(
 /// `data`, `y` or `scalar_covariates` have NaN or infinite values.
 /// Returns [`FdarError::ComputationFailed`] if no candidate K value produces a
 /// valid CV error across all folds.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::scalar_on_function::fregre_cv;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Curves a sin(2 pi t) + b cos(2 pi t) and responses 2a - b, plus an alternating error of 0.05.
+/// let n = 30;
+/// let a: Vec<f64> = (0..n).map(|i| (1.3 * i as f64).sin()).collect();
+/// let b: Vec<f64> = (0..n).map(|i| 0.5 * (2.1 * i as f64).cos()).collect();
+/// let mut data = FdMatrix::zeros(n, 41);
+/// for i in 0..n {
+///     for j in 0..41 {
+///         let (sin, cos) = (TAU * j as f64 / 40.0).sin_cos();
+///         data[(i, j)] = a[i] * sin + b[i] * cos;
+///     }
+/// }
+/// let y: Vec<f64> = (0..n).map(|i| 2.0 * a[i] - b[i] + 0.05 * (-1.0_f64).powi(i as i32)).collect();
+/// let r = fregre_cv(&data, &y, None, 1, 2, 5).unwrap();
+/// // Both components are needed. The error with two is about that of the responses, 0.05^2.
+/// assert_eq!(r.optimal_k, 2);
+/// assert!(r.cv_errors[0] > 0.02 && r.min_cv_error < 0.005);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fregre_cv(
     data: &FdMatrix,

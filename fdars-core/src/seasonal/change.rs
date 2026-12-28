@@ -170,6 +170,28 @@ fn no_timing() -> PeakTimingResult {
 /// * `threshold` - SS threshold for seasonal/non-seasonal (e.g., 0.3)
 /// * `window_size` - Window size for local strength estimation
 /// * `min_duration` - Minimum duration to confirm a change
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::{detect_seasonality_changes, ChangeType};
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // A sine with the period 2.5 that starts at t = 20, after a weak one with the period 0.5.
+/// let t: Vec<f64> = (0..320).map(|j| j as f64 / 8.0).collect();
+/// let x = t
+///     .iter()
+///     .map(|t| if *t < 20.0 { 0.1 * (TAU * t / 0.5).sin() } else { (TAU * t / 2.5).sin() })
+///     .collect();
+/// let data = FdMatrix::from_column_major(x, 1, 320).unwrap();
+/// // Windows of two periods; a change has to last for one period.
+/// let r = detect_seasonality_changes(&data, &t, 2.5, 0.5, 5.0, 2.5);
+/// assert_eq!(r.change_points.len(), 1);
+/// assert_eq!(r.change_points[0].change_type, ChangeType::Onset);
+/// // The time is known up to half a window.
+/// assert!((r.change_points[0].time - 20.0).abs() < 2.5);
+/// ```
 pub fn detect_seasonality_changes(
     data: &FdMatrix,
     argvals: &[f64],
@@ -265,6 +287,23 @@ fn compute_detect_seasonality_changes(
 ///
 /// # Returns
 /// `AmplitudeModulationResult` containing detection results and diagnostics
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::{detect_amplitude_modulation, ModulationType};
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // A sine with the period 2.5 whose amplitude grows from 0.2 to 1.2.
+/// let t: Vec<f64> = (0..160).map(|j| j as f64 / 8.0).collect();
+/// let x = t.iter().map(|t| (0.2 + t / 20.0) * (TAU * t / 2.5).sin()).collect();
+/// let data = FdMatrix::from_column_major(x, 1, 160).unwrap();
+/// let r = detect_amplitude_modulation(&data, &t, 2.5, 0.15, 0.3);
+/// assert!(r.is_seasonal && r.has_modulation);
+/// assert_eq!(r.modulation_type, ModulationType::Emerging);
+/// assert!(r.amplitude_trend > 0.5);
+/// ```
 pub fn detect_amplitude_modulation(
     data: &FdMatrix,
     argvals: &[f64],
@@ -763,6 +802,23 @@ fn compute_analyze_peak_timing(
 ///
 /// # Returns
 /// Seasonality classification with type and diagnostics
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::seasonal::{classify_seasonality, SeasonalType};
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // 8 periods of length 2.5, with 20 points each.
+/// let t: Vec<f64> = (0..160).map(|j| j as f64 / 8.0).collect();
+/// let x: Vec<f64> = t.iter().map(|t| 3.0 + (TAU * t / 2.5).sin()).collect();
+/// let data = FdMatrix::from_column_major(x, 1, 160).unwrap();
+/// let r = classify_seasonality(&data, &t, 2.5, None, None);
+/// assert!(r.is_seasonal && r.has_stable_timing);
+/// assert_eq!(r.classification, SeasonalType::StableSeasonal);
+/// assert!(r.weak_seasons.is_empty());
+/// ```
 pub fn classify_seasonality(
     data: &FdMatrix,
     argvals: &[f64],

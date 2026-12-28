@@ -40,6 +40,33 @@ pub struct VifResult {
 /// # Errors
 ///
 /// See [`crate::explain_generic::generic_vif`] for error conditions.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::fpc_vif;
+/// use fdars_core::scalar_on_function::fregre_lm;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Curves a sin(2 pi t) + b cos(2 pi t) and responses 2a - b, plus an alternating error of 0.05.
+/// let n = 30;
+/// let a: Vec<f64> = (0..n).map(|i| (1.3 * i as f64).sin()).collect();
+/// let b: Vec<f64> = (0..n).map(|i| 0.5 * (2.1 * i as f64).cos()).collect();
+/// let mut data = FdMatrix::zeros(n, 41);
+/// for i in 0..n {
+///     for j in 0..41 {
+///         let (sin, cos) = (TAU * j as f64 / 40.0).sin_cos();
+///         data[(i, j)] = a[i] * sin + b[i] * cos;
+///     }
+/// }
+/// let y: Vec<f64> = (0..n).map(|i| 2.0 * a[i] - b[i] + 0.05 * (-1.0_f64).powi(i as i32)).collect();
+/// let fit = fregre_lm(&data, &y, None, 2).unwrap();
+/// let r = fpc_vif(&fit, &data, None).unwrap();
+/// // The scores of the training curves are uncorrelated.
+/// assert_eq!(r.vif.len(), 2);
+/// assert!(r.vif.iter().all(|v| (v - 1.0).abs() < 1e-9));
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fpc_vif(
     fit: &FregreLmResult,
@@ -199,6 +226,36 @@ pub struct InfluenceDiagnostics {
 /// and one column per covariate of the fit, or is `None` for a fit with covariates.
 /// Returns [`FdarError::InvalidDimension`] or [`FdarError::InvalidParameter`] if `data` and
 /// `scalar_covariates` are not those of the training curves, in the same order.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::influence_diagnostics;
+/// use fdars_core::scalar_on_function::fregre_lm;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Curves a sin(2 pi t) + b cos(2 pi t) and responses 2a - b, plus an alternating error of 0.05.
+/// let n = 30;
+/// let a: Vec<f64> = (0..n).map(|i| (1.3 * i as f64).sin()).collect();
+/// let b: Vec<f64> = (0..n).map(|i| 0.5 * (2.1 * i as f64).cos()).collect();
+/// let mut data = FdMatrix::zeros(n, 41);
+/// for i in 0..n {
+///     for j in 0..41 {
+///         let (sin, cos) = (TAU * j as f64 / 40.0).sin_cos();
+///         data[(i, j)] = a[i] * sin + b[i] * cos;
+///     }
+/// }
+/// let mut y: Vec<f64> = (0..n).map(|i| 2.0 * a[i] - b[i] + 0.05 * (-1.0_f64).powi(i as i32)).collect();
+/// // One wrong response.
+/// y[7] += 3.0;
+/// let fit = fregre_lm(&data, &y, None, 2).unwrap();
+/// let r = influence_diagnostics(&fit, &data, None).unwrap();
+/// // It has the largest Cook's distance.
+/// assert!((0..n).all(|i| r.cooks_distance[i] <= r.cooks_distance[7]));
+/// // The leverages add up to the number of coefficients: the intercept and two components.
+/// assert!((r.leverage.iter().sum::<f64>() - 3.0).abs() < 1e-9);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn influence_diagnostics(
     fit: &FregreLmResult,
@@ -304,6 +361,36 @@ pub struct DfbetasDffitsResult {
 /// and one column per covariate of the fit, or is `None` for a fit with covariates.
 /// Returns [`FdarError::InvalidDimension`] or [`FdarError::InvalidParameter`] if `data` and
 /// `scalar_covariates` are not those of the training curves, in the same order.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::dfbetas_dffits;
+/// use fdars_core::scalar_on_function::fregre_lm;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Curves a sin(2 pi t) + b cos(2 pi t) and responses 2a - b, plus an alternating error of 0.05.
+/// let n = 30;
+/// let a: Vec<f64> = (0..n).map(|i| (1.3 * i as f64).sin()).collect();
+/// let b: Vec<f64> = (0..n).map(|i| 0.5 * (2.1 * i as f64).cos()).collect();
+/// let mut data = FdMatrix::zeros(n, 41);
+/// for i in 0..n {
+///     for j in 0..41 {
+///         let (sin, cos) = (TAU * j as f64 / 40.0).sin_cos();
+///         data[(i, j)] = a[i] * sin + b[i] * cos;
+///     }
+/// }
+/// let mut y: Vec<f64> = (0..n).map(|i| 2.0 * a[i] - b[i] + 0.05 * (-1.0_f64).powi(i as i32)).collect();
+/// // One wrong response.
+/// y[7] += 3.0;
+/// let fit = fregre_lm(&data, &y, None, 2).unwrap();
+/// let r = dfbetas_dffits(&fit, &data, None).unwrap();
+/// // Only this curve is above the cutoff, which is 2 sqrt(p / n).
+/// assert!((r.dffits_cutoff - 2.0 * (3.0 / n as f64).sqrt()).abs() < 1e-12);
+/// let above: Vec<usize> = (0..n).filter(|&i| r.dffits[i].abs() > r.dffits_cutoff).collect();
+/// assert_eq!(above, [7]);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn dfbetas_dffits(
     fit: &FregreLmResult,
@@ -474,6 +561,38 @@ pub struct PredictionIntervalResult {
 /// Returns [`FdarError::ComputationFailed`] if Cholesky factorization fails.
 /// Returns [`FdarError::InvalidDimension`] or [`FdarError::InvalidParameter`] if `train_data` and
 /// `train_scalar` are not those of the training curves, in the same order.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::prediction_intervals;
+/// use fdars_core::scalar_on_function::fregre_lm;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Curves a sin(2 pi t) + b cos(2 pi t) and responses 2a - b, plus an alternating error of 0.05.
+/// let n = 30;
+/// let a: Vec<f64> = (0..n).map(|i| (1.3 * i as f64).sin()).collect();
+/// let b: Vec<f64> = (0..n).map(|i| 0.5 * (2.1 * i as f64).cos()).collect();
+/// let mut data = FdMatrix::zeros(n, 41);
+/// for i in 0..n {
+///     for j in 0..41 {
+///         let (sin, cos) = (TAU * j as f64 / 40.0).sin_cos();
+///         data[(i, j)] = a[i] * sin + b[i] * cos;
+///     }
+/// }
+/// let y: Vec<f64> = (0..n).map(|i| 2.0 * a[i] - b[i] + 0.05 * (-1.0_f64).powi(i as i32)).collect();
+/// let fit = fregre_lm(&data, &y, None, 2).unwrap();
+/// let r = prediction_intervals(&fit, &data, None, &data, None, 0.95).unwrap();
+/// for i in 0..n {
+///     // The interval holds the response, and its half width is a t quantile times the standard error.
+///     assert!(r.lower[i] < y[i] && y[i] < r.upper[i]);
+///     let half_width = (r.upper[i] - r.lower[i]) / 2.0;
+///     assert!((half_width - r.t_critical * r.prediction_se[i]).abs() < 1e-12);
+/// }
+/// // 0.975 quantile of the t distribution with 30 - 3 degrees of freedom.
+/// assert!((r.t_critical - 2.0518).abs() < 1e-3);
+/// ```
 #[must_use = "prediction result should not be discarded"]
 pub fn prediction_intervals(
     fit: &FregreLmResult,
@@ -712,6 +831,34 @@ pub struct LooCvResult {
 /// Returns [`FdarError::InvalidDimension`] or [`FdarError::InvalidParameter`] if `data` and
 /// `scalar_covariates` are not those of the training curves, in the same order,
 /// or `y` is not their response.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::loo_cv_press;
+/// use fdars_core::scalar_on_function::fregre_lm;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Curves a sin(2 pi t) + b cos(2 pi t) and responses 2a - b, plus an alternating error of 0.05.
+/// let n = 30;
+/// let a: Vec<f64> = (0..n).map(|i| (1.3 * i as f64).sin()).collect();
+/// let b: Vec<f64> = (0..n).map(|i| 0.5 * (2.1 * i as f64).cos()).collect();
+/// let mut data = FdMatrix::zeros(n, 41);
+/// for i in 0..n {
+///     for j in 0..41 {
+///         let (sin, cos) = (TAU * j as f64 / 40.0).sin_cos();
+///         data[(i, j)] = a[i] * sin + b[i] * cos;
+///     }
+/// }
+/// let y: Vec<f64> = (0..n).map(|i| 2.0 * a[i] - b[i] + 0.05 * (-1.0_f64).powi(i as i32)).collect();
+/// let fit = fregre_lm(&data, &y, None, 2).unwrap();
+/// let r = loo_cv_press(&fit, &data, &y, None).unwrap();
+/// // Each residual without the curve itself is larger than the one with it.
+/// assert!((0..n).all(|i| r.loo_residuals[i].abs() > fit.residuals[i].abs()));
+/// assert!((r.press - r.loo_residuals.iter().map(|e| e * e).sum::<f64>()).abs() < 1e-12);
+/// assert!(r.loo_r_squared > 0.99 && r.loo_r_squared < fit.r_squared);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn loo_cv_press(
     fit: &FregreLmResult,

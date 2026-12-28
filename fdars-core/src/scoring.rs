@@ -85,6 +85,19 @@ pub fn functional_mae(
 ///
 /// - [`FdarError::InvalidDimension`] if shapes of `y_true`, `y_pred`, or `argvals`
 ///   are inconsistent or `n < 1` / `m < 2`.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::scoring::functional_mse;
+/// use fdars_core::FdMatrix;
+///
+/// // Predictions that are off by 1 and by 3 on [0, 2]: the mean of 1 * 2 and 9 * 2.
+/// let t = [0.0, 0.5, 1.0, 1.5, 2.0];
+/// let truth = FdMatrix::zeros(2, 5);
+/// let predicted = FdMatrix::from_column_major([1.0, 3.0].repeat(5), 2, 5).unwrap();
+/// assert!((functional_mse(&truth, &predicted, &t).unwrap() - 10.0).abs() < 1e-12);
+/// ```
 pub fn functional_mse(
     y_true: &FdMatrix,
     y_pred: &FdMatrix,

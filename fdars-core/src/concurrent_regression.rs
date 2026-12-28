@@ -242,6 +242,26 @@ fn compute_concurrent_fitted(
 /// diagonal of each column's normal equations to prevent numerical blow-up
 /// when predictors are collinear at a grid point. For a predictor with a standard deviation below 0.1
 /// it is multiplied by the variance, so that the fit does not depend on the units of small predictors.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::concurrent_regression::concurrent_regression;
+/// use fdars_core::FdMatrix;
+///
+/// // y(t) = 1 + 2 x(t) at each time.
+/// let mut x = FdMatrix::zeros(10, 21);
+/// let mut y = FdMatrix::zeros(10, 21);
+/// for i in 0..10 {
+///     for j in 0..21 {
+///         x[(i, j)] = (1.3 * i as f64 + 0.1 * j as f64).sin();
+///         y[(i, j)] = 1.0 + 2.0 * x[(i, j)];
+///     }
+/// }
+/// let fit = concurrent_regression(&y, &[x], None, 0.2, "gaussian").unwrap();
+/// assert!(fit.intercept.iter().all(|b| (b - 1.0).abs() < 1e-9));
+/// assert!(fit.beta_curve.as_slice().iter().all(|b| (b - 2.0).abs() < 1e-9));
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn concurrent_regression(
     response: &FdMatrix,

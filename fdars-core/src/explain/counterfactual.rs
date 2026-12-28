@@ -56,6 +56,38 @@ pub struct CounterfactualResult {
 /// Returns [`FdarError::InvalidDimension`] if `scalar_covariates` is given and does not have one
 /// row per curve and one column per covariate of the fit, or is `None` for a fit with covariates
 /// and another curve than the training curve.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::counterfactual_regression;
+/// use fdars_core::scalar_on_function::{fregre_lm, predict_fregre_lm};
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Curves a sin(2 pi t) + b cos(2 pi t) and responses 2a - b, plus an alternating error of 0.05.
+/// let n = 30;
+/// let a: Vec<f64> = (0..n).map(|i| (1.3 * i as f64).sin()).collect();
+/// let b: Vec<f64> = (0..n).map(|i| 0.5 * (2.1 * i as f64).cos()).collect();
+/// let mut data = FdMatrix::zeros(n, 41);
+/// for i in 0..n {
+///     for j in 0..41 {
+///         let (sin, cos) = (TAU * j as f64 / 40.0).sin_cos();
+///         data[(i, j)] = a[i] * sin + b[i] * cos;
+///     }
+/// }
+/// let y: Vec<f64> = (0..n).map(|i| 2.0 * a[i] - b[i] + 0.05 * (-1.0_f64).powi(i as i32)).collect();
+/// let fit = fregre_lm(&data, &y, None, 2).unwrap();
+/// // What would the first curve have to look like for a prediction of 5?
+/// let r = counterfactual_regression(&fit, &data, None, 0, 5.0).unwrap();
+/// assert!(r.found && (r.counterfactual_prediction - 5.0).abs() < 1e-9);
+/// // The model agrees.
+/// let mut changed = data.select_rows(&[0]);
+/// for j in 0..41 {
+///     changed[(0, j)] += r.delta_function[j];
+/// }
+/// assert!((predict_fregre_lm(&fit, &changed, None)[0] - 5.0).abs() < 1e-9);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn counterfactual_regression(
     fit: &FregreLmResult,

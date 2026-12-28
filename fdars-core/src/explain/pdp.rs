@@ -258,6 +258,35 @@ pub struct BetaDecomposition {
 ///
 /// Returns [`FdarError::InvalidParameter`] if `fit.ncomp` is zero.
 /// Returns [`FdarError::InvalidDimension`] if `fit.fpca.mean` has zero length.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::beta_decomposition;
+/// use fdars_core::scalar_on_function::fregre_lm;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Curves a sin(2 pi t) + b cos(2 pi t) and responses 2a - b, plus an alternating error of 0.05.
+/// let n = 30;
+/// let a: Vec<f64> = (0..n).map(|i| (1.3 * i as f64).sin()).collect();
+/// let b: Vec<f64> = (0..n).map(|i| 0.5 * (2.1 * i as f64).cos()).collect();
+/// let mut data = FdMatrix::zeros(n, 41);
+/// for i in 0..n {
+///     for j in 0..41 {
+///         let (sin, cos) = (TAU * j as f64 / 40.0).sin_cos();
+///         data[(i, j)] = a[i] * sin + b[i] * cos;
+///     }
+/// }
+/// let y: Vec<f64> = (0..n).map(|i| 2.0 * a[i] - b[i] + 0.05 * (-1.0_f64).powi(i as i32)).collect();
+/// let fit = fregre_lm(&data, &y, None, 2).unwrap();
+/// let r = beta_decomposition(&fit).unwrap();
+/// // The parts add up to the coefficient function.
+/// for j in 0..41 {
+///     assert!((r.components[0][j] + r.components[1][j] - fit.beta_t[j]).abs() < 1e-12);
+/// }
+/// assert!((r.variance_proportion.iter().sum::<f64>() - 1.0).abs() < 1e-12);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn beta_decomposition(fit: &FregreLmResult) -> Result<BetaDecomposition, FdarError> {
     let ncomp = fit.ncomp;

@@ -14,7 +14,8 @@ use crate::scalar_on_function::{FregreLmResult, FunctionalLogisticResult};
 pub struct AleResult {
     /// Bin midpoints (length n_bins_actual).
     pub bin_midpoints: Vec<f64>,
-    /// ALE values centered to mean zero (length n_bins_actual).
+    /// ALE values centered to mean zero (length n_bins_actual). Value `b` is the effect accumulated up to the
+    /// **upper edge** of bin `b`, `bin_edges[b + 1]`, not up to its midpoint. Plot it there.
     pub ale_values: Vec<f64>,
     /// Bin edges (length n_bins_actual + 1).
     pub bin_edges: Vec<f64>,
@@ -32,6 +33,34 @@ pub struct AleResult {
 /// # Errors
 ///
 /// See [`crate::explain_generic::generic_ale`] for error conditions.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::fpc_ale;
+/// use fdars_core::scalar_on_function::fregre_lm;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Curves a sin(2 pi t) + b cos(2 pi t) and responses 2a - b, plus an alternating error of 0.05.
+/// let n = 30;
+/// let a: Vec<f64> = (0..n).map(|i| (1.3 * i as f64).sin()).collect();
+/// let b: Vec<f64> = (0..n).map(|i| 0.5 * (2.1 * i as f64).cos()).collect();
+/// let mut data = FdMatrix::zeros(n, 41);
+/// for i in 0..n {
+///     for j in 0..41 {
+///         let (sin, cos) = (TAU * j as f64 / 40.0).sin_cos();
+///         data[(i, j)] = a[i] * sin + b[i] * cos;
+///     }
+/// }
+/// let y: Vec<f64> = (0..n).map(|i| 2.0 * a[i] - b[i] + 0.05 * (-1.0_f64).powi(i as i32)).collect();
+/// let fit = fregre_lm(&data, &y, None, 2).unwrap();
+/// let r = fpc_ale(&fit, &data, None, 0, 5).unwrap();
+/// // The effect of a score in a linear model is a line, whose slope is the coefficient. The values
+/// // belong to the upper edges of the bins.
+/// let slope = (r.ale_values[4] - r.ale_values[0]) / (r.bin_edges[5] - r.bin_edges[1]);
+/// assert!((slope - fit.coefficients[1]).abs() < 1e-9);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fpc_ale(
     fit: &FregreLmResult,
@@ -84,6 +113,34 @@ pub struct LimeResult {
 /// # Errors
 ///
 /// See [`crate::explain_generic::generic_lime`] for error conditions.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::lime_explanation;
+/// use fdars_core::scalar_on_function::fregre_lm;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Curves a sin(2 pi t) + b cos(2 pi t) and responses 2a - b, plus an alternating error of 0.05.
+/// let n = 30;
+/// let a: Vec<f64> = (0..n).map(|i| (1.3 * i as f64).sin()).collect();
+/// let b: Vec<f64> = (0..n).map(|i| 0.5 * (2.1 * i as f64).cos()).collect();
+/// let mut data = FdMatrix::zeros(n, 41);
+/// for i in 0..n {
+///     for j in 0..41 {
+///         let (sin, cos) = (TAU * j as f64 / 40.0).sin_cos();
+///         data[(i, j)] = a[i] * sin + b[i] * cos;
+///     }
+/// }
+/// let y: Vec<f64> = (0..n).map(|i| 2.0 * a[i] - b[i] + 0.05 * (-1.0_f64).powi(i as i32)).collect();
+/// let fit = fregre_lm(&data, &y, None, 2).unwrap();
+/// let r = lime_explanation(&fit, &data, None, 0, 500, 1.0, 42).unwrap();
+/// // The local model of a linear model is the model itself.
+/// assert!((r.attributions[0] - fit.coefficients[1]).abs() < 1e-6);
+/// assert!((r.attributions[1] - fit.coefficients[2]).abs() < 1e-6);
+/// assert!(r.local_r_squared > 0.999);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn lime_explanation(
     fit: &FregreLmResult,

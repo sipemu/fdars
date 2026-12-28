@@ -423,6 +423,29 @@ pub struct PointwiseImportanceResult {
 /// Returns [`FdarError::InvalidParameter`] if `fit.ncomp` is zero.
 /// Returns [`FdarError::InvalidDimension`] if the rotation matrix has zero rows
 /// or the scores matrix has fewer than 2 rows.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::explain::pointwise_importance;
+/// use fdars_core::scalar_on_function::fregre_lm;
+/// use fdars_core::FdMatrix;
+///
+/// // The curves differ only between 0.25 and 0.75, and the responses follow the height there.
+/// let n = 20;
+/// let mut data = FdMatrix::zeros(n, 41);
+/// let mut y = vec![0.0; n];
+/// for i in 0..n {
+///     y[i] = (1.3 * i as f64).sin();
+///     for j in 11..30 {
+///         data[(i, j)] = y[i];
+///     }
+/// }
+/// let fit = fregre_lm(&data, &y, None, 1).unwrap();
+/// let r = pointwise_importance(&fit).unwrap();
+/// assert!(r.importance[..11].iter().chain(&r.importance[30..]).all(|v| v.abs() < 1e-12));
+/// assert!((r.importance_normalized[11..30].iter().sum::<f64>() - 1.0).abs() < 1e-12);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn pointwise_importance(fit: &FregreLmResult) -> Result<PointwiseImportanceResult, FdarError> {
     let ncomp = fit.ncomp;

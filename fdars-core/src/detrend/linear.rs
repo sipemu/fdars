@@ -20,6 +20,23 @@ use super::{check_grid, mark_bad_curves, TrendResult};
 ///
 /// # Returns
 /// TrendResult with trend, detrended data, and coefficients (intercept, slope)
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::detrend::detrend_linear;
+/// use fdars_core::FdMatrix;
+///
+/// // 3 + 2t plus a part that is 1, -2, 1 and has no linear trend.
+/// let t = [0.0, 1.0, 2.0];
+/// let data = FdMatrix::from_column_major(vec![4.0, 3.0, 8.0], 1, 3).unwrap();
+/// let r = detrend_linear(&data, &t);
+/// for (j, rest) in [1.0, -2.0, 1.0].into_iter().enumerate() {
+///     assert!((r.detrended[(0, j)] - rest).abs() < 1e-12);
+///     assert!((r.trend[(0, j)] - (3.0 + 2.0 * t[j])).abs() < 1e-12);
+/// }
+/// assert!((r.rss[0] - 6.0).abs() < 1e-12);
+/// ```
 #[must_use = "returns the detrending result which should not be discarded"]
 pub fn detrend_linear(data: &FdMatrix, argvals: &[f64]) -> TrendResult {
     if check_grid(data, argvals, 2).is_err() {

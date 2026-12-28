@@ -139,6 +139,21 @@ fn depth_dispatch_n2(
 ///   two reference curves).
 /// - `InvalidParameter` if `RandomProjection { nproj: 0, .. }` is requested, or if `data`
 ///   contains NaN (for `RandomProjection`, `LInfinity` and `TotalVariation` also infinite values).
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{functional_depth, DepthMethod};
+/// use fdars_core::FdMatrix;
+///
+/// // Constant curves 0, 1, 2, 3 and 9.
+/// let data = FdMatrix::from_column_major([0.0, 1.0, 2.0, 3.0, 9.0].repeat(4), 5, 4).unwrap();
+/// for method in [DepthMethod::Band, DepthMethod::ModifiedBand, DepthMethod::Extremal] {
+///     let depth = functional_depth(&data, method).unwrap();
+///     // The curve in the middle is the deepest.
+///     assert!((0..5).all(|i| depth[i] <= depth[2]));
+/// }
+/// ```
 pub fn functional_depth(data: &FdMatrix, method: DepthMethod) -> Result<Vec<f64>, FdarError> {
     let (n, m) = (data.nrows(), data.ncols());
     if n == 0 || m == 0 {
@@ -290,6 +305,23 @@ fn boxplot_fences_and_outliers(
 /// - `InvalidDimension` if `data` is empty or has fewer than 2 curves.
 /// - `InvalidParameter` if `factor` is negative or not finite.
 /// - Propagates errors from [`functional_depth`].
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::depth::{functional_boxplot, DepthMethod};
+/// use fdars_core::FdMatrix;
+///
+/// // Constant curves 0, 1, ..., 8 and 40.
+/// let mut x: Vec<f64> = (0..9).map(f64::from).collect();
+/// x.push(40.0);
+/// let data = FdMatrix::from_column_major(x.repeat(5), 10, 5).unwrap();
+/// let r = functional_boxplot(&data, DepthMethod::ModifiedBand, 1.5).unwrap();
+/// assert_eq!(r.outliers, [9]);
+/// // The central region holds the deepest half of the curves.
+/// assert!(r.central_lower[0] >= 2.0 && r.central_upper[0] <= 7.0);
+/// assert!(r.central_lower[0] <= r.median[0] && r.median[0] <= r.central_upper[0]);
+/// ```
 pub fn functional_boxplot(
     data: &FdMatrix,
     method: DepthMethod,

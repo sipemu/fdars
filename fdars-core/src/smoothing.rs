@@ -653,6 +653,19 @@ pub(crate) fn solve_normal_equations(a: &mut [f64], b: &mut [f64], p: usize) -> 
 /// NaN or infinite. NaN in `y` gives NaN.
 /// Returns [`FdarError::ComputationFailed`] with the first point of `x_new` that has no observation
 /// in the window of a compact kernel ("epanechnikov", "tricube").
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::smoothing::local_polynomial;
+///
+/// // A local quadratic fit gives a parabola back, also between the points.
+/// let x: Vec<f64> = (0..21).map(|j| j as f64 / 20.0).collect();
+/// let y: Vec<f64> = x.iter().map(|x| 1.0 + 2.0 * x - 3.0 * x * x).collect();
+/// let fit = local_polynomial(&x, &y, &[0.0, 0.33], 0.2, 2, "gaussian").unwrap();
+/// assert!((fit[0] - 1.0).abs() < 1e-9);
+/// assert!((fit[1] - (1.0 + 0.66 - 3.0 * 0.33 * 0.33)).abs() < 1e-9);
+/// ```
 pub fn local_polynomial(
     x: &[f64],
     y: &[f64],

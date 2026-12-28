@@ -114,6 +114,32 @@ pub struct FmmTestResult {
 /// columns), or if `subject_ids.len()` does not match the number of rows.
 /// Returns [`FdarError::InvalidParameter`] if `ncomp` is zero.
 /// Returns [`FdarError::ComputationFailed`] if the underlying FPCA fails.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::famm::fmm;
+/// use fdars_core::FdMatrix;
+/// use std::f64::consts::TAU;
+///
+/// // Four curves of each of six subjects: 5 + u sin(2 pi t) with an effect u of the subject, plus a small error.
+/// let u = [-2.0, -1.0, -0.5, 0.5, 1.0, 2.0];
+/// let subjects: Vec<usize> = (0..24).map(|i| i / 4).collect();
+/// let mut data = FdMatrix::zeros(24, 41);
+/// for i in 0..24 {
+///     let e = 0.05 * (-1.0_f64).powi(i as i32);
+///     for j in 0..41 {
+///         data[(i, j)] = 5.0 + (u[subjects[i]] + e) * (TAU * j as f64 / 40.0).sin();
+///     }
+/// }
+/// let fit = fmm(&data, &subjects, None, 1).unwrap();
+/// assert_eq!(fit.n_subjects, 6);
+/// assert!(fit.mean_function.iter().all(|m| (m - 5.0).abs() < 1e-9));
+/// // The random effects are the curves of the subjects, here at t = 1/4.
+/// for s in 0..6 {
+///     assert!((fit.random_effects[(s, 10)] - u[s]).abs() < 0.02);
+/// }
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fmm(
     data: &FdMatrix,

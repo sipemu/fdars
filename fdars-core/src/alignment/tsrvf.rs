@@ -168,6 +168,24 @@ pub(super) fn parallel_transport_pole(
 /// [`TsrvfResult`] containing tangent vectors and associated metadata. `argvals` need not be evenly
 /// spaced: norms, transport and the smoothing of the aligned SRSFs use the time points. Input that
 /// [`try_tsrvf_transform`] rejects makes every value NaN, with `converged = false`.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::tsrvf_transform;
+/// use fdars_core::FdMatrix;
+///
+/// // The lines t, 4t and 9t have the SRSFs 1, 2 and 3.
+/// let t: Vec<f64> = (0..51).map(|j| j as f64 / 50.0).collect();
+/// let values = t.iter().flat_map(|&t| [t, 4.0 * t, 9.0 * t]).collect();
+/// let data = FdMatrix::from_column_major(values, 3, 51).unwrap();
+/// let r = tsrvf_transform(&data, &t, 10, 1e-4, 0.0);
+/// for (norm, expected) in r.srsf_norms.iter().zip([1.0, 2.0, 3.0]) {
+///     assert!((norm - expected).abs() < 1e-6);
+/// }
+/// // Scaled to norm 1 the three are the same, so there is nothing left in the tangent space.
+/// assert!(r.tangent_vectors.as_slice().iter().all(|v| v.abs() < 1e-6));
+/// ```
 pub fn tsrvf_transform(
     data: &FdMatrix,
     argvals: &[f64],

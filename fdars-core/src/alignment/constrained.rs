@@ -325,6 +325,19 @@ impl SegmentRbfgs<'_> {
 /// [`FdarError`] instead and gives the same result on valid input.
 /// `try_elastic_align_pair_constrained` is the candidate to replace this
 /// function at 1.0.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::elastic_align_pair_constrained;
+///
+/// let t: Vec<f64> = (0..101).map(|j| j as f64 / 100.0).collect();
+/// let bump = |c: f64| -> Vec<f64> { t.iter().map(|t| (-((t - c) / 0.1).powi(2)).exp()).collect() };
+/// // The peak at 0.4 of the first curve belongs to the peak at 0.6 of the second.
+/// let r = elastic_align_pair_constrained(&bump(0.4), &bump(0.6), &t, &[(0.4, 0.6)], 0.0);
+/// assert!((r.gamma[40] - 0.6).abs() < 1e-6);
+/// assert!((r.f_aligned[40] - 1.0).abs() < 1e-6);
+/// ```
 pub fn elastic_align_pair_constrained(
     f1: &[f64],
     f2: &[f64],

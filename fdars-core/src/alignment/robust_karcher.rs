@@ -90,6 +90,29 @@ pub struct RobustKarcherResult {
 /// or `n < 2`.
 /// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
 /// increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{karcher_mean, karcher_median, RobustKarcherConfig};
+/// use fdars_core::FdMatrix;
+///
+/// // Peaks of height 1 at different positions, and one of height 9.
+/// let t: Vec<f64> = (0..61).map(|j| j as f64 / 60.0).collect();
+/// let mut data = FdMatrix::zeros(6, 61);
+/// for i in 0..6 {
+///     let height = if i == 5 { 9.0 } else { 1.0 };
+///     for j in 0..61 {
+///         data[(i, j)] = height * (-((t[j] - 0.4 - 0.04 * i as f64) / 0.1).powi(2)).exp();
+///     }
+/// }
+/// let height = |f: &[f64]| f.iter().fold(0.0_f64, |a, &b| a.max(b));
+/// let median = karcher_median(&data, &t, &RobustKarcherConfig::default()).unwrap();
+/// let mean = karcher_mean(&data, &t, 20, 1e-3, 0.0);
+/// // The median keeps the height of the majority, the mean does not.
+/// assert!((height(&median.mean) - 1.0).abs() < 0.1);
+/// assert!(height(&mean.mean) > 1.5);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn karcher_median(
     data: &FdMatrix,
@@ -248,6 +271,30 @@ fn karcher_median_impl(
 /// Returns [`FdarError::InvalidParameter`] if `trim_fraction` is not in \[0, 1).
 /// Returns [`FdarError::InvalidParameter`] if a value is NaN or infinite or `argvals` is not strictly
 /// increasing.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::alignment::{robust_karcher_mean, RobustKarcherConfig};
+/// use fdars_core::FdMatrix;
+///
+/// // Peaks of height 1 at different positions, and one of height 9.
+/// let t: Vec<f64> = (0..61).map(|j| j as f64 / 60.0).collect();
+/// let mut data = FdMatrix::zeros(6, 61);
+/// for i in 0..6 {
+///     let height = if i == 5 { 9.0 } else { 1.0 };
+///     for j in 0..61 {
+///         data[(i, j)] = height * (-((t[j] - 0.4 - 0.04 * i as f64) / 0.1).powi(2)).exp();
+///     }
+/// }
+/// let mut config = RobustKarcherConfig::default();
+/// config.trim_fraction = 0.2;
+/// let robust = robust_karcher_mean(&data, &t, &config).unwrap();
+/// // The high peak is left out.
+/// assert_eq!(robust.weights[5], 0.0);
+/// let height = robust.mean.iter().fold(0.0_f64, |a, &b| a.max(b));
+/// assert!((height - 1.0).abs() < 0.05);
+/// ```
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn robust_karcher_mean(
     data: &FdMatrix,

@@ -78,6 +78,19 @@ fn check_hausdorff_grid(
 /// Grids that do not match the number of columns or are not finite
 /// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
 /// NaN. [`try_hausdorff_self`] returns an error instead.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::metric::hausdorff_self;
+/// use fdars_core::{Dim, FdMatrix};
+///
+/// // Constant curves 0, 1 and 3: the nearest point of another curve is the one above or below.
+/// let t: Vec<f64> = (0..11).map(|j| j as f64 / 10.0).collect();
+/// let data = FdMatrix::from_column_major([0.0, 1.0, 3.0].repeat(11), 3, 11).unwrap();
+/// let d = hausdorff_self(&data, &t, None, Dim::One);
+/// assert!((d[(0, 1)] - 1.0).abs() < 1e-12 && (d[(0, 2)] - 3.0).abs() < 1e-12);
+/// ```
 pub fn hausdorff_self(
     data: &FdMatrix,
     argvals: &[f64],
