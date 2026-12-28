@@ -5,7 +5,7 @@
 
 use crate::dim::Dim;
 use crate::error::FdarError;
-use crate::grid::{fpca_weights, validate_weight_grid};
+use crate::grid::{fpca_weights, validate_norm_grid, validate_weight_grid};
 use crate::matrix::FdMatrix;
 
 use super::checks::{check_user_weights, Distances};
@@ -46,7 +46,7 @@ fn finite_differences(data: &FdMatrix, argvals: &[f64], nderiv: usize) -> (FdMat
             let deriv: Vec<f64> = (0..new_len)
                 .map(|k| {
                     let dt = grid[k + 1] - grid[k];
-                    if dt.abs() < 1e-30 {
+                    if dt == 0.0 {
                         0.0
                     } else {
                         (curve[k + 1] - curve[k]) / dt
@@ -80,6 +80,9 @@ fn check_deriv(
     user_weights: &[f64],
 ) -> Result<(), FdarError> {
     let m = data.ncols();
+    if nderiv == 0 {
+        validate_norm_grid(argvals, m, "argvals")?;
+    }
     validate_weight_grid(argvals, m)?;
     if nderiv >= m {
         return Err(FdarError::InvalidParameter {
@@ -87,7 +90,29 @@ fn check_deriv(
             message: format!("must be smaller than the number of points {m}, got {nderiv}"),
         });
     }
+    if nderiv > 0 {
+        check_derivative_grid(argvals, nderiv)?;
+    }
     check_user_weights(user_weights, m - nderiv)
+}
+
+/// Require a grid on which the distance of the derivatives exists (GH #149).
+///
+/// The first difference at a repeated point is set to 0. This is one value of many, so the distance of first
+/// derivatives still converges as the grid gets finer. The next difference divides this jump by the step, and the
+/// distance grows without limit.
+fn check_derivative_grid(argvals: &[f64], nderiv: usize) -> Result<(), FdarError> {
+    if argvals.windows(2).all(|w| w[1] > w[0]) {
+        return Ok(());
+    }
+    if nderiv > 1 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "argvals",
+            message: format!("must not repeat a point for derivatives of order {nderiv}"),
+        });
+    }
+    let midpoints: Vec<f64> = argvals.windows(2).map(|w| 0.5 * (w[0] + w[1])).collect();
+    validate_norm_grid(&midpoints, midpoints.len(), "argvals")
 }
 
 /// Compute the derivative-based semimetric self-distance matrix.
@@ -220,8 +245,8 @@ pub(crate) fn deriv_cross_1d(
 ///
 /// Curves on different grids, `argvals` that are not an increasing grid of this length, `nderiv`
 /// not smaller than the number of points, or `user_weights` with a length other than 0 or
-/// `m - nderiv`
-/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// `m - nderiv` or a value that is negative, NaN or infinite make every distance NaN. So does a
+/// repeated point in `argvals` for `nderiv` above 1, and for 0 or 1 if it has no valid integration weights. A NaN or infinite value in a curve makes the distances of this curve
 /// NaN. [`try_deriv_self`] returns an error instead.
 pub fn deriv_self(
     data: &FdMatrix,
@@ -242,7 +267,8 @@ pub fn deriv_self(
 ///
 /// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
 /// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
-///   `argvals` is not increasing, or `nderiv` is not smaller than the number of points.
+///   `argvals` is not increasing or repeats a point as described there, `nderiv` is not smaller than the number of points, or a
+///   value of `user_weights` is negative, NaN or infinite.
 ///
 /// # Examples
 ///
@@ -282,8 +308,8 @@ pub fn try_deriv_self(
 ///
 /// Curves on different grids, `argvals` that are not an increasing grid of this length, `nderiv`
 /// not smaller than the number of points, or `user_weights` with a length other than 0 or
-/// `m - nderiv`
-/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// `m - nderiv` or a value that is negative, NaN or infinite make every distance NaN. So does a
+/// repeated point in `argvals` for `nderiv` above 1, and for 0 or 1 if it has no valid integration weights. A NaN or infinite value in a curve makes the distances of this curve
 /// NaN. [`try_deriv_cross`] returns an error instead.
 pub fn deriv_cross(
     data1: &FdMatrix,
@@ -310,7 +336,8 @@ pub fn deriv_cross(
 ///
 /// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
 /// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
-///   `argvals` is not increasing, or `nderiv` is not smaller than the number of points.
+///   `argvals` is not increasing or repeats a point as described there, `nderiv` is not smaller than the number of points, or a
+///   value of `user_weights` is negative, NaN or infinite.
 ///
 /// # Examples
 ///

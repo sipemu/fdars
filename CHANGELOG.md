@@ -32,6 +32,16 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Grids with tiny steps, repeated points, and weights and distances that are not valid** (GH #149). Results for other input keep their bits.
+  - **Results change: `gradient` and `try_gradient` on uneven grids with steps below 1e-12, and `iterative_shift_registration` there.** Such grids counted as even, because the limit was absolute: on [0, 1, 3, 4] times 1e-13 a line with the slope 2 had
+    the slopes 1, 3, 3, 1. The limit is now relative as well. `sobolev_least_squares_score` rejects uneven grids of any scale, and the template check of the exponential-family registration notices a different range of any scale.
+  - **New errors: `user_weights` that are negative, NaN or infinite** in `try_lp_self`, `try_lp_cross`, `try_deriv_self` and `try_deriv_cross`. The functions without `Result` give NaN. Distances were negative, NaN or infinite. For `p = f64::INFINITY` the weights are not
+    used and not checked. **`fregre_np_from_distances` rejects negative distances** between two observations.
+  - **New errors: grids that repeat a point so that it has no valid integration weights**, in `kmeans_fd`, `fuzzy_cmeans_fd`, their `predict`, `kcfc_cluster`, `try_silhouette_score`, `try_calinski_harabasz`, `try_l2_distance_matrix`, `try_hshift_self`, `try_hshift_cross`, `try_geometric_median`,
+    `try_normalize_with_argvals` with `CurveLp`, and the `deriv` distances of order 0. The functions without `Result` give NaN. K-means and `kcfc_cluster` put all curves into one cluster, the geometric median was another curve, and distances were NaN, infinite or too large. Grids where the repeated
+    point has a valid weight still work, for example a repeated last point of an even number of points. `kcfc_cluster` also rejects decreasing grids, which gave one cluster.
+  - **New errors: any repeated point for `deriv` distances of order 2 and above**, which grew without limit on finer grids (41 instead of 8.4 with 801 points). Order 1 converges to the right value and stays.
+  - **New error: a test curve with NaN in `elastic_conformal_anomaly`.** Its score was NaN; with 5 calibration curves it was not flagged, with 30 it was. `elastic_conformal_anomaly_full` was an error already. A NaN in a calibration curve has been an error since GH #169.
 - **Steep densities did not come back from the log-quantile-density transform** (GH #146).
   - **Results change: `inverse_lqd` if ψ changes by more than ln 2 between two quantiles.** Simpson's rule was used for values up to 1e20 at the ends of the quantile function. For a normal density with standard deviation 0.05
     and height 8 on [0, 1], the largest error after `lqd_transform` and `inverse_lqd` was about 7 with any number of points. It is now 0.67 with 201 points and quantiles, and 0.008 with 2001 and 20001. For an exponential density with rate 20

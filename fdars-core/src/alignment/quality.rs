@@ -606,7 +606,7 @@ pub fn sobolev_least_squares_score(
     let h = (argvals[m - 1] - argvals[0]) / (m - 1) as f64;
     let uniform = argvals
         .windows(2)
-        .all(|w| ((w[1] - w[0]) - h).abs() < 1e-9 * h.abs().max(1e-12));
+        .all(|w| ((w[1] - w[0]) - h).abs() < 1e-9 * h.abs());
     if !uniform {
         return Err(FdarError::InvalidParameter {
             parameter: "argvals",

@@ -1528,9 +1528,25 @@ fn gradient_nonuniform_interior(y: &[f64], t: &[f64], n: usize, g: &mut [f64]) {
     }
 }
 
+/// Whether all steps of `t` (at least 2 points) are equal up to rounding errors.
+///
+/// Besides the absolute limit of 1e-12, which alone would call every grid with smaller steps even, the
+/// steps must agree to 1e-6 of their length (GH #149). Rounding `t` itself adds up to a few units of the
+/// last place of its largest value.
+pub(crate) fn has_even_steps(t: &[f64]) -> bool {
+    let h0 = t[1] - t[0];
+    let largest = t[0].abs().max(t[t.len() - 1].abs());
+    let relative = 1e-6 * h0.abs() + 8.0 * f64::EPSILON * largest;
+    let absolute = 1e-12 * h0.abs().max(1.0);
+    t.windows(2).all(|w| {
+        let difference = ((w[1] - w[0]) - h0).abs();
+        difference < absolute && difference <= relative
+    })
+}
+
 /// Numerical gradient that auto-detects uniform vs non-uniform grids.
 ///
-/// If the grid `t` is uniformly spaced (max|Δt_i − Δt_0| < ε), dispatches to
+/// If the steps of `t` are equal up to rounding errors, relative to their length, dispatches to
 /// [`gradient_uniform`] for optimal accuracy. Otherwise falls back to
 /// [`gradient_nonuniform`].
 ///
@@ -1547,11 +1563,7 @@ pub fn gradient(y: &[f64], t: &[f64]) -> Vec<f64> {
     }
 
     let h0 = t[1] - t[0];
-    let is_uniform = t
-        .windows(2)
-        .all(|w| ((w[1] - w[0]) - h0).abs() < 1e-12 * h0.abs().max(1.0));
-
-    if is_uniform && h0 != 0.0 {
+    if h0 != 0.0 && has_even_steps(t) {
         gradient_uniform(y, h0)
     } else {
         gradient_nonuniform(y, t)

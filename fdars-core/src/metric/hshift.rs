@@ -2,7 +2,7 @@
 
 use crate::dim::Dim;
 use crate::error::FdarError;
-use crate::grid::{fpca_weights, validate_weight_grid};
+use crate::grid::{fpca_weights, validate_norm_grid};
 use crate::matrix::FdMatrix;
 
 use super::checks::Distances;
@@ -83,12 +83,14 @@ pub(crate) fn hshift_cross_1d(
 ///
 /// Both [`Dim`] arms forward to `hshift_self_1d`; `dim` makes intent explicit.
 ///
-/// Curves on different grids or `argvals` that are not an increasing grid of this length
-/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// Curves on different grids or `argvals` that are not an increasing grid of this length, or that
+/// repeat a point so that it has no valid integration weights, make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
 /// NaN. [`try_hshift_self`] returns an error instead.
 pub fn hshift_self(data: &FdMatrix, argvals: &[f64], max_shift: usize, dim: Dim) -> FdMatrix {
-    Distances::within(data, validate_weight_grid(argvals, data.ncols())).matrix(|| match dim {
-        Dim::One | Dim::Two => hshift_self_1d(data, argvals, max_shift),
+    Distances::within(data, validate_norm_grid(argvals, data.ncols(), "argvals")).matrix(|| {
+        match dim {
+            Dim::One | Dim::Two => hshift_self_1d(data, argvals, max_shift),
+        }
     })
 }
 
@@ -99,7 +101,8 @@ pub fn hshift_self(data: &FdMatrix, argvals: &[f64], max_shift: usize, dim: Dim)
 ///
 /// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
 /// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
-///   or `argvals` is not increasing.
+///   or `argvals` is not increasing or
+///   repeats a point so that it has no valid integration weights.
 ///
 /// # Examples
 ///
@@ -124,7 +127,7 @@ pub fn try_hshift_self(
     max_shift: usize,
     dim: Dim,
 ) -> Result<FdMatrix, FdarError> {
-    Distances::within(data, validate_weight_grid(argvals, data.ncols())).try_matrix(
+    Distances::within(data, validate_norm_grid(argvals, data.ncols(), "argvals")).try_matrix(
         "hshift_self",
         || match dim {
             Dim::One | Dim::Two => hshift_self_1d(data, argvals, max_shift),
@@ -136,8 +139,8 @@ pub fn try_hshift_self(
 ///
 /// Both [`Dim`] arms forward to `hshift_cross_1d`; `dim` makes intent explicit.
 ///
-/// Curves on different grids or `argvals` that are not an increasing grid of this length
-/// make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
+/// Curves on different grids or `argvals` that are not an increasing grid of this length, or that
+/// repeat a point so that it has no valid integration weights, make every distance NaN. A NaN or infinite value in a curve makes the distances of this curve
 /// NaN. [`try_hshift_cross`] returns an error instead.
 pub fn hshift_cross(
     data1: &FdMatrix,
@@ -146,11 +149,14 @@ pub fn hshift_cross(
     max_shift: usize,
     dim: Dim,
 ) -> FdMatrix {
-    Distances::between_aligned(data1, data2, validate_weight_grid(argvals, data1.ncols())).matrix(
-        || match dim {
-            Dim::One | Dim::Two => hshift_cross_1d(data1, data2, argvals, max_shift),
-        },
+    Distances::between_aligned(
+        data1,
+        data2,
+        validate_norm_grid(argvals, data1.ncols(), "argvals"),
     )
+    .matrix(|| match dim {
+        Dim::One | Dim::Two => hshift_cross_1d(data1, data2, argvals, max_shift),
+    })
 }
 
 /// Fallible counterpart of [`hshift_cross`]: same distances on valid input, an error where [`hshift_cross`]
@@ -160,7 +166,8 @@ pub fn hshift_cross(
 ///
 /// * [`FdarError::InvalidDimension`] if lengths do not match or there are no evaluation points.
 /// * [`FdarError::InvalidParameter`] if a data value is NaN or infinite,
-///   or `argvals` is not increasing.
+///   or `argvals` is not increasing or
+///   repeats a point so that it has no valid integration weights.
 ///
 /// # Examples
 ///
@@ -186,8 +193,12 @@ pub fn try_hshift_cross(
     max_shift: usize,
     dim: Dim,
 ) -> Result<FdMatrix, FdarError> {
-    Distances::between_aligned(data1, data2, validate_weight_grid(argvals, data1.ncols()))
-        .try_matrix("hshift_cross", || match dim {
-            Dim::One | Dim::Two => hshift_cross_1d(data1, data2, argvals, max_shift),
-        })
+    Distances::between_aligned(
+        data1,
+        data2,
+        validate_norm_grid(argvals, data1.ncols(), "argvals"),
+    )
+    .try_matrix("hshift_cross", || match dim {
+        Dim::One | Dim::Two => hshift_cross_1d(data1, data2, argvals, max_shift),
+    })
 }

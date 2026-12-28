@@ -7,7 +7,7 @@
 //! distance). A cross-distance helper is also included.
 
 use crate::error::FdarError;
-use crate::grid::{fpca_weights, validate_weight_grid};
+use crate::grid::{fpca_weights, validate_norm_grid};
 use crate::helpers::l2_distance;
 use crate::iter_maybe_parallel;
 use crate::linalg::check_finite_input;
@@ -73,12 +73,13 @@ where
 /// ```
 ///
 /// A NaN or infinite value in a curve makes the distances of this curve NaN; an `argvals` that has
-/// not one finite, increasing value per column makes every distance NaN.
+/// not one finite, increasing value per column, or that repeats a point so that it has no valid integration weights,
+/// makes every distance NaN.
 /// [`try_l2_distance_matrix`] returns an error instead.
 #[must_use]
 pub fn l2_distance_matrix(data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
     let n = data.nrows();
-    if validate_weight_grid(argvals, data.ncols()).is_err() {
+    if validate_norm_grid(argvals, data.ncols(), "argvals").is_err() {
         return nan_matrix(n, n);
     }
     let mut dist = l2_matrix_unchecked(data, argvals);
@@ -92,7 +93,8 @@ pub fn l2_distance_matrix(data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
 ///
 /// * [`FdarError::InvalidDimension`] if there are no evaluation points or `argvals` has not one
 ///   value per column.
-/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not increasing.
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, or `argvals` is not increasing
+///   or repeats a point so that it has no valid integration weights.
 ///
 /// # Examples
 ///
@@ -109,7 +111,7 @@ pub fn l2_distance_matrix(data: &FdMatrix, argvals: &[f64]) -> FdMatrix {
 /// ```
 pub fn try_l2_distance_matrix(data: &FdMatrix, argvals: &[f64]) -> Result<FdMatrix, FdarError> {
     check_not_zero(data.ncols(), "data")?;
-    validate_weight_grid(argvals, data.ncols())?;
+    validate_norm_grid(argvals, data.ncols(), "argvals")?;
     check_finite_input(data.as_slice(), "data")?;
     Ok(l2_matrix_unchecked(data, argvals))
 }

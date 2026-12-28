@@ -374,7 +374,8 @@ pub struct KcfcResult {
 ///
 /// Returns [`FdarError::InvalidDimension`] if `n == 0`, `m == 0`, or
 /// `argvals.len() != m`.  Returns [`FdarError::InvalidParameter`] if
-/// `config.k == 0` or `config.k > n`.
+/// `config.k == 0` or `config.k > n`, a value is NaN or infinite, or `argvals` is not increasing or
+/// repeats a point so that it has no valid integration weights.
 ///
 /// # Examples
 ///
@@ -528,7 +529,7 @@ fn kcfc_validate(
     }
     // Failed cluster FPCAs are skipped, so non-finite input must be caught here.
     crate::linalg::check_finite_input(data.as_slice(), "data")?;
-    crate::linalg::check_finite_input(argvals, "argvals")?;
+    crate::grid::validate_norm_grid(argvals, m, "argvals")?;
     Ok((n, m))
 }
 

@@ -6,7 +6,7 @@ use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
-use super::checks::{check_same_columns, check_user_weights, mark_curves};
+use super::checks::{check_same_columns, check_user_weight_count, check_user_weights, mark_curves};
 use super::{lp_weighted_distance, merge_weights};
 use crate::error::FdarError;
 use crate::helpers::validate_lp_order;
@@ -56,9 +56,10 @@ pub enum LpDomain<'a> {
 ///
 /// # Invalid input
 /// A grid that does not match the number of columns, or `user_weights` with a length other than
-/// 0 or the number of grid points, make every distance NaN ([`try_lp_self`] errors), and so does a grid
+/// 0 or the number of grid points or with a value that is negative, NaN or infinite, make every distance NaN
+/// ([`try_lp_self`] errors), and so does a grid
 /// that is not finite and increasing, or that repeats a point so that it has no valid integration
-/// weights. The values of the grid do not matter for `p = f64::INFINITY`. A NaN in a
+/// weights. The values of the grid and the weights do not matter for `p = f64::INFINITY`. A NaN in a
 /// curve makes the distances of this curve NaN. No curves give an empty `0 × 0` matrix.
 ///
 /// # Arguments
@@ -154,7 +155,11 @@ fn check_lp(
     validate_lp_order(p)?;
     check_same_columns(data1, data2)?;
     check_lp_domain(domain, data1.ncols())?;
-    if p != f64::INFINITY && data1.ncols() > 0 {
+    // Neither the grid nor the weights enter the sup distance.
+    if p == f64::INFINITY {
+        return check_user_weight_count(user_weights, data1.ncols());
+    }
+    if data1.ncols() > 0 {
         check_lp_points(domain)?;
     }
     check_user_weights(user_weights, data1.ncols())
@@ -202,7 +207,8 @@ fn check_lp_domain(domain: &LpDomain<'_>, ncols: usize) -> Result<(), FdarError>
 ///
 /// # Errors
 /// * [`FdarError::InvalidParameter`] — `p ≤ 0`, `p = -∞` or `p` is NaN; or `p` is finite and a grid is
-///   not finite and increasing, or repeats a point so that it has no valid integration weights.
+///   not finite and increasing, or repeats a point so that it has no valid integration weights, or a value
+///   of `user_weights` is negative, NaN or infinite.
 /// * [`FdarError::InvalidDimension`] — the grid size does not match `data.ncols()`, or
 ///   `user_weights` is neither empty nor of this length.
 ///
@@ -237,7 +243,8 @@ pub fn try_lp_self(
 ///
 /// # Errors
 /// * [`FdarError::InvalidParameter`] — `p ≤ 0`, `p = -∞` or `p` is NaN; or `p` is finite and a grid is
-///   not finite and increasing, or repeats a point so that it has no valid integration weights.
+///   not finite and increasing, or repeats a point so that it has no valid integration weights, or a value
+///   of `user_weights` is negative, NaN or infinite.
 /// * [`FdarError::InvalidDimension`] — `data1` and `data2` have different numbers of
 ///   columns, the grid size does not match them, or `user_weights` is neither empty nor of
 ///   this length.

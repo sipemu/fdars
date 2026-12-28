@@ -621,7 +621,10 @@ fn validate_template(template: &CurveData, data: &CurveData) -> Result<(), FdarE
         (p[0], p[p.len() - 1])
     };
     let (a, b) = (range(template), range(data));
-    let tol = 1e-12 * (b.1 - b.0).abs().max(1.0);
+    // Relative to the range, so that a short range is not equal to every other one.
+    let width = (b.1 - b.0).abs();
+    let rounding = 8.0 * f64::EPSILON * b.0.abs().max(b.1.abs());
+    let tol = (1e-12 * width.max(1.0)).min(1e-6 * width + rounding);
     if (a.0 - b.0).abs() > tol || (a.1 - b.1).abs() > tol {
         return Err(FdarError::InvalidParameter {
             parameter: "template",

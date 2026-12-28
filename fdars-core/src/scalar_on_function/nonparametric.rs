@@ -336,8 +336,8 @@ pub fn fregre_np_mixed(
 /// # Errors
 /// Returns [`FdarError::InvalidDimension`] if `n < 3` or dimensions mismatch, and
 /// [`FdarError::InvalidParameter`] if `y` or `scalar_covariates` has NaN or infinite values, or a
-/// distance between two observations or a bandwidth is NaN. An infinite distance is valid and gives
-/// the weight 0.
+/// distance between two observations is NaN or negative, or a bandwidth is NaN. An infinite distance is
+/// valid and gives the weight 0.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fregre_np_from_distances(
     func_dists: &[f64],
@@ -367,10 +367,20 @@ pub fn fregre_np_from_distances(
         check_finite_input(z.as_slice(), "scalar_covariates")?;
     }
     // The diagonal does not enter leave-one-out predictions.
-    if let Some(k) = (0..n * n).find(|&k| k / n != k % n && func_dists[k].is_nan()) {
+    let invalid = |d: f64| d.is_nan() || d < 0.0;
+    if let Some(k) = (0..n * n).find(|&k| k / n != k % n && invalid(func_dists[k])) {
+        let problem = if func_dists[k].is_nan() {
+            "NaN"
+        } else {
+            "negative distances"
+        };
         return Err(FdarError::InvalidParameter {
             parameter: "func_dists",
-            message: format!("must not contain NaN, found one at ({}, {})", k / n, k % n),
+            message: format!(
+                "must not contain {problem}, found one at ({}, {})",
+                k / n,
+                k % n
+            ),
         });
     }
     check_not_nan(h_func, "h_func")?;

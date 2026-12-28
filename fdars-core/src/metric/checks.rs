@@ -159,7 +159,7 @@ pub(crate) fn check_points(
 }
 
 /// Require no user weights or one per integration point.
-pub(super) fn check_user_weights(weights: &[f64], m: usize) -> Result<(), FdarError> {
+pub(super) fn check_user_weight_count(weights: &[f64], m: usize) -> Result<(), FdarError> {
     if weights.is_empty() || weights.len() == m {
         return Ok(());
     }
@@ -168,4 +168,19 @@ pub(super) fn check_user_weights(weights: &[f64], m: usize) -> Result<(), FdarEr
         expected: format!("0 or {m} elements"),
         actual: weights.len().to_string(),
     })
+}
+
+/// Require no user weights or one per integration point, finite and not negative.
+pub(super) fn check_user_weights(weights: &[f64], m: usize) -> Result<(), FdarError> {
+    check_user_weight_count(weights, m)?;
+    match weights.iter().position(|w| !w.is_finite() || *w < 0.0) {
+        None => Ok(()),
+        Some(i) => Err(FdarError::InvalidParameter {
+            parameter: "user_weights",
+            message: format!(
+                "must be finite and not negative, got {} at index {i}",
+                weights[i]
+            ),
+        }),
+    }
 }

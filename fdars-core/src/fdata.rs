@@ -4,7 +4,6 @@ use crate::dim::Dim;
 use crate::error::FdarError;
 use crate::grid::{
     fpca_weights, fpca_weights_2d, is_even_grid, validate_argvals, validate_norm_grid,
-    validate_weight_grid,
 };
 #[cfg(test)]
 use crate::helpers::simpsons_weights;
@@ -732,7 +731,7 @@ pub fn normalize_with_argvals(
 ///
 /// [`FdarError::InvalidDimension`] if `data` is empty or `argvals`, for `CurveLp`, has the wrong
 /// length, and [`FdarError::InvalidParameter`] if `data` is not finite or, for `CurveLp`, `p` is not
-/// positive or `argvals` is not finite and increasing.
+/// positive or `argvals` is not finite and increasing or repeats a point so that it has no valid integration weights.
 pub fn try_normalize_with_argvals(
     data: &FdMatrix,
     argvals: &[f64],
@@ -742,7 +741,7 @@ pub fn try_normalize_with_argvals(
     if let NormalizationMethod::CurveLp(p) = method {
         validate_lp_order(p)?;
         if p.is_finite() {
-            validate_weight_grid(argvals, data.ncols())?;
+            validate_norm_grid(argvals, data.ncols(), "argvals")?;
         }
     }
     Ok(normalize_with_argvals(data, argvals, method))
@@ -831,7 +830,7 @@ fn row_normalize(data: &FdMatrix, n: usize, m: usize, kind: RowNorm) -> FdMatrix
 /// Per-curve Lp normalization: divide each curve by its Lp norm.
 fn curve_lp_normalize(data: &FdMatrix, argvals: &[f64], n: usize, m: usize, p: f64) -> FdMatrix {
     let sup_norm = p == f64::INFINITY;
-    if !sup_norm && validate_weight_grid(argvals, m).is_err() {
+    if !sup_norm && validate_norm_grid(argvals, m, "argvals").is_err() {
         return nan_matrix(n, m);
     }
     let mut result = FdMatrix::zeros(n, m);
@@ -1398,7 +1397,7 @@ fn check_median_input(
         });
     }
     for grid in grids {
-        validate_weight_grid(grid, grid.len())?;
+        validate_norm_grid(grid, grid.len(), "argvals")?;
     }
     check_not_zero(max_iter, "max_iter")?;
     check_not_negative(tol, "tol")
@@ -1414,7 +1413,7 @@ fn check_median_input(
 /// [`simpsons_weights`](crate::helpers::simpsons_weights).
 ///
 /// The result is empty if there are no curves or the grid size does not match, and NaN if `data` or a
-/// grid is not finite, a grid decreases, `max_iter` is zero or `tol` is negative or not finite.
+/// grid is not finite, a grid decreases or repeats a point so that it has no valid integration weights, `max_iter` is zero or `tol` is negative or not finite.
 /// [`try_geometric_median`] returns an error instead.
 ///
 /// # Arguments
@@ -1445,8 +1444,8 @@ pub fn geometric_median(
 /// # Errors
 ///
 /// [`FdarError::InvalidDimension`] if `data` is empty, the grid size does not match or `max_iter` is
-/// zero, and [`FdarError::InvalidParameter`] if `data` or a grid is not finite, a grid decreases, `tol`
-/// is negative or not finite, or `argvals_t` is missing for `Dim::Two`.
+/// zero, and [`FdarError::InvalidParameter`] if `data` or a grid is not finite, a grid decreases or
+/// repeats a point so that it has no valid integration weights, `tol` is negative or not finite, or `argvals_t` is missing for `Dim::Two`.
 pub fn try_geometric_median(
     data: &FdMatrix,
     argvals: &[f64],

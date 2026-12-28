@@ -40,7 +40,7 @@
 
 use crate::error::FdarError;
 use crate::grid::fpca_weights;
-use crate::helpers::{gradient_nonuniform, linear_interp};
+use crate::helpers::{gradient_nonuniform, has_even_steps, linear_interp};
 use crate::iter_maybe_parallel;
 use crate::matrix::FdMatrix;
 #[cfg(feature = "parallel")]
@@ -111,10 +111,7 @@ pub(crate) fn eval_extrapolated(
 fn gradient_edge_order2(y: &[f64], t: &[f64]) -> Vec<f64> {
     let m = y.len();
     let h = t[1] - t[0];
-    let uniform = t
-        .windows(2)
-        .all(|w| ((w[1] - w[0]) - h).abs() < 1e-12 * h.abs().max(1.0));
-    if m < 3 || !uniform {
+    if m < 3 || !has_even_steps(t) {
         return gradient_nonuniform(y, t);
     }
     let mut g = vec![0.0; m];

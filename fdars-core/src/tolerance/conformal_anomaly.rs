@@ -235,7 +235,7 @@ pub fn elastic_nonconformity(
 /// - `alpha` is not in `(0.0, 1.0)` exclusive
 /// - `config.lambda` is not finite
 /// - `config.variant` is not an elastic variant
-/// - the score of a calibration curve is NaN, because the curves or the template are not finite
+/// - the score of a calibration or test curve is NaN, because a curve or the template is not finite
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn elastic_conformal_anomaly(
     calibration: &FdMatrix,
@@ -307,6 +307,16 @@ pub fn elastic_conformal_anomaly(
         let curve = test.row(j);
         let a_star =
             elastic_nonconformity(&curve, &template, argvals, config.lambda, config.variant)?;
+        // NaN is not above any threshold: the curve would look normal if there are few
+        // calibration curves, and an outlier otherwise (GH #149).
+        if a_star.is_nan() {
+            return Err(FdarError::InvalidParameter {
+                parameter: "test",
+                message: format!(
+                    "the score of curve {j} is NaN; check the curve for NaN or infinite values"
+                ),
+            });
+        }
 
         // p-value: (1 + #{calib_score >= a_star}) / (n_calib + 1)
         let count = calib_scores.iter().filter(|&&a| a >= a_star).count();

@@ -4,7 +4,7 @@
 //! for functional data.
 
 use crate::error::FdarError;
-use crate::grid::{fpca_weights, validate_weight_grid};
+use crate::grid::{fpca_weights, validate_norm_grid};
 use crate::helpers::{l2_distance, NUMERICAL_EPS};
 use crate::linalg::check_finite_input;
 use crate::matrix::FdMatrix;
@@ -13,9 +13,9 @@ use rand::prelude::*;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
 
-/// Require finite curves on an increasing grid.
+/// Require finite curves on an increasing grid with valid integration weights.
 fn check_curves(data: &FdMatrix, argvals: &[f64]) -> Result<(), FdarError> {
-    validate_weight_grid(argvals, data.ncols())?;
+    validate_norm_grid(argvals, data.ncols(), "argvals")?;
     check_finite_input(data.as_slice(), "data")
 }
 
@@ -118,7 +118,8 @@ impl KmeansResult {
     /// Returns [`FdarError::InvalidDimension`] if the number of columns in
     /// `data` does not match the number of columns in the cluster centers, or
     /// if `argvals.len()` does not match the number of columns.
-    /// Returns [`FdarError::InvalidParameter`] if `argvals` is not increasing or a
+    /// Returns [`FdarError::InvalidParameter`] if `argvals` is not increasing or
+    /// repeats a point so that it has no valid integration weights, or a
     /// value is NaN or infinite.
     ///
     /// # Examples
@@ -595,7 +596,8 @@ fn kmeans_iterate(
 /// # Errors
 ///
 /// * [`FdarError::InvalidDimension`] if `data` is empty or `argvals` has the wrong length.
-/// * [`FdarError::InvalidParameter`] if `argvals` is not increasing, a value is NaN or infinite,
+/// * [`FdarError::InvalidParameter`] if `argvals` is not increasing or
+///   repeats a point so that it has no valid integration weights, a value is NaN or infinite,
 ///   or `k` is out of range.
 ///
 /// # Examples
@@ -716,7 +718,8 @@ impl FuzzyCmeansResult {
     /// Returns [`FdarError::InvalidDimension`] if the number of columns in
     /// `data` does not match the number of columns in the cluster centers, or
     /// if `argvals.len()` does not match the number of columns.
-    /// Returns [`FdarError::InvalidParameter`] if `argvals` is not increasing or a
+    /// Returns [`FdarError::InvalidParameter`] if `argvals` is not increasing or
+    /// repeats a point so that it has no valid integration weights, or a
     /// value is NaN or infinite.
     ///
     /// # Examples
@@ -798,7 +801,8 @@ impl FuzzyCmeansResult {
 /// # Errors
 ///
 /// * [`FdarError::InvalidDimension`] if `data` is empty or `argvals` has the wrong length.
-/// * [`FdarError::InvalidParameter`] if `argvals` is not increasing, a value is NaN or infinite,
+/// * [`FdarError::InvalidParameter`] if `argvals` is not increasing or
+///   repeats a point so that it has no valid integration weights, a value is NaN or infinite,
 ///   or `k` or `fuzziness` is out of range.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fuzzy_cmeans_fd(
@@ -893,7 +897,8 @@ pub fn fuzzy_cmeans_fd(
 ///
 /// # Invalid input
 ///
-/// Every score is NaN if `argvals` is not an increasing grid with one point per column, `data`
+/// Every score is NaN if `argvals` is not an increasing grid with one point per column or
+/// repeats a point so that it has no valid integration weights, `data`
 /// has a NaN or infinite value, or a label is `usize::MAX` (no label). The result is empty if
 /// `data` is empty or `cluster` has the wrong length. [`try_silhouette_score`] returns an error
 /// in all these cases. With a single cluster every score is 0.
@@ -933,7 +938,8 @@ pub fn silhouette_score(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) -> 
 /// # Errors
 ///
 /// * [`FdarError::InvalidDimension`] if `data` is empty or lengths do not match.
-/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not increasing,
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not increasing or
+///   repeats a point so that it has no valid integration weights,
 ///   or a label is `usize::MAX` (no label).
 ///
 /// # Examples
@@ -1108,7 +1114,7 @@ fn silhouette_from_distances_core(dist_mat: &FdMatrix, cluster: &[usize]) -> Vec
 /// Compute Calinski-Harabasz index for clustering result.
 ///
 /// The index is 0 for empty `data` and for a single cluster. It is NaN if `argvals` is not an
-/// increasing grid with one point per column, `data` has a NaN or infinite value, or `cluster`
+/// increasing grid with one point per column or repeats a point so that it has no valid integration weights, `data` has a NaN or infinite value, or `cluster`
 /// has the wrong length or a label that is not smaller than the number of observations.
 /// [`try_calinski_harabasz`] returns an error for empty `data` and instead of NaN.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -1124,7 +1130,8 @@ pub fn calinski_harabasz(data: &FdMatrix, argvals: &[f64], cluster: &[usize]) ->
 /// # Errors
 ///
 /// * [`FdarError::InvalidDimension`] if `data` is empty or lengths do not match.
-/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not increasing,
+/// * [`FdarError::InvalidParameter`] if a value is NaN or infinite, `argvals` is not increasing or
+///   repeats a point so that it has no valid integration weights,
 ///   or a label is not smaller than the number of observations.
 ///
 /// # Examples
