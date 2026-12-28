@@ -276,6 +276,7 @@ where
     }
 
     // Fine search: refine around best coarse rotation
+    let coarse_k = best_k;
     let search_start = best_k.saturating_sub(step_size);
     let search_end = (best_k + step_size).min(period);
 
@@ -285,6 +286,20 @@ where
         .collect();
     let fine_d = candidate_distances(&fine, &rotation_distance);
     for (&k, &dist) in fine.iter().zip(&fine_d) {
+        if dist < best_dist {
+            best_dist = dist;
+            best_k = k;
+        }
+    }
+
+    // The rotations 0 and `period` are the same, so the neighbours of the best coarse rotation can lie on the
+    // other side of the start. They come last: another rotation is chosen only if its distance is smaller.
+    let wrapped: Vec<usize> = (0..(coarse_k + step_size).saturating_sub(period))
+        .chain((period + coarse_k).saturating_sub(step_size)..period)
+        .filter(|k| k % step_size != 0)
+        .collect();
+    let wrapped_d = candidate_distances(&wrapped, &rotation_distance);
+    for (&k, &dist) in wrapped.iter().zip(&wrapped_d) {
         if dist < best_dist {
             best_dist = dist;
             best_k = k;
@@ -412,10 +427,6 @@ fn store_align_results(
 /// For closed (periodic) curves, the starting point is arbitrary. This function
 /// searches over circular shifts of `f2` to find the rotation that minimizes
 /// the elastic distance, then performs full elastic alignment at that rotation.
-///
-/// With 40 or more points only every `m / 20`-th shift is tried first, and then the shifts around the best one. This
-/// second search does not go beyond the start of `f2`: if `f2` starts one sample later than `f1`, the shift `m - 1`
-/// can be missed and 0 is returned (distance 0.082 instead of 0 in an example with 80 points).
 ///
 /// The `m` samples are one period, so the last point must not repeat the first one. A curve that repeats it gets
 /// a doubled sample inside after the rotation. For such curves use [`elastic_align_pair_closed_with_options`] with

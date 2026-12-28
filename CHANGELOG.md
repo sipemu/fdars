@@ -58,6 +58,9 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Results change: rotation of closed curves across the start** (GH #175), in `elastic_align_pair_closed`, `elastic_distance_closed` and `karcher_mean_closed` and their variants `_with_config` and `_with_options`, with 40 or more points. The search tried every `m / 20`-th rotation and then the neighbours of the best one, but not those on the other side of the start. If the second curve started one sample
+  later, the rotation could be 0 instead of `m - 1`, and the distance 0.082 instead of 0 in an example with 80 points. The distance of two curves can only become smaller: of 400 random pairs 14 changed, all of them to a smaller distance. A Karcher mean can also change if the distance of one curve to the mean does. The iteration then can end at another local optimum: of 60 random sets of
+  curves, the sum of the squared distances to the mean became smaller in 7 and larger in 5 (by 1.4 to 4.7 %), and 48 did not change.
 - **Results change: limits that did not follow the units of the data** (GH #175). Other results keep their bits.
   - `silhouette_score` and its variants gave 0 for distances below 1e-10, or 1e-15 for a distance matrix, and `calinski_harabasz_from_distances` for mean squared distances below 1e-15 within the clusters. They are now 0 only if the distances are rounding errors.
   - `seasonal_strength_variance` and `seasonal_strength_wavelet` gave 0 for a variance below 1e-15, for example for curves in units of 1e-9. They and `seasonal_strength_spectral` are now 0 exactly for curves that are constant up to rounding errors. Constant curves with large values had a strength of up to 1.

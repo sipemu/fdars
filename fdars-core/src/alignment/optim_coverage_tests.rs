@@ -190,6 +190,10 @@ fn pre_change_pin() -> ValuePin {
 /// so the pin compares per-field summaries (see [`ValuePin`]): rtol 1e-10 for the
 /// DP-based entry points (cross-libm spread measured ≤ 3e-15) and 1e-6 for the
 /// iterative RBFGS block (spread 2.3e-8: the quasi-Newton iterations amplify ulps).
+///
+/// The closed Karcher mean for λ = 0 (fields 20 to 22: mean, warps, rotations) was recorded again for GH #175: the
+/// rotation search also looks across the start of the curve. The first curve is rotated by 39 instead of 0 samples,
+/// and the sum of the squared distances of the aligned curves to the mean fell from 0.1014 to 0.0972.
 const PRE_CHANGE_PIN: &[f64] = &[
     27.489795918367353,
     27.489795918367353,
@@ -271,18 +275,18 @@ const PRE_CHANGE_PIN: &[f64] = &[
     0.9310660569166602,
     0.22797723028549458,
     0.49466285294781587,
-    -0.46899783773287146,
-    27.478835673703024,
-    24.261646066165707,
-    -6.535798559883411,
-    81.53846153846148,
-    81.53846153846148,
-    55.73942972981434,
-    54.763541666666676,
-    101.0,
-    101.0,
-    3413.0,
-    74.5,
+    -0.7621688873037126,
+    27.57038399839426,
+    24.402595529318383,
+    -6.810202563554213,
+    82.41025641025635,
+    82.41025641025635,
+    56.54604192104192,
+    55.151201923076925,
+    140.0,
+    140.0,
+    4934.0,
+    84.25,
     33.52183296345136,
     33.52183296345136,
     25.95411639806977,

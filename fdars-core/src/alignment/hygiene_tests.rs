@@ -66,12 +66,17 @@ fn periodic_data(n: usize, m: usize) -> (FdMatrix, Vec<f64>) {
 /// exact same probes. Since GH #102 they are reproduced through the config
 /// entry points with the legacy DP ([`WarpOptimConfig::legacy`]); the plain
 /// closed functions equal the default config (`optim_tests`).
+///
+/// GH #175: the rotation search also looks across the start of the curve. This changed the Karcher mean without
+/// penalty: the first curve is rotated by 47 instead of 0 samples, and the sum of the squared distances of the
+/// aligned curves to the mean fell from 0.07360 to 0.07159. It was recorded again, as values (see [`ValuePin`]),
+/// because hashes depend on the libm. Its old hash was `0x334d_75f8_81d2_0205`. The other three did not change.
 #[test]
 fn closed_curve_hoist_is_bit_identical_to_pre_change() {
     let (d, t) = periodic_data(5, 48);
-    let expected: [(f64, u64, u64); 2] = [
-        (0.0, 0xe28e_d3b6_1a64_dd70, 0x334d_75f8_81d2_0205),
-        (0.2, 0x1956_4737_9dd0_d6cb, 0x4fcf_4d97_18e9_19a7),
+    let expected: [(f64, u64, Option<u64>); 2] = [
+        (0.0, 0xe28e_d3b6_1a64_dd70, None),
+        (0.2, 0x1956_4737_9dd0_d6cb, Some(0x4fcf_4d97_18e9_19a7)),
     ];
     for (lam, h_pair, h_k) in expected {
         let mut legacy = WarpOptimConfig::legacy();
@@ -84,17 +89,55 @@ fn closed_curve_hoist_is_bit_identical_to_pre_change() {
         assert_eq!(h, h_pair, "closed pair lam={lam}: got {h:#x}");
 
         let k = karcher_mean_closed_with_config(&d, &t, 4, 1e-6, &legacy).unwrap();
-        let mut h = FNV0;
-        fnv(&mut h, &k.mean);
-        fnv(&mut h, &k.mean_srsf);
-        fnv(&mut h, k.gammas.as_slice());
-        fnv(&mut h, k.aligned_data.as_slice());
         let rots: Vec<f64> = k.rotations.iter().map(|&r| r as f64).collect();
-        fnv(&mut h, &rots);
-        fnv(&mut h, &[k.n_iter as f64, f64::from(u8::from(k.converged))]);
-        assert_eq!(h, h_k, "closed karcher lam={lam}: got {h:#x}");
+        let state = [k.n_iter as f64, f64::from(u8::from(k.converged))];
+        let fields: [&[f64]; 6] = [
+            &k.mean,
+            &k.mean_srsf,
+            k.gammas.as_slice(),
+            k.aligned_data.as_slice(),
+            &rots,
+            &state,
+        ];
+        if let Some(h_k) = h_k {
+            let mut h = FNV0;
+            fields.iter().for_each(|f| fnv(&mut h, f));
+            assert_eq!(h, h_k, "closed karcher lam={lam}: got {h:#x}");
+        } else {
+            let mut pin = ValuePin::new();
+            fields.iter().for_each(|f| pin.push(f));
+            pin.assert_close(CLOSED_KARCHER_PIN, 1e-10, "closed karcher lam=0");
+        }
     }
 }
+
+/// Fields of the closed Karcher mean without penalty, recorded for GH #175.
+const CLOSED_KARCHER_PIN: &[f64] = &[
+    -1.1546542872747425,
+    32.023507593854276,
+    27.200705306737383,
+    -8.149238332781737,
+    1.3287641178379612,
+    89.14289634710296,
+    206.50204965847124,
+    6.191449010946827,
+    123.10638297872339,
+    123.10638297872339,
+    84.24269384983506,
+    82.33187056737586,
+    23.565022446245212,
+    167.71922815636415,
+    141.27628234567115,
+    -26.129241726310543,
+    203.0,
+    203.0,
+    8351.0,
+    115.19999999999999,
+    5.0,
+    5.0,
+    17.0,
+    3.0,
+];
 
 // ─── 2. Outlier detection: default threshold unchanged ──────────────────────
 

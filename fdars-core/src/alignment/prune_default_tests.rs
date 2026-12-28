@@ -21,6 +21,11 @@
 //! even), so the ten `karcher*/nonuni` and `nd_karcher/nonuni` rows were recorded
 //! again. Each table is checked with pruning on and off, so the new rows are also
 //! those of the unpruned fill.
+//!
+//! GH #175: the rotation search of closed curves also looks across the start of the curve. This changed one row,
+//! `closed_karcher/lam=0`: the first curve is rotated by 39 instead of 0 samples, and the sum of the squared
+//! distances of the aligned curves to the mean fell from 0.07552 to 0.07278. It was recorded again, as values in
+//! [`CLOSED_KARCHER_PIN`], because hashes depend on the libm. Its old hash was `0x058d_6f96_3ac3_f5b7`.
 
 #![allow(clippy::field_reassign_with_default)]
 
@@ -38,6 +43,7 @@ use super::{
     CurveShapeConfig, DpMoves, PartialMatchConfig,
 };
 use crate::matrix::{FdCurveSet, FdMatrix};
+use crate::test_helpers::ValuePin;
 
 fn grid(m: usize) -> Vec<f64> {
     (0..m).map(|i| i as f64 / (m - 1) as f64).collect()
@@ -440,7 +446,6 @@ fn config_dp_paths_bit_identical_to_unpruned() {
 /// Recorded on the pre-change (unpruned) code, commit 7d8cefe2.
 const OTHER_EXPECTED: &[(&str, u64)] = &[
     ("closed_pair/lam=0", 0x635f_fb6f_e705_5ded),
-    ("closed_karcher/lam=0", 0x058d_6f96_3ac3_f5b7),
     ("closed_pair/lam=0.3", 0xbec8_6844_5f47_568e),
     ("closed_karcher/lam=0.3", 0xce19_4b1c_53ed_b630),
     ("nd_pair/uni/lam=0", 0xd0b1_613d_6b70_b75e),
@@ -647,13 +652,55 @@ fn no_config_probes() -> Vec<(String, u64)> {
     out
 }
 
+/// The probe `closed_karcher/lam=0` as values.
+fn closed_karcher_pin(cfg: &WarpOptimConfig) -> ValuePin {
+    let (d, t) = periodic_data(4, 40);
+    let k = karcher_mean_closed_with_config(&d, &t, 3, 1e-6, cfg).unwrap();
+    let rots: Vec<f64> = k.rotations.iter().map(|&r| r as f64).collect();
+    let mut pin = ValuePin::new();
+    pin.push(&k.mean);
+    pin.push(&k.mean_srsf);
+    pin.push(k.gammas.as_slice());
+    pin.push(k.aligned_data.as_slice());
+    pin.push(&rots);
+    pin
+}
+
+/// Recorded for GH #175.
+const CLOSED_KARCHER_PIN: &[f64] = &[
+    -0.7189010154838986,
+    26.770616958368134,
+    22.63955787602535,
+    -6.740733469330595,
+    1.2077110000900801,
+    74.12187107792712,
+    170.52525024131617,
+    4.8784654891935775,
+    82.51282051282044,
+    82.51282051282044,
+    56.60172792544587,
+    55.18095619658119,
+    11.392067549101657,
+    110.94842023197617,
+    93.43190374434207,
+    -19.85888760108929,
+    140.0,
+    140.0,
+    4934.0,
+    84.25,
+];
+
 #[test]
 fn other_dp_paths_bit_identical_to_unpruned() {
-    check_all(
-        &other_probes(Some(&WarpOptimConfig::legacy())),
-        OTHER_EXPECTED,
+    let mut legacy = other_probes(Some(&WarpOptimConfig::legacy()));
+    assert_eq!(legacy, other_probes(Some(&unpruned_legacy())));
+    legacy.retain(|(name, _)| name != "closed_karcher/lam=0");
+    check_all(&legacy, OTHER_EXPECTED);
+    closed_karcher_pin(&WarpOptimConfig::legacy()).assert_close(
+        CLOSED_KARCHER_PIN,
+        1e-10,
+        "closed_karcher/lam=0",
     );
-    check_all(&other_probes(Some(&unpruned_legacy())), OTHER_EXPECTED);
     let plain = other_probes(None);
     assert_eq!(plain, other_probes(Some(&WarpOptimConfig::default())));
     assert_eq!(plain, other_probes(Some(&unpruned_default())));
