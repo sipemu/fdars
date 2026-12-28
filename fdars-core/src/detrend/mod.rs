@@ -25,6 +25,7 @@ pub mod linear;
 pub mod loess;
 pub mod polynomial;
 pub mod stl;
+mod stl_cleveland;
 
 #[cfg(test)]
 mod tests;
@@ -209,5 +210,5 @@ pub use loess::{detrend_loess, try_detrend_loess};
 pub use polynomial::{detrend_polynomial, try_detrend_polynomial};
 pub use stl::{
     stl_decompose, stl_decompose_with_config, stl_fdata, try_stl_decompose,
-    try_stl_decompose_with_config, try_stl_fdata, StlConfig, StlResult,
+    try_stl_decompose_with_config, try_stl_fdata, StlConfig, StlResult, StlVariant,
 };

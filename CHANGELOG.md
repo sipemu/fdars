@@ -32,6 +32,13 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **STL as in R, and trends of differences** (GH #154). Default results of STL keep their bits.
+  - **New: `StlConfig::variant` with `StlVariant::Cleveland`**, the published algorithm: cycle-subseries smoothed one period beyond both ends, moving averages of `period`, `period` and 3 points, full LOESS windows at the ends, and
+    `l_window = nextodd(period)`. It gives the results of R's `stl` with `s.degree = 1` and jumps of 1 for `nottem` and `co2`, up to rounding (about 1e-11). With `robust`, R 4.6.2 takes a wrong median in some iterations, which is not copied. The default `StlVariant::Truncated` differs from them by up to 2.7 degrees for `nottem`
+    (root mean square 0.29) and up to 0.8 ppm for `co2` (0.09), mostly in the first and last periods. The number of outer iterations counts the first pass: `outer = k` in R is `outer_iterations = Some(k + 1)`.
+  - **Results change: `trend` of `detrend_diff` and `try_detrend_diff` with order 2.** It was the curve itself. Now it is the line through the two points before, so that `trend[j] + detrended[j - 2]` is the curve, as `trend[j] + detrended[j - 1]` is for order 1.
+    The documentation gives this rule, and says that the last `order` values of `detrended` are 0. The differences are the same.
+  - Documentation: with one group, `ssa` leaves all other components in `noise`, also the season; `classify_seasonality` takes the peak timing from the first curve only, so pass the mean curve for several curves.
 - **Classifiers: classes missing from a fold, number of components, and input that is not valid** (GH #150). Results for ordinary data keep their bits.
   - **Results change: `fclassif_cv` never predicts a class without training curves in a fold**, for "lda", "qda" and "dd". Such a class had a mean of 0 (or a depth of 0) and could be predicted, so the error rate could be 0 for a class with a single curve.
     "lda" also divides the variance by the number of curves minus the number of classes that have curves. The folds are not stratified; this is documented now.

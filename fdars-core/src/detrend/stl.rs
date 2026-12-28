@@ -9,6 +9,10 @@ use crate::utility::check_not_zero;
 use rayon::iter::ParallelIterator;
 
 use super::mark_bad_curves;
+use super::stl_cleveland::{self, Windows};
+
+/// Trend, seasonal part, remainder and robustness weights of a series.
+pub(super) type StlParts = (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
 
 // ============================================================================
 // STL Decomposition (Cleveland et al., 1990)
@@ -40,6 +44,33 @@ pub struct StlResult {
     pub outer_iterations: usize,
 }
 
+/// How [`stl_decompose_with_config`] treats the ends of the series, the low-pass filter and the defaults.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
+pub enum StlVariant {
+    /// The algorithm of [`stl_decompose`]: windows are cut off at the ends.
+    #[default]
+    Truncated,
+    /// The published algorithm (Cleveland et al. 1990), as in R's `stl`:
+    ///
+    /// - The cycle-subseries are smoothed one period beyond both ends.
+    /// - The low-pass filter averages exactly `period`, `period` and 3 points, then uses LOESS.
+    /// - Near the ends the LOESS windows keep their size and are not centered.
+    /// - `l_window = None` is the next odd number from `period` on.
+    /// - `inner_iterations = None` is 2, or 1 with `robust`; `outer_iterations = None` is 1, or 16 with
+    ///   `robust`. This counts the first pass, which `outer` of R's `stl` does not: `Some(k + 1)` is
+    ///   `outer = k`.
+    /// - As for the other variant, all robustness weights are 1 without `robust`, whatever the number of iterations. In
+    ///   R, `robust` only selects the defaults.
+    ///
+    /// The results are those of `stl(y, s.window, s.degree = 1, s.jump = 1, t.jump = 1, l.jump = 1)` in R. By
+    /// default, R fits a constant instead of a line to each cycle-subseries (`s.degree = 0`), and it
+    /// interpolates between points that are a tenth of a window apart (the jumps); neither is available here.
+    /// With `robust`, R 4.6.2 sometimes takes a wrong median of the absolute remainder: its weights then do not
+    /// fit its own remainder, and later iterations differ. This is not copied.
+    Cleveland,
+}
+
 /// Configuration for STL decomposition.
 ///
 /// Collects all tuning parameters for [`stl_decompose_with_config`], with sensible
@@ -52,6 +83,21 @@ pub struct StlResult {
 /// let mut config = StlConfig::default();
 /// config.robust = true;
 /// config.s_window = Some(13);
+/// ```
+///
+/// The results of R's `stl`:
+/// ```
+/// use fdars_core::detrend::stl::{stl_decompose_with_config, StlConfig, StlVariant};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// let y: Vec<f64> = (0..48).map(|i| f64::from(i % 12) + 0.1 * f64::from(i)).collect();
+/// let data = FdMatrix::from_column_major(y, 1, 48).unwrap();
+/// let mut config = StlConfig::default();
+/// config.variant = StlVariant::Cleveland;
+/// let r = stl_decompose_with_config(&data, 12, &config);
+/// assert_eq!(r.l_window, Some(13));
+/// // A season that repeats exactly and a straight line come back without a remainder, also at the ends.
+/// assert!(r.remainder.as_slice().iter().all(|v| v.abs() < 1e-9));
 /// ```
 #[derive(Debug, Clone, PartialEq, Default)]
 #[non_exhaustive]
@@ -70,6 +116,9 @@ pub struct StlConfig {
     pub inner_iterations: Option<usize>,
     /// Number of outer loop iterations (default: `None` for auto = 1 or 15 if robust).
     pub outer_iterations: Option<usize>,
+    /// Treatment of the ends and of the low-pass filter (default: [`StlVariant::Truncated`], which differs from
+    /// R's `stl`). [`StlVariant::Cleveland`] also has other defaults for `l_window` and the iterations.
+    pub variant: StlVariant,
 }
 
 /// STL Decomposition using a [`StlConfig`] struct.
@@ -89,6 +138,17 @@ pub struct StlConfig {
 /// * `period` — Seasonal period length
 /// * `config` — Tuning parameters
 pub fn stl_decompose_with_config(data: &FdMatrix, period: usize, config: &StlConfig) -> StlResult {
+    if config.variant == StlVariant::Cleveland {
+        return match check_stl(
+            data,
+            period,
+            config.inner_iterations,
+            config.outer_iterations,
+        ) {
+            Ok(()) => compute_cleveland(data, period, config),
+            Err(_) => unusable(data, period),
+        };
+    }
     stl_decompose(
         data,
         period,
@@ -113,6 +173,16 @@ pub fn try_stl_decompose_with_config(
     period: usize,
     config: &StlConfig,
 ) -> Result<StlResult, FdarError> {
+    if config.variant == StlVariant::Cleveland {
+        check_stl(
+            data,
+            period,
+            config.inner_iterations,
+            config.outer_iterations,
+        )?;
+        check_finite_input(data.as_slice(), "data")?;
+        return Ok(compute_cleveland(data, period, config));
+    }
     try_stl_decompose(
         data,
         period,
@@ -188,6 +258,8 @@ fn unusable(data: &FdMatrix, period: usize) -> StlResult {
 /// * `outer_iterations` - Number of outer loop iterations (None for auto)
 ///
 /// # Differences from R's `stl`
+///
+/// With [`StlVariant::Cleveland`] in [`stl_decompose_with_config`] only the last one is left.
 ///
 /// - R smooths the low-pass filter with `l.window = nextodd(period)` by default. Here this needs
 ///   `l_window = Some(period)`.
@@ -289,22 +361,69 @@ fn compute_stl_decompose(
     inner_iterations: Option<usize>,
     outer_iterations: Option<usize>,
 ) -> StlResult {
-    let (n, m) = data.shape();
+    let (s_win, t_win) = smoothing_windows(period, s_window, t_window);
+    let l_win = l_window.map(|w| w.max(3) | 1);
+    let n_inner = inner_iterations.unwrap_or(2);
+    let n_outer = outer_iterations.unwrap_or(if robust { 15 } else { 1 });
+    let fit = |curve: &[f64]| {
+        stl_single_series(curve, period, s_win, t_win, l_win, robust, n_inner, n_outer)
+    };
+    StlResult {
+        period,
+        s_window: s_win,
+        t_window: t_win,
+        l_window: l_win,
+        inner_iterations: n_inner,
+        outer_iterations: n_outer,
+        ..fit_curves(data, fit)
+    }
+}
+
+/// Seasonal and trend window. R's default for the trend.
+fn smoothing_windows(
+    period: usize,
+    s_window: Option<usize>,
+    t_window: Option<usize>,
+) -> (usize, usize) {
     let s_win = s_window.unwrap_or(7).max(3) | 1;
     let t_win = t_window.unwrap_or_else(|| {
         let ratio = 1.5 * period as f64 / (1.0 - 1.5 / s_win as f64);
         let val = ratio.ceil() as usize;
         val.max(3) | 1
     });
-    let l_win = l_window.map(|w| w.max(3) | 1);
-    let n_inner = inner_iterations.unwrap_or(2);
-    let n_outer = outer_iterations.unwrap_or(if robust { 15 } else { 1 });
-    let results: Vec<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>)> = iter_maybe_parallel!(0..n)
+    (s_win, t_win)
+}
+
+fn compute_cleveland(data: &FdMatrix, period: usize, config: &StlConfig) -> StlResult {
+    let (seasonal, trend) = smoothing_windows(period, config.s_window, config.t_window);
+    let (inner, passes) = if config.robust { (1, 16) } else { (2, 1) };
+    let windows = Windows {
+        period,
+        seasonal,
+        trend: trend.max(3) | 1,
+        low_pass: config.l_window.unwrap_or(period).max(3) | 1,
+        inner: config.inner_iterations.unwrap_or(inner),
+        passes: config.outer_iterations.unwrap_or(passes),
+        robust: config.robust,
+    };
+    StlResult {
+        period,
+        s_window: windows.seasonal,
+        t_window: windows.trend,
+        l_window: Some(windows.low_pass),
+        inner_iterations: windows.inner,
+        outer_iterations: windows.passes,
+        ..fit_curves(data, |curve| stl_cleveland::decompose(curve, &windows))
+    }
+}
+
+/// Decompose every curve with `fit`. The windows and iterations are those of [`unusable`].
+fn fit_curves(data: &FdMatrix, fit: impl Fn(&[f64]) -> StlParts + Sync) -> StlResult {
+    let (n, m) = data.shape();
+    let results: Vec<StlParts> = iter_maybe_parallel!(0..n)
         .map(|i| {
             let curve: Vec<f64> = (0..m).map(|j| data[(i, j)]).collect();
-            stl_single_series(
-                &curve, period, s_win, t_win, l_win, robust, n_inner, n_outer,
-            )
+            fit(&curve)
         })
         .collect();
     let mut trend = FdMatrix::zeros(n, m);
@@ -330,12 +449,7 @@ fn compute_stl_decompose(
         seasonal,
         remainder,
         weights,
-        period,
-        s_window: s_win,
-        t_window: t_win,
-        l_window: l_win,
-        inner_iterations: n_inner,
-        outer_iterations: n_outer,
+        ..unusable(data, 0)
     }
 }
 
@@ -348,7 +462,7 @@ fn stl_single_series(
     robust: bool,
     n_inner: usize,
     n_outer: usize,
-) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+) -> StlParts {
     let m = data.len();
     let mut trend = vec![0.0; m];
     let mut seasonal = vec![0.0; m];

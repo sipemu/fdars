@@ -88,7 +88,9 @@ fn undecomposed(values: &[f64], window_length: usize) -> SsaResult {
 /// [the test for a period](crate::seasonal#is-there-a-period).
 ///
 /// The groups are detected only if both are None. If one is given, the other group is empty (zeros)
-/// unless it is given too, and no period is detected (`detected_period` and `confidence` are 0).
+/// unless it is given too, and no period is detected (`detected_period` and `confidence` are 0). The given group does
+/// not depend on the other one. `noise` has all components that are in neither group, so also the season if only the
+/// trend is given.
 ///
 /// # Returns
 /// `SsaResult` with decomposed components and diagnostics. A series that cannot be

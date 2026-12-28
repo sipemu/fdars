@@ -423,7 +423,7 @@ pub use landmark::{
 };
 
 // Re-export detrending types
-pub use detrend::{DecomposeResult, StlConfig, StlResult, TrendResult};
+pub use detrend::{DecomposeResult, StlConfig, StlResult, StlVariant, TrendResult};
 
 // Re-export simulation types (incl. FTS-03-04/05 functional VAR/VMA + FARMA simulators, plan 41-02)
 pub use simulation::{sim_farma, sim_fvarma, EFunType, EValType, FarmaResult, FvarmaResult};

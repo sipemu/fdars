@@ -741,7 +741,9 @@ fn compute_analyze_peak_timing(
 /// - Whether peak timing is stable or variable
 /// - Which cycles have weak or missing seasonality
 ///
-/// The strength is that of the mean curve, but the peak timing is that of the first curve.
+/// The strength is that of the mean curve, but the peak timing is that of the first curve, so a first curve with
+/// other peaks than the rest decides between stable and variable timing. For several curves with a common season
+/// pass their mean curve.
 ///
 /// The grid must be evenly spaced (see [`detect_peaks`](crate::seasonal::detect_peaks)).
 ///
