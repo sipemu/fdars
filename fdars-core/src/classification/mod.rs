@@ -63,7 +63,8 @@ pub struct ClassifCvResult {
     pub error_rate: f64,
     /// Per-fold error rates
     pub fold_errors: Vec<f64>,
-    /// Best ncomp (if tuned)
+    /// Largest number of components used in a fold: the requested number, or fewer if the training curves
+    /// or points are fewer. The requested number for methods without components.
     pub best_ncomp: usize,
 }
 

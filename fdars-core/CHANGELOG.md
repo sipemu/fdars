@@ -29,10 +29,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Classifiers: classes missing from a fold, number of components, and input that is not valid** (GH #150). Results for ordinary data keep their bits.
   - **Results change: `fclassif_cv` never predicts a class without training curves in a fold**, for "lda", "qda" and "dd". Such a class had a mean of 0 (or a depth of 0) and could be predicted, so the error rate could be 0 for a class with a single curve.
     "lda" also divides the variance by the number of curves minus the number of classes that have curves. The folds are not stratified; this is documented now.
+  - **Results change: equal depths in `fclassif_dd` and `fclassif_cv` with "dd".** A curve beside all classes has the same depth, 0, in each, and went to the last class. Now the class with the nearest mean curve wins, in units of the spread of the class.
+    In simulations this lowers the error among such curves from 55 % to 28 %. Curves with a single deepest class keep their class.
+  - **Results change: `best_ncomp` of `fclassif_cv`** for "lda", "qda" and "knn", if more components are requested than exist. It repeated the request, for example 50 for curves with 5 points. It is now the largest number that a fold used. The error rates are the same.
   - **Results change: `ncomp` of `fclassif_lda`, `fclassif_qda` and `fclassif_knn`** with covariates, if fewer components exist than requested. The covariates were counted as components. The predictions are the same.
   - **Results change: the confusion matrix of `cv_fdata` is empty if a label or a prediction is above 4095.** The accuracy is still there. The matrix has a row and a column for each class up to the largest one, so a single prediction of 1e6 needed 8 TB. `create_stratified_folds`
     needs no memory for unused labels any more, with the same folds.
   - **New errors:** NaN and infinite values in `discover_shapelets`, `shapelet_transform`, `shapelet_transform_fit` and `ShapeletTransformFit::transform` (windows with NaN were skipped, or the distance was NaN); negative distances in `knn_classify_from_distances`;
+    NaN and infinite features in `gmm_em`, and such data, covariates and weights in `gmm_cluster` (all curves went to cluster 0, and the fit counted as converged);
     "kernel" in `fclassif_cv`, if a curve is infinitely far from all training curves (it went to the last class); an infinite variance in `generate_gaussian_process` (the sample was infinite and NaN).
 - **Limits in units of time, and clearer errors** (GH #149). Results for ordinary time spans keep their bits.
   - **Results change for very small or very large units of time**, where absolute limits had an effect: `lomb_scargle` for time spans below 1e-10 (the period was that of a span of 1e-10); the amplitude trends of `detect_amplitude_modulation` and `detect_amplitude_modulation_wavelet`, which were 0 for time spans of about 1e-6 and below;

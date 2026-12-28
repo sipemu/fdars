@@ -465,16 +465,17 @@ fn fclassif_cv_kernel_does_not_underflow() {
 fn fclassif_cv_dd() {
     // Fraiman-Muniz depth 1 - |1/2 - F(x)| of the held-out constant curve. Inner curves of a
     // class have 0 < F < 1 in their own class and F = 0 or 1 in the other one: correct. The
-    // extremes 0, 4, 10, 14 have F = 0 or 1 in both classes; the tie goes to the last class, as
-    // in fclassif_dd, which is wrong for 0 and 4: 2 of 10.
+    // extremes 0, 4, 10, 14 have F = 0 or 1 in both classes; the tie goes to the class with the
+    // nearest centre, as in fclassif_dd, which is right for all (GH #150).
     let x = constant_curves(&LEVELS);
-    assert!((loo_error(&x, None, "dd") - 0.2).abs() < 1e-15);
+    assert!((loo_error(&x, None, "dd") - 0.0).abs() < 1e-15);
 
-    // Identical curves tie everywhere: all of class 0 is wrong. With the covariate the rank
-    // depth min(F, 1 - F) decides: again only 0 and 4 are wrong.
+    // Identical curves tie everywhere, also in the distances: the tie goes to the last class and all
+    // of class 0 is wrong. With the covariate the rank depth min(F, 1 - F) decides, and its distance
+    // for the extremes: none is wrong.
     let same = constant_curves(&[1.0; 10]);
     assert!((loo_error(&same, None, "dd") - 0.5).abs() < 1e-15);
-    assert!((loo_error(&same, Some(&column(&LEVELS)), "dd") - 0.2).abs() < 1e-15);
+    assert!((loo_error(&same, Some(&column(&LEVELS)), "dd") - 0.0).abs() < 1e-15);
 }
 
 #[test]

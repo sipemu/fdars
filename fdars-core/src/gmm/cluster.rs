@@ -1,6 +1,6 @@
 //! Clustering wrapper and prediction for GMM.
 
-use super::em::{e_step, gmm_em, hard_assignments, resp_to_membership};
+use super::em::{check_finite_features, e_step, gmm_em, hard_assignments, resp_to_membership};
 use super::init::{build_features, coefficient_features};
 use super::{CovType, GmmClusterResult, GmmFitResult};
 use crate::basis::projection::{
@@ -11,7 +11,7 @@ use crate::error::FdarError;
 use crate::fit_grid::tolerance;
 use crate::grid::validate_argvals;
 use crate::helpers::{fdata_interpolate, InterpolationMethod};
-use crate::linalg::symmetric_eigen_checked;
+use crate::linalg::{check_finite_input, symmetric_eigen_checked};
 use crate::matrix::FdMatrix;
 use crate::new_data::{check_covariate_rows, NO_LABEL};
 use nalgebra::{DMatrix, DVector};
@@ -110,6 +110,7 @@ impl Default for GmmClusterConfig {
 ///
 /// Returns [`FdarError::ComputationFailed`] if basis projection fails or no
 /// valid GMM fit is found for any K in the given range.
+/// Returns [`FdarError::InvalidParameter`] if `data`, `covariates` or `cov_weight` are NaN or infinite.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn gmm_cluster_with_config(
     data: &FdMatrix,
@@ -157,6 +158,7 @@ pub fn gmm_cluster_with_config(
 ///
 /// Returns [`FdarError::ComputationFailed`] if basis projection fails or no
 /// valid GMM fit is found for any K in the given range.
+/// Returns [`FdarError::InvalidParameter`] if `data`, `covariates` or `cov_weight` are NaN or infinite.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn gmm_cluster(
     data: &FdMatrix,
@@ -173,11 +175,18 @@ pub fn gmm_cluster(
     seed: u64,
     use_icl: bool,
 ) -> Result<GmmClusterResult, FdarError> {
+    check_finite_input(data.as_slice(), "data")?;
+    if let Some(covariates) = covariates {
+        check_finite_input(covariates.as_slice(), "covariates")?;
+        check_finite_input(&[cov_weight], "cov_weight")?;
+    }
     let (features, _d) = build_features(data, argvals, covariates, nbasis, basis_type, cov_weight)
         .ok_or_else(|| FdarError::ComputationFailed {
             operation: "build_features",
             detail: "basis projection failed; check that nbasis <= number of evaluation points and data is non-degenerate".to_string(),
         })?;
+    // Finite input can still overflow.
+    check_finite_features(&features)?;
 
     let mut bic_values = Vec::new();
     let mut icl_values = Vec::new();

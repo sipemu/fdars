@@ -157,7 +157,11 @@ pub fn fclassif_cv(
     Ok(ClassifCvResult {
         error_rate,
         fold_errors,
-        best_ncomp: ncomp,
+        best_ncomp: match method {
+            "kernel" | "dd" => ncomp,
+            // The smallest fold has n / nfold curves.
+            _ => ncomp.min(n - n / nfold).min(data.ncols()),
+        },
     })
 }
 

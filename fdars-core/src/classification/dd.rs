@@ -45,6 +45,99 @@ pub(super) fn blend_scalar_depths(
     }
 }
 
+/// Squared distances to the centres of the classes, in units of the spread of each class, for curves with
+/// the same depth in several classes.
+struct ClassCentres<'a> {
+    values: &'a FdMatrix,
+    /// Mean of every class at every point.
+    means: Vec<Vec<f64>>,
+    /// Points in one unit: the same for all for curves, one each for covariates.
+    spreads: Vec<Vec<f64>>,
+}
+
+impl<'a> ClassCentres<'a> {
+    /// `joint` for curves, whose points have the same unit.
+    fn new(values: &'a FdMatrix, class_indices: &[Vec<usize>], joint: bool) -> Self {
+        let m = values.ncols();
+        let mut means = Vec::with_capacity(class_indices.len());
+        let mut sums = Vec::with_capacity(class_indices.len());
+        for members in class_indices {
+            let count = members.len().max(1) as f64;
+            let over = |f: &dyn Fn(f64) -> f64, j: usize| -> f64 {
+                members.iter().map(|&i| f(values[(i, j)])).sum()
+            };
+            let mean: Vec<f64> = (0..m).map(|j| over(&|v| v, j) / count).collect();
+            let sum: Vec<f64> = (0..m)
+                .map(|j| over(&|v| (v - mean[j]).powi(2), j))
+                .collect();
+            let total = sum.iter().sum::<f64>();
+            sums.push(if joint { vec![total; m] } else { sum });
+            means.push(mean);
+        }
+        // A class without spread of its own gets that of all classes.
+        let members: usize = class_indices.iter().map(Vec::len).sum();
+        let present = class_indices.iter().filter(|c| !c.is_empty()).count();
+        let freedom = members.saturating_sub(present).max(1) as f64;
+        let spreads = (0..class_indices.len())
+            .map(|c| {
+                let own = class_indices[c].len().saturating_sub(1).max(1) as f64;
+                (0..m)
+                    .map(|j| {
+                        let pooled = sums.iter().map(|s| s[j]).sum::<f64>() / freedom;
+                        let candidates = [sums[c][j] / own, pooled, 1.0];
+                        candidates.into_iter().find(|&v| v > 0.0).unwrap_or(1.0)
+                    })
+                    .collect()
+            })
+            .collect();
+        Self {
+            values,
+            means,
+            spreads,
+        }
+    }
+
+    fn distance(&self, i: usize, c: usize) -> f64 {
+        (0..self.values.ncols())
+            .map(|j| (self.values[(i, j)] - self.means[c][j]).powi(2) / self.spreads[c][j])
+            .sum()
+    }
+}
+
+/// Classes of the curves `idx`: the largest depth, and for equal depths the nearest centre.
+fn deepest_classes(
+    data: &FdMatrix,
+    scalar_covariates: Option<&FdMatrix>,
+    class_indices: &[Vec<usize>],
+    depth_scores: &FdMatrix,
+    idx: &[usize],
+) -> Vec<usize> {
+    let curves = ClassCentres::new(data, class_indices, true);
+    let covariates = scalar_covariates
+        .filter(|z| z.ncols() > 0)
+        .map(|z| ClassCentres::new(z, class_indices, false));
+    // The weights of the depths.
+    let distance = |i: usize, c: usize| match &covariates {
+        None => curves.distance(i, c),
+        Some(z) => 0.7 * curves.distance(i, c) + 0.3 * z.distance(i, c) / z.values.ncols() as f64,
+    };
+    idx.iter()
+        .map(|&i| {
+            let scores = depth_scores.row(i);
+            let class = argmax_class(&scores);
+            let tied = (0..scores.len()).filter(|&c| scores[c] == scores[class]);
+            let mut best = (f64::INFINITY, class);
+            for c in tied {
+                let d = distance(i, c);
+                if d <= best.0 {
+                    best = (d, c);
+                }
+            }
+            best.1
+        })
+        .collect()
+}
+
 /// Classify the curves `test_idx` by their depth in the classes formed by the curves `train_idx`,
 /// with the depths of [`fclassif_dd`]. `labels` has the class of every curve of `data`. A class without
 /// training curves is never predicted.
@@ -73,13 +166,20 @@ pub(super) fn dd_predict(
     for c in (0..g).filter(|&c| class_indices[c].is_empty()) {
         depth_scores.column_mut(c).fill(f64::NEG_INFINITY);
     }
-    test_idx
-        .iter()
-        .map(|&i| argmax_class(&depth_scores.row(i)))
-        .collect()
+    deepest_classes(
+        data,
+        scalar_covariates,
+        &class_indices,
+        &depth_scores,
+        test_idx,
+    )
 }
 
 /// Depth-based DD-classifier for functional data.
+///
+/// A curve goes to the class in which it is deepest. If several classes have this depth, for example 0 for a
+/// curve beside all classes, it goes to the one with the nearest mean curve, in units of the spread of the
+/// class (GH #150).
 ///
 /// # Errors
 ///
@@ -122,12 +222,8 @@ pub fn fclassif_dd(
         blend_scalar_depths(&mut depth_scores, cov, &class_indices, n);
     }
 
-    let predicted: Vec<usize> = (0..n)
-        .map(|i| {
-            let scores: Vec<f64> = (0..g).map(|c| depth_scores[(i, c)]).collect();
-            argmax_class(&scores)
-        })
-        .collect();
+    let all: Vec<usize> = (0..n).collect();
+    let predicted = deepest_classes(data, scalar_covariates, &class_indices, &depth_scores, &all);
 
     let accuracy = compute_accuracy(&labels, &predicted);
     let confusion = confusion_matrix(&labels, &predicted, g);

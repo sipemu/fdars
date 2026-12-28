@@ -292,6 +292,19 @@ pub(super) fn finalize_gmm(
     }
 }
 
+/// Reject features that are NaN or infinite: they have no density, and all rows went to cluster 0.
+pub(super) fn check_finite_features(features: &[Vec<f64>]) -> Result<(), FdarError> {
+    for (i, row) in features.iter().enumerate() {
+        if let Some(j) = row.iter().position(|v| !v.is_finite()) {
+            return Err(FdarError::InvalidParameter {
+                parameter: "features",
+                message: format!("must be finite, got {} in row {i}, feature {j}", row[j]),
+            });
+        }
+    }
+    Ok(())
+}
+
 /// Run EM for a Gaussian mixture model on pre-extracted feature vectors.
 ///
 /// # Arguments
@@ -309,7 +322,7 @@ pub(super) fn finalize_gmm(
 ///
 /// Returns [`FdarError::InvalidDimension`] if `features` is empty or has
 /// zero-dimensional feature vectors.
-/// Returns [`FdarError::InvalidParameter`] if `k` is zero or exceeds `n`.
+/// Returns [`FdarError::InvalidParameter`] if `k` is zero or exceeds `n`, or a feature is NaN or infinite.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn gmm_em(
     features: &[Vec<f64>],
@@ -347,6 +360,7 @@ pub fn gmm_em(
             actual: "0".to_string(),
         });
     }
+    check_finite_features(features)?;
 
     let mut rng = StdRng::seed_from_u64(seed);
 

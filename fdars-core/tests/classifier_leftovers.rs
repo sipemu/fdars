@@ -2,7 +2,7 @@
 //! (GH #150).
 
 use fdars_core::classification::{
-    fclassif_cv, fclassif_knn, fclassif_lda, fclassif_qda, knn_classify_from_distances,
+    fclassif_cv, fclassif_dd, fclassif_knn, fclassif_lda, fclassif_qda, knn_classify_from_distances,
 };
 use fdars_core::cv::{
     create_stratified_folds, cv_fdata, try_cv_fdata, CvFdataResult, CvMetrics, CvType,
@@ -64,17 +64,27 @@ fn infinite_distances_give_an_error_in_the_kernel_cv() {
     );
 }
 
-/// The lowest and the highest curve of a class have depth 0 in it when they are held out, and tie with the
-/// class without curves.
+/// Curves beside all classes have depth 0 in each. They went to the last class.
 #[test]
-fn dd_never_predicts_a_class_without_training_curves() {
-    // Class 1 has the levels 0 to 4, class 0 has 10 to 14, class 2 has one curve. Depth 0 everywhere goes
-    // to the last class with training curves. That is class 2 except in its own fold, where it is class 1.
+fn dd_uses_the_nearest_class_for_equal_depths() {
+    // The curve at 50 is the only one of its class, so only this one is wrong when held out.
     let levels = [0.0, 1.0, 2.0, 3.0, 4.0, 10.0, 11.0, 12.0, 13.0, 14.0, 50.0];
     let y = [1, 1, 1, 1, 1, 0, 0, 0, 0, 0, 2];
-    let r = fclassif_cv(&constant_curves(&levels), &GRID, &y, None, "dd", 1, 11, 7).unwrap();
-    // The four extremes and the curve at 50.
-    assert_eq!(r.fold_errors.iter().sum::<f64>(), 5.0);
+    let x = constant_curves(&levels);
+    let r = fclassif_cv(&x, &GRID, &y, None, "dd", 1, 11, 7).unwrap();
+    assert_eq!(r.fold_errors.iter().sum::<f64>(), 1.0);
+
+    // In units of the spread 5 is nearer to the wide class: 5 / 2.6 to 25 / 26, against 5 / 0.026.
+    let wide = [-10.0, -5.0, 0.0, 5.0, 10.0, 24.8, 24.9, 25.0, 25.1, 25.2];
+    for (a, b) in [(0, 1), (1, 0)] {
+        let y: Vec<usize> = (0..10).map(|i| if i < 5 { a } else { b }).collect();
+        // The highest curve of a class has depth 0 in it.
+        let r = fclassif_dd(&constant_curves(&wide), &y, None).unwrap();
+        assert_eq!(r.predicted, y);
+        let unit = wide.map(|v| v * 2f64.powi(-300));
+        let small = fclassif_dd(&constant_curves(&unit), &y, None).unwrap();
+        assert_eq!(small.predicted, y);
+    }
 }
 
 /// Constant curves on 5 points have at most 5 components.
