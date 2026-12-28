@@ -94,6 +94,14 @@ fn default_bandwidth_candidates_by_hand() {
     let c = default_candidates(&d, 5).unwrap();
     assert_eq!(c, [1.0, 2.0, 3.0, 4.0, 5.0, 6.0]);
     assert!(default_candidates(&[0.0; 9], 3).is_err());
+    // 15 distances 1, ..., 15: positions 0.7, 1.4, 2.8, 4.2, 7, 9.8 and 14 from 0
+    let mut d = vec![0.0; 36];
+    let pairs = (0..6).flat_map(|i| (i + 1..6).map(move |j| i * 6 + j));
+    for (value, at) in (1..16).zip(pairs) {
+        d[at] = f64::from(value);
+    }
+    let c = default_candidates(&d, 6).unwrap();
+    assert_eq!(c, [2.0, 4.0, 5.0, 8.0, 11.0, 15.0]);
 }
 
 #[test]
