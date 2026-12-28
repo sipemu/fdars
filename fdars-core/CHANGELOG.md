@@ -26,17 +26,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
-- **Steep densities did not come back from the log-quantile-density transform, and distances of narrow densities were wrong** (GH #146).
+- **Steep densities did not come back from the log-quantile-density transform** (GH #146).
   - **Results change: `inverse_lqd` if ψ changes by more than ln 2 between two quantiles.** Simpson's rule was used for values up to 1e20 at the ends of the quantile function. For a normal density with standard deviation 0.05
     and height 8 on [0, 1], the largest error after `lqd_transform` and `inverse_lqd` was about 7 with any number of points. It is now 0.67 with 201 points and quantiles, and 0.008 with 2001 and 20001. For an exponential density with rate 20
     (height 20) on 201 or more points it was 199 to 3555 and is now at most 0.7. Other results of `inverse_lqd` keep their bits.
   - **Results change: `lqd_transform`, and with it `lqd_fpca`.** ψ(1) is now minus the log density at the last point. For many densities it was the value a little before it, which differed by 0.01 for a normal density with
     standard deviation 0.15 on 41 points and by 0.8 for a density that is nearly 0 at the end. If the distribution function missed 1 by more than a tenth of a quantile step (coarse grids), it is now divided by its last value;
     several quantiles near the end had the value at the end before. All other values of ψ keep their bits.
-  - **Results change: `wasserstein2_distance`, `wasserstein_barycenter`, `frechet_mean` and Fréchet regression of densities that are nearly 0 at the right end, or on a grid too coarse for them.** Rounding could make the distribution function reach 1
-    far before the last point, and the last quantile was that point. The distance of two normal densities with standard deviation 0.05 that are 0.03 apart was 0.034 on 41 points and is now 0.030. The barycenter of
-    a single such density had an error of 4.6 on 2001 points, now 0.03.
-  - The distribution function can no longer decrease for a peak narrower than the grid step. Its total stays as it was, and so do all distribution functions that did not decrease.
+  - The distribution function in `lqd_transform` can no longer decrease for a peak narrower than the grid step.
   - Limit, now documented at `inverse_lqd`: ψ does not show the shape of the density between two quantiles. If a flat part of the support holds less probability than one quantile step, use more quantiles or a shorter grid.
     A normal density with standard deviation 0.05 plus 0.01 has an error of 3.7 with 201 quantiles (2.1 before) and 0.028 with 2001 (0.019 before).
 - **`elastic_logistic` depended on the number of points and on the unit of time, and small curves lost their β** (GH #174).

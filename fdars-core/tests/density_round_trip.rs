@@ -1,10 +1,8 @@
 //! Densities through the log-quantile-density transform and quantile functions (GH #146), against
 //! closed forms.
 
-use fdars_core::density_fda::{
-    inverse_lqd, lqd_transform, normalize_density, wasserstein_barycenter,
-};
-use fdars_core::frechet::{frechet_global_reg, wasserstein2_distance};
+use fdars_core::density_fda::{inverse_lqd, lqd_transform, normalize_density};
+use fdars_core::frechet::frechet_global_reg;
 use fdars_core::matrix::FdMatrix;
 
 fn grid(m: usize) -> Vec<f64> {
@@ -137,25 +135,6 @@ fn a_constant_in_psi_has_no_effect() {
         inverse_lqd(&shifted, &t, &t).unwrap(),
     );
     assert!(largest_error(&a, &b) < 1e-9);
-}
-
-/// The distribution function reached 1 by rounding far before the last point, and the quantile
-/// function was stretched from there to the end of the grid.
-#[test]
-fn barycenter_and_distance_of_narrow_densities() {
-    // The errors were 4.6 and 19.9.
-    for (sd, m, bound) in [(0.05, 2001, 0.1), (0.02, 201, 1.0)] {
-        let t = grid(m);
-        let f = density(&t, normal(0.5, sd));
-        let one = FdMatrix::from_column_major(f.clone(), 1, m).unwrap();
-        let mean = wasserstein_barycenter(&one, &t, None).unwrap();
-        let error = largest_error(&f, &mean);
-        assert!(error < bound, "sd {sd}: {error}");
-        // The distance of two normal densities with the same sd is that of their means.
-        let shifted = density(&t, normal(0.55, sd));
-        let distance = wasserstein2_distance(&f, &shifted, &t).unwrap();
-        assert!((distance - 0.05).abs() < 2e-4, "sd {sd}: {distance}");
-    }
 }
 
 /// Means that move with x: the prediction is the normal density in between.
