@@ -120,6 +120,8 @@ pub fn conformal_generic_regression(
 /// Works with **binary classification** models only. For binary models,
 /// `predict_from_scores` returns P(Y=1), which is converted to proper
 /// probabilities `[1-p, p]` for conformal scoring.
+/// A support vector machine ([`fclassif_svm_fit`](crate::classification::fclassif_svm_fit)) gives only 0 or 1 here.
+/// The coverage holds, but every prediction set then has either one class or both.
 ///
 /// # Calibration indices
 ///

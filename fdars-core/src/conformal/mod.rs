@@ -20,7 +20,7 @@
 //!   [`PartialReferenceMissing::ObservedSupport`])
 //!
 //! **Classification** (prediction sets):
-//! - [`conformal_classif`] — LDA / QDA / kNN classifiers
+//! - [`conformal_classif`] — LDA / QDA / kNN / naive Bayes classifiers
 //! - [`conformal_logistic`] — Functional logistic regression
 //! - [`conformal_elastic_logistic`] — Elastic logistic regression
 //! - [`conformal_generic_classification`] — Any [`FpcPredictor`](crate::explain_generic::FpcPredictor) model

@@ -2,7 +2,8 @@
 
 use crate::classification::{
     append_scalar_covariates, classif_predict_probs, fclassif_knn_fit_with_argvals,
-    fclassif_lda_fit_with_argvals, fclassif_qda_fit_with_argvals, remap_labels, ClassifFit,
+    fclassif_lda_fit_with_argvals, fclassif_naive_bayes_fit_with_argvals,
+    fclassif_qda_fit_with_argvals, remap_labels, ClassifFit, NaiveBayesDensity,
 };
 use crate::cv::subset_vec;
 use crate::elastic_regression::{
@@ -23,7 +24,7 @@ use super::{
     ClassificationScore, ConformalClassificationResult, ConformalMethod,
 };
 
-/// Split-conformal prediction sets for functional classifiers (LDA / QDA / kNN).
+/// Split-conformal prediction sets for functional classifiers (LDA / QDA / kNN / naive Bayes).
 ///
 /// Splits data, refits the specified classifier on the proper-training subset,
 /// computes non-conformity scores on calibration, then builds prediction sets
@@ -40,7 +41,8 @@ use super::{
 /// * `covariates_train`, `covariates_test` — Scalar covariates of both data sets, or `None` for both.
 ///   They are features next to the FPC scores, as in
 ///   [`fclassif_lda`](crate::classification::fclassif_lda)
-/// * `classifier` — One of `"lda"`, `"qda"`, or `"knn"`
+/// * `classifier` — One of `"lda"`, `"qda"`, `"knn"` or `"naive_bayes"` (with normal densities). There is no
+///   `"svm"`: [`fclassif_svm`](crate::classification::fclassif_svm) has no class probabilities, only votes
 /// * `k_nn` — Number of neighbors (only used if `classifier == "knn"`)
 /// * `score_type` — [`ClassificationScore::Lac`] or [`ClassificationScore::Aps`]
 ///
@@ -51,7 +53,7 @@ use super::{
 /// `data` and `test_data` have different numbers of columns, or the covariates are given for only
 /// one of the two data sets, have different columns, or do not have one row per curve.
 /// Returns [`FdarError::InvalidParameter`] if `cal_fraction` or `alpha` is not in (0, 1),
-/// `classifier` is not one of `"lda"`, `"qda"`, or `"knn"`, or a curve or covariate has NaN or
+/// `classifier` is not one of `"lda"`, `"qda"`, `"knn"` or `"naive_bayes"`, or a curve or covariate has NaN or
 /// infinite values.
 /// Returns [`FdarError::ComputationFailed`] if the classifier fitting fails.
 #[must_use = "expensive computation whose result should not be discarded"]
@@ -172,11 +174,27 @@ pub fn conformal_classif_with_argvals(
             ncomp,
             k_nn,
         )?,
+        "naive_bayes" => fclassif_naive_bayes_fit_with_argvals(
+            &proper_data,
+            &proper_y,
+            argvals,
+            proper_cov.as_ref(),
+            ncomp,
+            NaiveBayesDensity::Gaussian,
+        )?,
+        "svm" => {
+            return Err(FdarError::InvalidParameter {
+                parameter: "classifier",
+                message: "'svm' has no class probabilities, only votes, so the prediction sets would \
+                          mostly hold either one class or all; use 'lda', 'qda', 'knn' or 'naive_bayes'"
+                    .to_string(),
+            })
+        }
         _ => {
             return Err(FdarError::InvalidParameter {
                 parameter: "classifier",
                 message: format!(
-                    "unknown classifier '{classifier}', expected 'lda', 'qda', or 'knn'"
+                    "unknown classifier '{classifier}', expected 'lda', 'qda', 'knn' or 'naive_bayes'"
                 ),
             })
         }
