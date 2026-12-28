@@ -91,7 +91,7 @@ pub enum PeerPenalty {
     ///
     /// The differences are those of neighbouring points, whatever their distance. The same λ therefore smooths
     /// less on a finer grid, and on an uneven grid a large λ gives a line in the index, not in t.
-    /// [`Curvature`](Self::Curvature) has neither of these faults.
+    /// [`Curvature`](Self::Curvature) has neither of these faults. [`LambdaChoice::Reml`] makes up for the first one.
     Difference { order: usize },
     /// Roughness penalty `λ ∫ β''(t)² dt`, with the values of the grid (GH #173).
     ///
@@ -147,9 +147,10 @@ pub enum LambdaChoice {
     /// squares of the design in the directions that have a penalty.
     #[default]
     Gcv,
-    /// Estimate λ = σ²_e / σ²_u by restricted maximum likelihood (REML) in the mixed model from the
-    /// eigendecomposition of the penalty matrix Q (null space → fixed effect; range
-    /// space → random effect b ∼ N(0, σ²_u I)). Fully deterministic, and the fit does not depend on
+    /// Estimate λ = σ²_e / σ²_u by restricted maximum likelihood (REML) in the mixed model in which β is a random
+    /// function with the density `exp(-β'Qβ / (2σ²_u))`. Functions with `Qβ = 0`, such as straight lines for
+    /// [`PeerPenalty::Difference`], are fixed effects, and so is the intercept. This is the criterion of
+    /// `mgcv::gam(method = "REML")` with `paraPen`. Fully deterministic, and the fit does not depend on
     /// the units of the response, the curves or the domain. Without signal λ is at most 1e6 and
     /// without noise at least 1e-10 times the largest eigenvalue of the design of the random effect.
     Reml,
@@ -316,8 +317,9 @@ pub fn peer(
 
     // 4. Build penalty Q (m×m, row-major)
     let q = build_q(m, &config.penalty)?;
-    let basis = UnitBasis::new(&config.penalty, argvals);
+    let basis = UnitBasis::new(config, &q, argvals)?;
     let design = UnitBasis::design(basis.as_ref(), &wc);
+    let q = UnitBasis::penalty(basis.as_ref(), q);
 
     // 5. WtW (m×m, row-major, symmetric) and wty (length m)
     let (wtw, wty) = peer_compute_wtw_wty(&design, &yc, n, m);
@@ -385,7 +387,9 @@ pub fn peer(
 /// `famm::fit_scalar_mixed_model` for subject-level random intercepts.
 /// The mixed model gives the variances σ²_u between subjects and σ²_e of the residuals, and with them
 /// the covariance Σ of the response. β(t), in the space of the FPCs, then minimises
-/// `(y − Wβ)'Σ⁻¹(y − Wβ) + λβ'Qβ` for centred y and W. GCV and REML select λ for this criterion.
+/// `(y − Wβ)'Σ⁻¹(y − Wβ) + λβ'Qβ` for centred y and W. GCV and REML select λ for this criterion. REML with
+/// [`PeerPenalty::Difference`] or [`PeerPenalty::Decree`] takes the space of the FPCs into account; otherwise λ is the one for
+/// any β, which can be too large if β is not in this space.
 ///
 /// **ncomp cap:** `min(n − 1, m, 10)` — documented; prevents over-parameterisation
 /// at small n.
@@ -453,7 +457,6 @@ pub fn lpeer(
     let (wc, yc, w_bar, y_bar) = peer_build_centered_design(data, y, argvals, n, m);
 
     let q = build_q(m, &config.penalty)?;
-    let basis = UnitBasis::new(&config.penalty, argvals);
 
     // 2. FPC score reduction — cap at min(n-1, m, 10); raw scores, no h.sqrt() rescaling
     let ncomp = (n - 1).min(m).min(10);
@@ -472,19 +475,33 @@ pub fn lpeer(
     }
 
     // 4. λ selection
-    let (lambda, gcv_score, lambda_method) = match &config.lambda {
-        LambdaChoice::Fixed(lam) => (*lam, None, LambdaMethod::Fixed),
-        _ => {
-            let design = UnitBasis::design(basis.as_ref(), &wc);
-            lpeer_select_lambda(&design, &yc, &q, &sm_dense, n_subjects, &result, config)?
+    let component_penalty = match (&config.penalty, &config.lambda) {
+        (PeerPenalty::Curvature, _) => {
+            CurvaturePenalty::new(argvals).quadratic_form(&fpca.rotation)
         }
+        // Without the rounding errors of D'D, which matter for a large λ.
+        (PeerPenalty::Difference { .. }, LambdaChoice::Reml) => {
+            CurvaturePenalty::of_differences(m).quadratic_form(&fpca.rotation)
+        }
+        _ => penalty_on_components(&q, &fpca.rotation),
+    };
+    let select = |design: &FdMatrix, basis: Option<&UnitBasis>, q: Vec<f64>| {
+        let design = UnitBasis::design(basis, design);
+        let q = UnitBasis::penalty(basis, q);
+        lpeer_select_lambda(&design, &yc, &q, &sm_dense, n_subjects, &result, config)
+    };
+    let (lambda, gcv_score, lambda_method) = match (&config.lambda, &config.penalty) {
+        (LambdaChoice::Fixed(lam), _) => (*lam, None, LambdaMethod::Fixed),
+        // For the coefficients γ of the components, as in step 5: a function without a penalty is a fixed effect only
+        // if it is a combination of the components.
+        (LambdaChoice::Reml, PeerPenalty::Difference { .. } | PeerPenalty::Decree(..)) => {
+            let basis = UnitBasis::of_matrix(&component_penalty, ncomp)?;
+            select(scores, Some(&basis), Vec::new())?
+        }
+        _ => select(&wc, UnitBasis::new(config, &q, argvals)?.as_ref(), q)?,
     };
 
     // 5. Penalized-GLS re-solve in FPC-score space (applies λQ penalty).
-    let component_penalty = match config.penalty {
-        PeerPenalty::Curvature => CurvaturePenalty::new(argvals).quadratic_form(&fpca.rotation),
-        _ => penalty_on_components(&q, &fpca.rotation),
-    };
     let gamma = lpeer_penalized_gls(
         &yc,
         scores,
@@ -886,22 +903,81 @@ fn peer_compute_wtw_wty(wc: &FdMatrix, yc: &[f64], n: usize, m: usize) -> (Vec<f
     (wtw, wty)
 }
 
-/// The unknowns θ of [`PeerPenalty::Curvature`], β = Tθ: a constant, a slope and the second derivatives.
+/// Unknowns θ with β = Tθ, whose penalty is `β'Qβ = θ_s² + θ_{s+1}² + …`. The first s have none.
 ///
-/// In terms of β, the entries of the penalty grow with 1/h³, and with a large λ the straight lines are lost in rounding.
-struct UnitBasis(DMatrix<f64>);
+/// In terms of β, the entries of the penalty exceed those of the curves by many orders of magnitude if λ is large, and
+/// the functions without a penalty are lost in rounding. With the curvature penalty they also grow with 1/h³.
+struct UnitBasis {
+    /// The matrix T.
+    vectors: DMatrix<f64>,
+    /// The number s of unknowns without a penalty.
+    unpenalised: usize,
+}
 
 impl UnitBasis {
-    /// `None` for the other penalties, whose unknowns are the values of β.
-    fn new(penalty: &PeerPenalty, argvals: &[f64]) -> Option<Self> {
-        (*penalty == PeerPenalty::Curvature)
-            .then(|| Self(CurvaturePenalty::new(argvals).unit_basis(argvals)))
+    /// `None` if the unknowns are the values of β.
+    ///
+    /// REML needs unknowns with the same variance. If β has the penalty `λβ'Qβ`, it is the best prediction in the mixed
+    /// model with the prior density `exp(-β'Qβ / (2σ²_u))` and λ = σ²_e / σ²_u. Functions v with `Qv = 0` are fixed effects. An
+    /// eigenvector with the eigenvalue κ > 0 has a coefficient with the variance σ²_u/κ, not σ²_u, so `v/√κ` is the column
+    /// of T whose θ has the variance σ²_u. For differences, `T` has the inverse of D instead: θ = Dβ.
+    fn new(config: &PeerConfig, q: &[f64], argvals: &[f64]) -> Result<Option<Self>, FdarError> {
+        let of_lines = |vectors| Self {
+            vectors,
+            unpenalised: 2,
+        };
+        let m = argvals.len();
+        Ok(match (&config.penalty, &config.lambda) {
+            (PeerPenalty::Curvature, _) => {
+                Some(of_lines(CurvaturePenalty::new(argvals).unit_basis(argvals)))
+            }
+            (PeerPenalty::Difference { .. }, LambdaChoice::Reml) => {
+                let index: Vec<f64> = (0..m).map(|j| j as f64).collect();
+                let penalty = CurvaturePenalty::of_differences(m);
+                Some(of_lines(penalty.unit_basis(&index)))
+            }
+            (PeerPenalty::Decree(..), LambdaChoice::Reml) => Some(Self::of_matrix(q, m)?),
+            _ => None,
+        })
+    }
+
+    /// From the eigenvectors of a penalty matrix.
+    fn of_matrix(q: &[f64], m: usize) -> Result<Self, FdarError> {
+        let q = DMatrix::from_row_slice(m, m, q);
+        let eigen = symmetric_eigen_checked(q, "peer penalty eigendecomposition")?;
+        // Smaller eigenvalues can be rounding errors. The smallest one of the differences of 1000 points is 3e-11.
+        let limit = rounding_level(m).max(1e-12) * eigen.eigenvalues.amax();
+        let (null, range): (Vec<usize>, Vec<usize>) =
+            (0..m).partition(|&i| eigen.eigenvalues[i] <= limit);
+        let order: Vec<usize> = null.iter().chain(&range).copied().collect();
+        let mut vectors = eigen.eigenvectors.select_columns(&order);
+        for (k, &i) in range.iter().enumerate() {
+            let scale = eigen.eigenvalues[i].sqrt();
+            vectors.column_mut(null.len() + k).unscale_mut(scale);
+        }
+        Ok(Self {
+            vectors,
+            unpenalised: null.len(),
+        })
+    }
+
+    /// The penalty matrix for the unknowns, or `q` without a basis.
+    fn penalty(basis: Option<&Self>, q: Vec<f64>) -> Vec<f64> {
+        let Some(basis) = basis else {
+            return q;
+        };
+        let m = basis.vectors.nrows();
+        let mut unit = vec![0.0; m * m];
+        for i in basis.unpenalised..m {
+            unit[i * m + i] = 1.0;
+        }
+        unit
     }
 
     /// The centred design for the unknowns.
     fn design<'a>(basis: Option<&Self>, wc: &'a FdMatrix) -> Cow<'a, FdMatrix> {
         match basis {
-            Some(basis) => Cow::Owned(FdMatrix::from_dmatrix(&(wc.to_dmatrix() * &basis.0))),
+            Some(basis) => Cow::Owned(FdMatrix::from_dmatrix(&(wc.to_dmatrix() * &basis.vectors))),
             None => Cow::Borrowed(wc),
         }
     }
@@ -909,11 +985,12 @@ impl UnitBasis {
     /// β on the grid.
     fn values(&self, theta: &[f64]) -> Vec<f64> {
         let theta = DMatrix::from_column_slice(theta.len(), 1, theta);
-        (&self.0 * theta).as_slice().to_vec()
+        (&self.vectors * theta).as_slice().to_vec()
     }
 }
 
-/// Build the m×m penalty matrix Q (flat row-major) for the given family, for the unknowns of [`UnitBasis`].
+/// Build the m×m penalty matrix Q (flat row-major) for the given family; empty for [`PeerPenalty::Curvature`], which
+/// always has a [`UnitBasis`].
 fn build_q(m: usize, penalty: &PeerPenalty) -> Result<Vec<f64>, FdarError> {
     match penalty {
         PeerPenalty::Ridge => {
@@ -924,13 +1001,8 @@ fn build_q(m: usize, penalty: &PeerPenalty) -> Result<Vec<f64>, FdarError> {
             Ok(q)
         }
         PeerPenalty::Difference { order: 2 } => Ok(penalty_matrix(m)),
-        PeerPenalty::Curvature => {
-            let mut q = vec![0.0_f64; m * m];
-            for i in 2..m {
-                q[i * m + i] = 1.0;
-            }
-            Ok(q)
-        }
+        // Only used in terms of the unknowns of the unit basis.
+        PeerPenalty::Curvature => Ok(Vec::new()),
         PeerPenalty::Difference { order } => Err(FdarError::InvalidParameter {
             parameter: "penalty",
             message: format!(
@@ -1053,7 +1125,8 @@ fn select_lambda_gcv_peer(
 
 /// Select λ by restricted maximum likelihood (REML), using the eigendecomposition of Q.
 ///
-/// The PEER-as-mixed-model equivalence partitions the m-dimensional coefficient
+/// The positive eigenvalues of Q have to be 1, see [`UnitBasis::new`]: only then have all coefficients in the range the
+/// same variance. The PEER-as-mixed-model equivalence partitions the m-dimensional coefficient
 /// space into:
 /// - Null space of Q (s dimensions) → fixed (unpenalised) effect α.
 /// - Range space of Q (r dimensions) → random effect b ∼ N(0, σ²_u I_r).

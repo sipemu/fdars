@@ -82,12 +82,12 @@ fn config(penalty: PeerPenalty, lambda: LambdaChoice) -> PeerConfig {
 
 const PENALTIES: [PeerPenalty; 2] = [PeerPenalty::Ridge, PeerPenalty::Difference { order: 2 }];
 
-/// mgcv 1.9-4: `gam(y ~ Z0 + Z1, paraPen = list(Z1 = list(diag(ncol(Z1)))), method = "REML")$sp`, with
-/// the centred, weighted curves projected onto the null space (Z0) and the range (Z1) of the penalty.
+/// mgcv 1.9-4: `gam(y ~ W, paraPen = list(W = list(Q)), method = "REML")$sp`, with the centred, weighted curves W and
+/// the penalty matrix Q. `nlme::lme` gives the same.
 #[test]
 fn reml_of_peer_agrees_with_mgcv() {
     let (t, x, y) = sample(40);
-    for (penalty, expected) in PENALTIES.into_iter().zip([0.010549809, 0.016443489]) {
+    for (penalty, expected) in PENALTIES.into_iter().zip([0.010549809, 0.050751316]) {
         let fit = peer(&x, &y, &t, &config(penalty, LambdaChoice::Reml)).unwrap();
         assert!(
             (fit.lambda / expected - 1.0).abs() < 1e-5,
