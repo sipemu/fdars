@@ -830,6 +830,15 @@ fn smooth_monotone_validate(
         });
     }
     check_not_negative(lambda, "lambda")?;
+    if order < 3 && lambda > 0.0 {
+        return Err(crate::FdarError::InvalidParameter {
+            parameter: "order",
+            message: format!(
+                "the penalty needs a second derivative, which splines of order {order} do not have: use order >= 3, \
+                 or lambda = 0 for a fit without a penalty"
+            ),
+        });
+    }
     if max_iter < 1 {
         return Err(crate::FdarError::InvalidParameter {
             parameter: "max_iter",
@@ -1025,7 +1034,7 @@ fn smooth_monotone_gn_step(
 /// * `data` — Observed response values (length m, need not be monotone)
 /// * `argvals` — Evaluation / domain points (length m, strictly increasing recommended)
 /// * `nbasis` — Target number of B-spline basis functions for `w(u)` (≥ 2)
-/// * `order` — B-spline order (e.g. 4 for cubic; ≥ 1)
+/// * `order` — B-spline order (e.g. 4 for cubic; ≥ 1, and ≥ 3 if `lambda` is not 0)
 /// * `lambda` — Roughness penalty weight on `w(u)` (≥ 0; 0 = no penalty). It has the units of the squared
 ///   data times the cubed domain. A large λ gives a linear `w`, that is `f(t) = a + b·exp(ct)`.
 /// * `max_iter` — Maximum Gauss-Newton iterations (≥ 1; typically 50 suffices)
@@ -1041,8 +1050,8 @@ fn smooth_monotone_gn_step(
 ///
 /// # Errors
 /// * [`crate::FdarError::InvalidDimension`] — `data.len() < 3`, `argvals.len() != data.len()`
-/// * [`crate::FdarError::InvalidParameter`] — `nbasis < 2`, `order < 1`, `lambda < 0`,
-///   `max_iter < 1`, NaN or infinite `data`, `argvals` or `lambda`, or decreasing `argvals`
+/// * [`crate::FdarError::InvalidParameter`] — `nbasis < 2`, `order < 1`, `order < 3` with a positive `lambda`,
+///   `lambda < 0`, `max_iter < 1`, NaN or infinite `data`, `argvals` or `lambda`, or decreasing `argvals`
 /// * [`crate::FdarError::ComputationFailed`] — Cholesky of the GN normal equations failed
 ///   after Levenberg ridge augmentation (rank-deficient system)
 ///

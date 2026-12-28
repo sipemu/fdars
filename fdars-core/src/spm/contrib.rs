@@ -14,11 +14,11 @@
 //!   *Chemometrics and Intelligent Laboratory Systems*, 51(1), 95-114, Eq. 8, p. 100.
 
 use crate::error::FdarError;
-use crate::grid::fpca_weights;
 use crate::matrix::FdMatrix;
 
 use super::chi_squared::chi2_quantile;
 use super::mfpca::MfpcaResult;
+use super::stats::spe_weights;
 
 /// Compute per-variable T-squared contributions.
 ///
@@ -123,7 +123,7 @@ pub fn t2_contributions(
 /// # Arguments
 /// * `standardized_vars` - Per-variable standardized centered data
 /// * `reconstructed_vars` - Per-variable reconstructed data
-/// * `argvals_list` - Per-variable grid points
+/// * `argvals_list` - Per-variable grid points, which may repeat a point as in `spe_multivariate`
 ///
 /// # Errors
 ///
@@ -149,7 +149,7 @@ pub fn spe_contributions(
         let argvals = argvals_list[v];
 
         let m_v = spe_contribs_var_validate(std_v, rec_v, argvals, n, v)?;
-        let weights = fpca_weights(argvals);
+        let weights = spe_weights(argvals);
         let var_spe_vec = spe_contribs_compute_var(std_v, rec_v, &weights, n, m_v);
 
         for i in 0..n {

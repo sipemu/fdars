@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`gmm_on_grid`: the clusters of a fit for new curves on a coarser grid** (GH #172). `predict_gmm` compares basis coefficients, which depend on the grid if the basis cannot represent the curves. The new function computes the means and covariances of the clusters from the
+  training curves at the points of the new grid; pass its result to `predict_gmm`. In simulations with full covariances and 6 to 21 points, 13 of 36000 new curves got another cluster than on the training grid, instead of 844; with diagonal ones 562 instead of 904. With 3 or 4 points it hardly helps: too little of the curves is seen, 20 to 40 % still get another cluster,
+  and `coefficients_determined` of the result is `false`. `predict_gmm` itself does not change.
 - **`wcr`: equal weights for the wavelet coefficients** (GH #148): `WcrConfig::weighting` with the new `WcrWeighting::Equal`. The components of PCR and PLS weight neighbouring coefficients 4:2, because Simpson's rule was
   applied to their index, which is not a variable of integration. The default `WcrWeighting::Simpson` keeps this, so no result changes. In simulations with a known β the squared prediction error at the best number of components was
   lower with equal weights by a factor of 1.3 on average for PCR (1.0 to 3.3) and 1.2 for PLS (0.9 to 2.3). With one component either can be better, and with as many components as the curves have both are the same. Stored configurations
@@ -26,6 +29,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Repeated grid points in control charts, covariate rows and spline orders** (GH #172). Results for valid input keep their bits.
+  - **New errors: `spm_phase1` and `frcc_phase1` name a grid that is not strictly increasing.** They reported a failed SVD. With an even number of points, of which the last two were the same, there was no error, but the last point had no weight. This is an error now, too.
+    `mf_spm_phase1` still accepts a point that occurs twice inside a grid; its error for other repeated points now names the point and the reason.
+  - **Results change: `spe_contributions` with a repeated point** gives the parts of the SPE instead of NaN.
+  - **New error: `gmm_cluster` with too few or too many rows of covariates.** Too few panicked, and additional ones were ignored.
+  - **New error: `smooth_monotone` with `order` 1 or 2 and a positive `lambda`.** Such splines have no second derivative, so `lambda` had no effect. `lambda = 0` works as before.
 - **Period detectors: linear trends and fewer than two cycles** (GH #171). Results for series without a trend and with two or more cycles keep their bits.
   - **Results change: `estimate_period_acf`, `estimate_period_acf_refined` and `sazed` for series with a linear trend.** The trend lowers the peaks of the autocorrelation and hides long periods. If the trend hides the period, the detectors now use the series without its line.
     In simulations with a trend (12 shapes, 2.2 to 80 cycles) the period is right in 89.1 % instead of 86.7 % for `estimate_period_acf`, 91.7 % instead of 89.6 % for the refined version and 85.0 % instead of 81.1 % for `sazed`.

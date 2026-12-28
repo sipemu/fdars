@@ -17,6 +17,7 @@
 
 use crate::error::FdarError;
 use crate::fit_grid::sets_on_known_grids;
+use crate::grid::validate_argvals;
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 
@@ -284,7 +285,8 @@ pub(super) fn center_data(data: &FdMatrix, mean: &[f64]) -> FdMatrix {
 ///
 /// # Errors
 ///
-/// Returns errors from FPCA, T-squared computation, or control limit estimation.
+/// Returns [`FdarError::InvalidParameter`] if `argvals` is not finite and strictly increasing, and errors from
+/// FPCA, T-squared computation, or control limit estimation.
 ///
 /// # Assumptions
 ///
@@ -331,6 +333,7 @@ pub fn spm_phase1(
             actual: format!("{}", argvals.len()),
         });
     }
+    validate_argvals(argvals, m)?;
 
     // Split into tuning and calibration
     let (tune_idx, cal_idx) = split_indices(n, config.tuning_fraction, config.seed);
@@ -683,7 +686,8 @@ fn monitor_fields_recon(
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidParameter`] if a grid is not finite or not increasing, and errors from MFPCA,
-/// T-squared computation, or control limit estimation.
+/// T-squared computation, or control limit estimation. A point inside a grid may occur twice, where the curves
+/// jump. The first and the last point may not, because one of the two has no part of the domain.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn mf_spm_phase1(
     variables: &[&FdMatrix],

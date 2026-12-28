@@ -254,7 +254,7 @@ pub fn spe_univariate(
 
 /// Integration weights of the SPE: Simpson's rule, or the trapezoidal rule where a repeated point gives
 /// Simpson's rule an infinite weight.
-fn spe_weights(argvals: &[f64]) -> Vec<f64> {
+pub(super) fn spe_weights(argvals: &[f64]) -> Vec<f64> {
     let weights = fpca_weights(argvals);
     let m = argvals.len();
     if weights.iter().all(|w| w.is_finite()) || check_not_decreasing(argvals, "argvals").is_err() {

@@ -1,6 +1,9 @@
 //! Clustering wrapper and prediction for GMM.
 
-use super::em::{check_finite_features, e_step, gmm_em, hard_assignments, resp_to_membership};
+use super::covariance::data_scaled_reg;
+use super::em::{
+    check_finite_features, e_step, gmm_em, hard_assignments, m_step, resp_to_membership,
+};
 use super::init::{build_features, coefficient_features};
 use super::{CovType, GmmClusterResult, GmmFitResult};
 use crate::basis::projection::{
@@ -9,7 +12,7 @@ use crate::basis::projection::{
 };
 use crate::error::FdarError;
 use crate::fit_grid::tolerance;
-use crate::grid::validate_argvals;
+use crate::grid::{validate_argvals, validate_points};
 use crate::helpers::{fdata_interpolate, InterpolationMethod};
 use crate::linalg::{check_finite_input, symmetric_eigen_checked};
 use crate::matrix::FdMatrix;
@@ -111,6 +114,7 @@ impl Default for GmmClusterConfig {
 /// Returns [`FdarError::ComputationFailed`] if basis projection fails or no
 /// valid GMM fit is found for any K in the given range.
 /// Returns [`FdarError::InvalidParameter`] if `data`, `covariates` or `cov_weight` are NaN or infinite.
+/// Returns [`FdarError::InvalidDimension`] if `covariates` does not have one row per curve.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn gmm_cluster_with_config(
     data: &FdMatrix,
@@ -159,6 +163,7 @@ pub fn gmm_cluster_with_config(
 /// Returns [`FdarError::ComputationFailed`] if basis projection fails or no
 /// valid GMM fit is found for any K in the given range.
 /// Returns [`FdarError::InvalidParameter`] if `data`, `covariates` or `cov_weight` are NaN or infinite.
+/// Returns [`FdarError::InvalidDimension`] if `covariates` does not have one row per curve.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn gmm_cluster(
     data: &FdMatrix,
@@ -176,6 +181,7 @@ pub fn gmm_cluster(
     use_icl: bool,
 ) -> Result<GmmClusterResult, FdarError> {
     check_finite_input(data.as_slice(), "data")?;
+    check_covariate_rows(covariates, data.nrows(), "covariates")?;
     if let Some(covariates) = covariates {
         check_finite_input(covariates.as_slice(), "covariates")?;
         check_finite_input(&[cov_weight], "cov_weight")?;
@@ -376,6 +382,143 @@ fn reduce_mixture(
     (reduce(features), reduce(&result.means), covariances)
 }
 
+/// The mixture of a [`gmm_cluster`] fit for curves that are observed on another grid.
+///
+/// The basis coefficients of a curve depend on its grid if the basis cannot represent the curve exactly: a
+/// Fourier basis with a curve that does not end where it starts, or few functions with a narrow peak.
+/// [`predict_gmm`] compares the coefficients of new curves with the means and covariances on the training grid. With
+/// curves on a coarser grid this can move many of them to another cluster. This function takes the values of the
+/// training curves at the points of the new grid, by linear interpolation, and computes the means and
+/// covariances from their coefficients there. The memberships and weights of the training curves stay.
+///
+/// Pass the result to [`predict_gmm`] together with new curves on `new_argvals`. It does not suit any other
+/// grid. If `new_argvals` are the points of `argvals`, the result is `fit`.
+///
+/// # Limits
+///
+/// Too few points cannot show every difference between the clusters. If they do not determine all basis
+/// coefficients, [`coefficients_determined`](GmmFitResult::coefficients_determined) of the result is `false`.
+/// With 3 or 4 points, about a third or a fifth of the curves still got a wrong cluster in simulations.
+///
+/// # Arguments
+/// * `fit` — Fitted GMM result
+/// * `data`, `argvals`, `covariates` — The training data of `fit`
+/// * `new_argvals` — Evaluation points of the new curves, which must cover the training range
+/// * `nbasis`, `basis_type`, `cov_weight`, `cov_type` — As in the fit
+///
+/// `log_likelihood`, `bic` and `icl` remain those of the fit.
+///
+/// # Errors
+///
+/// Returns [`FdarError::InvalidDimension`] if the training data do not have the shape of the fit.
+/// Returns [`FdarError::InvalidParameter`] if `data`, `covariates` or `cov_weight` are not finite, `fit` has no
+/// [`argvals_range`](GmmFitResult::argvals_range) or another one than `argvals`, or `new_argvals` does not cover it or
+/// is not strictly increasing.
+/// Returns [`FdarError::ComputationFailed`] if the basis projection fails.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::basis::ProjectionBasisType::Fourier;
+/// use fdars_core::gmm::{gmm_cluster, gmm_on_grid, predict_gmm, CovType::Full};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// // Two groups of straight lines, which a Fourier basis cannot represent.
+/// let curves = |t: &[f64]| {
+///     let value = |i: usize, t: f64| {
+///         let i = i as f64;
+///         (i % 2.0) * (1.0 + t) + 0.1 * (i.sin() + (2.3 * i).cos() * t)
+///     };
+///     let values = t.iter().flat_map(|&t| (0..60).map(move |i| value(i, t)));
+///     FdMatrix::from_column_major(values.collect(), 60, t.len()).unwrap()
+/// };
+/// let fine: Vec<f64> = (0..41).map(|j| f64::from(j) / 40.0).collect();
+/// let coarse: Vec<f64> = (0..7).map(|j| f64::from(j) / 6.0).collect();
+/// let x = curves(&fine);
+/// let fit = gmm_cluster(&x, &fine, None, &[2], 5, Fourier, Full, 1.0, 200, 1e-6, 3, 42, false)?.best;
+/// let on_coarse = gmm_on_grid(&fit, &x, &fine, None, &coarse, 5, Fourier, 1.0, Full)?;
+/// let (labels, _) = predict_gmm(&curves(&coarse), &coarse, None, &on_coarse, 5, Fourier, 1.0, Full)?;
+/// assert_eq!(labels, fit.cluster);
+/// # Ok::<(), fdars_core::FdarError>(())
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn gmm_on_grid(
+    fit: &GmmFitResult,
+    data: &FdMatrix,
+    argvals: &[f64],
+    covariates: Option<&FdMatrix>,
+    new_argvals: &[f64],
+    nbasis: usize,
+    basis_type: ProjectionBasisType,
+    cov_weight: f64,
+    cov_type: CovType,
+) -> Result<GmmFitResult, FdarError> {
+    let n = data.nrows();
+    if n != fit.membership.nrows() {
+        return Err(FdarError::InvalidDimension {
+            parameter: "data",
+            expected: format!("{} rows (the curves of the fit)", fit.membership.nrows()),
+            actual: format!("{n} rows"),
+        });
+    }
+    check_covariate_rows(covariates, n, "covariates")?;
+    check_finite_input(data.as_slice(), "data")?;
+    if let Some(covariates) = covariates {
+        check_finite_input(covariates.as_slice(), "covariates")?;
+        check_finite_input(&[cov_weight], "cov_weight")?;
+    }
+    validate_argvals(argvals, data.ncols())?;
+    validate_points(new_argvals, new_argvals.len(), "new_argvals")?;
+    let range = fit.argvals_range.filter(|&r| r == grid_span(argvals));
+    let Some(range) = range.filter(|_| !new_argvals.is_empty()) else {
+        return Err(FdarError::InvalidParameter {
+            parameter: "argvals",
+            message: format!(
+                "must be the training grid of a fit of gmm_cluster, whose range is {:?}",
+                fit.argvals_range
+            ),
+        });
+    };
+
+    // The points that predict_gmm uses for this grid.
+    let shape = FdMatrix::zeros(1, new_argvals.len());
+    let (_, points) = project_new_curves(&shape, new_argvals, nbasis, basis_type, Some(range))?;
+    if points == argvals {
+        return Ok(fit.clone());
+    }
+    let values = fdata_interpolate(data, argvals, &points, InterpolationMethod::Linear);
+    let projection = fdata_to_basis_with_range(&values, &points, nbasis, basis_type, Some(range))
+        .ok_or_else(projection_failed)?;
+    let (features, d) = coefficient_features(&projection.coefficients, covariates, cov_weight);
+    if d != fit.d {
+        return Err(wrong_features(fit.d, d, covariates));
+    }
+    check_finite_features(&features)?;
+
+    let k = fit.k;
+    let resp: Vec<f64> = (0..n * k).map(|i| fit.membership[(i / k, i % k)]).collect();
+    let reg = data_scaled_reg(&features, d);
+    let (means, covariances, _) = m_step(&features, &resp, k, d, cov_type, reg);
+    Ok(GmmFitResult {
+        means,
+        covariances,
+        coefficients_determined: undetermined_projector(&points, nbasis, basis_type, range)
+            .is_none(),
+        ..fit.clone()
+    })
+}
+
+fn wrong_features(expected: usize, actual: usize, covariates: Option<&FdMatrix>) -> FdarError {
+    FdarError::InvalidDimension {
+        parameter: "new_covariates/nbasis",
+        expected: format!("{expected} features (basis coefficients + covariates) as in the fit"),
+        actual: format!(
+            "{actual} ({} covariates)",
+            covariates.map_or(0, FdMatrix::ncols)
+        ),
+    }
+}
+
 /// Predict cluster assignments for new observations.
 ///
 /// # Arguments
@@ -401,6 +544,10 @@ fn reduce_mixture(
 /// less certain, the less the points tell. This needs a training grid that determines the coefficients
 /// ([`GmmFitResult::coefficients_determined`]). A fit of curves with too few points only suits new curves on the
 /// same grid; on another one they get wrong clusters without a sign.
+///
+/// The curves are compared with the clusters by coefficients. If the basis cannot represent the curves well, these
+/// also depend on the grid, and on a coarse one many curves can get another cluster, even with more points
+/// than basis functions. [`gmm_on_grid`] avoids this if the training curves are still at hand.
 ///
 /// A fit of [`gmm_em`] does not know the training range. The basis then covers the range of
 /// `argvals`, and curves on another range than the training curves give wrong clusters without a sign.
@@ -436,14 +583,7 @@ pub fn predict_gmm(
     let k = result.k;
     let d = result.d;
     if n_features != d {
-        return Err(FdarError::InvalidDimension {
-            parameter: "new_covariates/nbasis",
-            expected: format!("{d} features (basis coefficients + covariates) as in the fit"),
-            actual: format!(
-                "{n_features} ({} covariates)",
-                new_covariates.map_or(0, FdMatrix::ncols)
-            ),
-        });
+        return Err(wrong_features(d, n_features, new_covariates));
     }
     let n = features.len();
 

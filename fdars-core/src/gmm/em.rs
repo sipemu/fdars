@@ -124,7 +124,7 @@ pub(super) fn e_step(
 }
 
 /// M-step: update means, covariances, and weights from responsibilities.
-fn m_step(
+pub(super) fn m_step(
     features: &[Vec<f64>],
     resp: &[f64],
     k: usize,

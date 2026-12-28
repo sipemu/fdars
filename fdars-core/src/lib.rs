@@ -598,8 +598,8 @@ pub use conformal::{
 
 // Re-export GMM clustering types
 pub use gmm::{
-    fun_hddc_cluster, gmm_cluster, gmm_cluster_with_config, gmm_em, predict_gmm, CovType,
-    FunHddcConfig, FunHddcResult, GmmClusterConfig, GmmClusterResult, GmmFitResult,
+    fun_hddc_cluster, gmm_cluster, gmm_cluster_with_config, gmm_em, gmm_on_grid, predict_gmm,
+    CovType, FunHddcConfig, FunHddcResult, GmmClusterConfig, GmmClusterResult, GmmFitResult,
 };
 
 // Re-export streaming depth types

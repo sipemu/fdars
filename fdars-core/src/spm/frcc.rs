@@ -45,6 +45,7 @@
 
 use crate::error::FdarError;
 use crate::function_on_scalar::{fosr, try_predict_fosr, FosrResult};
+use crate::grid::validate_argvals;
 use crate::matrix::FdMatrix;
 use crate::regression::{fdata_to_pc, FpcaResult};
 
@@ -175,7 +176,8 @@ fn compute_residuals(observed: &FdMatrix, predicted: &FdMatrix) -> FdMatrix {
 ///
 /// # Errors
 ///
-/// Returns errors from FOSR fitting, FPCA, or control limit estimation.
+/// Returns [`FdarError::InvalidParameter`] if `argvals` is not finite and strictly increasing, and errors from
+/// FOSR fitting, FPCA, or control limit estimation.
 ///
 /// # Example
 /// ```no_run
@@ -321,6 +323,7 @@ fn frcc_validate(
             actual: format!("{}", argvals.len()),
         });
     }
+    validate_argvals(argvals, m)?;
     if config.tuning_fraction <= 0.0 || config.tuning_fraction >= 1.0 {
         return Err(FdarError::InvalidParameter {
             parameter: "tuning_fraction",

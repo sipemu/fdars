@@ -45,7 +45,9 @@
 //!   and the eigendecomposition is described in Section 2.3, Eq. 3-5.
 
 use crate::error::FdarError;
-use crate::grid::{fpca_weights, relative_cell_widths, scale_columns, validate_points};
+use crate::grid::{
+    check_not_decreasing, fpca_weights, relative_cell_widths, scale_columns, validate_points,
+};
 use crate::linalg::svd_checked;
 use crate::matrix::FdMatrix;
 
@@ -384,10 +386,15 @@ pub(super) fn grid_weights(argvals_list: &[&[f64]]) -> Result<Option<Vec<Vec<f64
     let mut weights = Vec::with_capacity(argvals_list.len());
     for (width, argvals) in widths.into_iter().zip(argvals_list) {
         let mut w = width.unwrap_or_else(|| vec![1.0; argvals.len()]);
-        if w.iter().any(|w| !(w.is_finite() && *w > 0.0)) {
+        if let Some(j) = w.iter().position(|w| !(w.is_finite() && *w > 0.0)) {
+            check_not_decreasing(argvals, "argvals_list")?;
             return Err(FdarError::InvalidParameter {
                 parameter: "argvals_list",
-                message: "must be finite and increasing".to_string(),
+                message: format!(
+                    "the point {} at index {j} has no part of the domain; a point may occur twice inside a grid, \
+                     but not at its start or end, and not more often",
+                    argvals[j]
+                ),
             });
         }
         let factor = mean_size / w.iter().sum::<f64>();

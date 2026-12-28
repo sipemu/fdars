@@ -8,6 +8,7 @@
 //! - [`gmm_cluster`] — Main clustering entry point with automatic K selection
 //! - [`gmm_em`] — Single-K EM algorithm
 //! - [`predict_gmm`] — Assign new observations to clusters
+//! - [`gmm_on_grid`] — The clusters of a fit for new observations on another, coarser grid
 
 use crate::matrix::FdMatrix;
 
@@ -87,6 +88,8 @@ pub struct GmmClusterResult {
 }
 
 // Re-export all public items
-pub use cluster::{gmm_cluster, gmm_cluster_with_config, predict_gmm, GmmClusterConfig};
+pub use cluster::{
+    gmm_cluster, gmm_cluster_with_config, gmm_on_grid, predict_gmm, GmmClusterConfig,
+};
 pub use em::gmm_em;
 pub use subspace::{fun_hddc_cluster, FunHddcConfig, FunHddcResult};
