@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-28T17:13:22.473Z"
+last_updated: "2026-12-28T19:34:07.810Z"
 last_activity: 2026-12-28
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 9c0e71b811c7d3960c6b17317f5a26cbc616b75d
+state_head: 379f6642a6d25129b9659cd025478c068940deea
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-28 - Completed quick task 261228-jh2: mutation testing on conformal, alignment and the FPCA path (GH #134)
+Last activity: 2026-12-28 - Completed quick task 261228-sk9: changed defaults before 0.52.0, batch 1 (GH #174, #175, #134)
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -292,6 +292,7 @@ Decisions relevant to current work (v0.47.0):
 | 261228-elw | rotation of closed curves across the start, three pinned means recorded again (GH #175); fregre_cox, functional Cox regression with survival curves (GH #130); penalised form left out, beta_se of fregre_lm and functional_logistic open | 2026-12-28 | a954b186 | [261228-elw-closed-rotation-across-the-start-gh-175-](./quick/261228-elw-closed-rotation-across-the-start-gh-175-/) |
 | 261228-gdn | beta_se of fregre_lm, functional_logistic and functional_glm with the covariances of the coefficients (GH #176); fclassif_naive_bayes and fclassif_svm with an SMO solver in the crate (GH #133) | 2026-12-28 | 0f2a67e4 | [261228-gdn-standard-errors-of-beta-t-with-the-full-](./quick/261228-gdn-standard-errors-of-beta-t-with-the-full-/) |
 | 261228-jh2 | mutation testing on conformal, alignment and the FPCA path (GH #134): tests with values from definitions and hand calculations, workflow started by hand; ranks of conformal scores, distances of warp_statistics, slopes on uneven points in the differentiable distance fixed; prominence of peaks in peak_persistence held back | 2026-12-28 | 9c0e71b8 | [261228-jh2-mutation-testing-on-conformal-alignment-](./quick/261228-jh2-mutation-testing-on-conformal-alignment-/) |
+| 261228-sk9 | changed defaults before 0.52.0, batch 1 (GH #174, #175, #134): closed curves with a repeated point, two-sample bands with all curves, naive Bayes in conformal_classif, prominence in peak_persistence, limits in alignment scores; detect_peaks with min_distance held back | 2026-12-28 | 8b9feebf | [261228-sk9-changed-defaults-before-0-52-0-closed-cu](./quick/261228-sk9-changed-defaults-before-0-52-0-closed-cu/) |
 
 ## Deferred Items
 
