@@ -89,6 +89,24 @@ fn fence_and_phase_distances_of_the_outlier_detection() {
         );
     }
     assert!(res.phase_distances.iter().any(|d| *d > 0.05));
+    // The distances are those to the centre that is asked for.
+    cfg.max_iter = 3;
+    cfg.centre = CurveShapeCentre::Median;
+    let res = curve_shape_outlier_detection(&arcs(4), &cfg).unwrap();
+    let median = curve_shape_karcher_median(&arcs(4), &cfg.shape, 3, cfg.tol).unwrap();
+    assert_eq!(res.distances, median.distances);
+    let mean = curve_shape_karcher_mean(&arcs(4), &cfg.shape, 3, cfg.tol).unwrap();
+    assert_ne!(res.distances, mean.distances);
+}
+
+/// Angle 3 and log length ratio ln(4) / 2 of the roots
+#[test]
+fn distance_with_the_lengths() {
+    let mut cfg = CurveShapeConfig::default();
+    assert_eq!(total_distance(3.0, 4.0, 1.0, &cfg), 3.0);
+    cfg.include_length = true;
+    let expected = 3.0f64.hypot(2.0f64.ln());
+    assert!((total_distance(3.0, 4.0, 1.0, &cfg) - expected).abs() < 1e-12);
 }
 
 #[test]

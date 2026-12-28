@@ -656,4 +656,26 @@ mod definition_tests {
             assert!(nearest < 60.0, "{k}: {nearest}");
         }
     }
+
+    /// The best proper rotation, also where a reflection would fit better: no rotation of a fine set is better.
+    #[test]
+    fn best_rotation_is_never_a_reflection() {
+        let all = so3_spiral(2000);
+        for mirror in [1.0, -1.0] {
+            let a = [2.0, 0.3, -0.4, 0.1, 1.5 * mirror, 0.6, 0.2, -0.5, 1.0];
+            let a = nalgebra::DMatrix::from_row_slice(3, 3, &a);
+            assert!(a.determinant() * mirror > 0.0);
+            let fit = |r: &FdMatrix| r.to_dmatrix().component_mul(&a).sum();
+            let best = kabsch(a.clone()).unwrap();
+            assert!((best.to_dmatrix().determinant() - 1.0).abs() < 1e-12);
+            let others = all.iter().map(fit).fold(f64::NEG_INFINITY, f64::max);
+            assert!(
+                fit(&best) >= others && others > fit(&best) - 0.1,
+                "{others}"
+            );
+        }
+        let a = FdMatrix::from_column_major(vec![1.0, 2.0, 3.0, 4.0], 2, 2).unwrap();
+        let b = FdMatrix::from_column_major(vec![5.0, 6.0, 7.0, 9.0], 2, 2).unwrap();
+        assert_eq!(matmul(&a, &b).as_slice(), [23.0, 34.0, 34.0, 50.0]);
+    }
 }

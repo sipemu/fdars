@@ -454,4 +454,25 @@ mod definition_tests {
         let stay = parallel_translate(&w, &q1, &q1, &cfg, &grid);
         assert!((geometry::norm(&stay, &grid) - before).abs() < 1e-12);
     }
+
+    /// Rotations by 0.1, 0.2 and 0.6: mean 0.3, variance (0.04 + 0.01 + 0.09) / 2
+    #[test]
+    fn model_of_the_rotations_by_hand() {
+        let line = |a: f64| {
+            let points = (0..11).flat_map(|j| [j as f64, a * (j * j) as f64]);
+            FdMatrix::from_column_major(points.collect(), 2, 11).unwrap()
+        };
+        let set = super::super::curves_to_set(&[line(0.0), line(0.1), line(0.2)]).unwrap();
+        let cfg = CurveShapeConfig::default();
+        let mut median = super::super::curve_shape_karcher_median(&set, &cfg, 1, 1e-3).unwrap();
+        median.rotations = [0.1f64, 0.2, 0.6]
+            .iter()
+            .map(|a| {
+                let (s, c) = a.sin_cos();
+                FdMatrix::from_column_major(vec![c, s, -s, c], 2, 2).unwrap()
+            })
+            .collect();
+        let model = rotation_model(&median).unwrap();
+        assert!((model.mean - 0.3).abs() < 1e-12 && (model.sd - 0.07f64.sqrt()).abs() < 1e-12);
+    }
 }
