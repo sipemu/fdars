@@ -1,8 +1,7 @@
 use super::{
-    build_design_matrix, cholesky_factor, compute_beta_se, compute_fitted, compute_ols_std_errors,
-    compute_r_squared, compute_xtx, ols_solve, recover_beta_t, resolve_ncomp,
-    validate_fregre_inputs, FregreCvResult, FregreLmResult, ModelSelectionResult,
-    SelectionCriterion,
+    build_design_matrix, cholesky_factor, compute_fitted, compute_r_squared, compute_xtx,
+    ols_solve, ols_standard_errors, recover_beta_t, resolve_ncomp, validate_fregre_inputs,
+    FregreCvResult, FregreLmResult, ModelSelectionResult, SelectionCriterion,
 };
 use crate::autodiff::Scalar;
 use crate::cv::create_folds;
@@ -151,7 +150,7 @@ pub fn fregre_lm_with_argvals(
 
     let xtx = compute_xtx(&design);
     let l = cholesky_factor(&xtx, p_total).unwrap_or_else(|_| vec![1.0; p_total * p_total]);
-    let std_errors = compute_ols_std_errors(&l, p_total, sigma2);
+    let (std_errors, beta_se) = ols_standard_errors(&l, p_total, sigma2, &fpca.rotation, ncomp);
 
     let gcv = hat_diag
         .iter()
@@ -161,7 +160,6 @@ pub fn fregre_lm_with_argvals(
         / n as f64;
 
     let beta_t = recover_beta_t(&coeffs[1..=ncomp], &fpca.rotation, m);
-    let beta_se = compute_beta_se(&std_errors[1..=ncomp], &fpca.rotation, m);
     let gamma: Vec<f64> = coeffs[1 + ncomp..].to_vec();
 
     let nf = n as f64;

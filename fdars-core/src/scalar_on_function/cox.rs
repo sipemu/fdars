@@ -1,7 +1,7 @@
 //! Functional Cox regression on FPC scores.
 
 use super::cox_likelihood::{column_scales, log_partial_likelihood, PartialLikelihood, TimeOrder};
-use super::{clear_rounding_scores, recover_beta_t, validate_fregre_inputs};
+use super::{beta_standard_errors, clear_rounding_scores, recover_beta_t, validate_fregre_inputs};
 use crate::cv::create_stratified_folds;
 use crate::distributions::chi2_sf;
 use crate::error::FdarError;
@@ -439,22 +439,6 @@ pub fn fregre_cox(
         fpca,
         argvals: argvals.to_vec(),
     })
-}
-
-/// Standard errors of `Σ b_k φ_k(s)` with the covariance matrix of b. The scores are correlated within the risk sets,
-/// so the covariances count.
-fn beta_standard_errors(covariance: &FdMatrix, rotation: &FdMatrix, ncomp: usize) -> Vec<f64> {
-    (0..rotation.nrows())
-        .map(|j| {
-            let mut variance = 0.0;
-            for k in 0..ncomp {
-                for l in 0..ncomp {
-                    variance += rotation[(j, k)] * covariance[(k, l)] * rotation[(j, l)];
-                }
-            }
-            variance.max(0.0).sqrt()
-        })
-        .collect()
 }
 
 /// Linear predictors `∫ β(s) (X(s) − μ(s)) ds + γᵀz` of new curves with a fit of [`fregre_cox`].

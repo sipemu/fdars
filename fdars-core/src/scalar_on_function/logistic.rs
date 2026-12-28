@@ -1,6 +1,6 @@
 use super::{
-    build_design_matrix, cholesky_factor, cholesky_solve, compute_beta_se, compute_fitted,
-    compute_ols_std_errors, recover_beta_t, sigmoid, FunctionalLogisticResult,
+    build_design_matrix, cholesky_factor, cholesky_solve, compute_fitted, ols_standard_errors,
+    recover_beta_t, sigmoid, FunctionalLogisticResult,
 };
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
@@ -128,11 +128,10 @@ fn build_logistic_result(
             xtwx[j * p + k] = s;
         }
     }
-    let std_errors = cholesky_factor(&xtwx, p).map_or_else(
-        |_| vec![f64::NAN; p],
-        |l| compute_ols_std_errors(&l, p, 1.0),
+    let (std_errors, beta_se) = cholesky_factor(&xtwx, p).map_or_else(
+        |_| (vec![f64::NAN; p], vec![f64::NAN; m]),
+        |l| ols_standard_errors(&l, p, 1.0, &fpca.rotation, ncomp),
     );
-    let beta_se = compute_beta_se(&std_errors[1..=ncomp], &fpca.rotation, m);
 
     let ll = logistic_log_likelihood(&probabilities, y);
     let deviance = -2.0 * ll;

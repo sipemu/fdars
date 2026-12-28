@@ -111,7 +111,7 @@ pub struct FregreLmResult {
     pub intercept: f64,
     /// Functional coefficient β(t), evaluated on the original grid (length m)
     pub beta_t: Vec<f64>,
-    /// Pointwise standard errors of β(t) (length m)
+    /// Pointwise standard errors of β(t) (length m), from the full covariance matrix of the coefficients
     pub beta_se: Vec<f64>,
     /// Scalar coefficients γ (one per scalar covariate)
     pub gamma: Vec<f64>,
@@ -197,7 +197,7 @@ pub struct FunctionalLogisticResult {
     pub intercept: f64,
     /// Functional coefficient β(t), evaluated on the original grid (length m)
     pub beta_t: Vec<f64>,
-    /// Pointwise standard errors of β(t) (length m)
+    /// Pointwise standard errors of β(t) (length m), from the full covariance matrix of the coefficients
     pub beta_se: Vec<f64>,
     /// Scalar coefficients γ (one per scalar covariate)
     pub gamma: Vec<f64>,
@@ -422,7 +422,7 @@ pub struct FunctionalGlmResult {
     pub intercept: f64,
     /// Functional coefficient β(t), evaluated on the original grid (length m)
     pub beta_t: Vec<f64>,
-    /// Pointwise standard errors of β(t) (length m)
+    /// Pointwise standard errors of β(t) (length m), from the full covariance matrix of the coefficients
     pub beta_se: Vec<f64>,
     /// Scalar coefficients γ (one per scalar covariate)
     pub gamma: Vec<f64>,
@@ -564,10 +564,9 @@ pub(crate) fn compute_hat_diagonal(x: &FdMatrix, l: &[f64]) -> Vec<f64> {
     hat_diag
 }
 
-/// Compute diagonal of (X'X)^{-1} given Cholesky factor L, then SE = sqrt(sigma² * diag).
-fn compute_ols_std_errors(l: &[f64], p: usize, sigma2: f64) -> Vec<f64> {
-    let mut se = vec![0.0; p];
-    for j in 0..p {
+/// Columns of L^{-1} given the Cholesky factor L of X'X: (X'X)^{-1} has the elements v_j'v_k.
+fn inverse_factor(l: &[f64], p: usize) -> Vec<Vec<f64>> {
+    let column = |j: usize| {
         let mut v = vec![0.0; p];
         v[j] = 1.0;
         for k in 0..p {
@@ -576,9 +575,34 @@ fn compute_ols_std_errors(l: &[f64], p: usize, sigma2: f64) -> Vec<f64> {
             }
             v[k] /= l[k * p + k];
         }
-        se[j] = (sigma2 * v.iter().map(|vi| vi * vi).sum::<f64>()).sqrt();
+        v
+    };
+    (0..p).map(column).collect()
+}
+
+/// Standard errors sqrt(sigma² (X'X)^{-1}_jj) of the coefficients and of β(t), given the Cholesky factor L
+/// of X'X with the scores of the components in the columns 1 to `ncomp`.
+fn ols_standard_errors(
+    l: &[f64],
+    p: usize,
+    sigma2: f64,
+    rotation: &FdMatrix,
+    ncomp: usize,
+) -> (Vec<f64>, Vec<f64>) {
+    let inverse = inverse_factor(l, p);
+    let std_errors = inverse
+        .iter()
+        .map(|v| (sigma2 * v.iter().map(|vi| vi * vi).sum::<f64>()).sqrt())
+        .collect();
+    let mut covariance = FdMatrix::zeros(ncomp, ncomp);
+    for (k, v) in inverse[1..=ncomp].iter().enumerate() {
+        for (j, w) in inverse[1..=ncomp].iter().enumerate() {
+            covariance[(k, j)] = v.iter().zip(w).map(|(a, b)| a * b).sum();
+        }
     }
-    se
+    let sigma = sigma2.sqrt();
+    let beta_se = beta_standard_errors(&covariance, rotation, ncomp);
+    (std_errors, beta_se.iter().map(|se| sigma * se).collect())
 }
 
 // ---------------------------------------------------------------------------
@@ -713,20 +737,27 @@ fn recover_beta_t(fpc_coeffs: &[f64], rotation: &FdMatrix, m: usize) -> Vec<f64>
     beta_t
 }
 
-/// Pointwise standard error of β(t) via error propagation through FPCA rotation.
+/// Pointwise standard errors of β(t) = Σ_k b_k φ_k(t), the roots of Σ_k Σ_l φ_k(t) Cov(b_k, b_l) φ_l(t).
 ///
-/// SE[β(t_j)]² = Σ_k φ_k(t_j)² · SE[γ_k]²
-fn compute_beta_se(gamma_se: &[f64], rotation: &FdMatrix, m: usize) -> Vec<f64> {
-    let ncomp = gamma_se.len();
-    let mut beta_se = vec![0.0; m];
-    for j in 0..m {
-        let mut var_j = 0.0;
-        for k in 0..ncomp {
-            var_j += rotation[(j, k)].powi(2) * gamma_se[k].powi(2);
-        }
-        beta_se[j] = var_j.sqrt();
-    }
-    beta_se
+/// The first `ncomp` rows and columns of `covariance` belong to the coefficients b. The covariances are not 0
+/// if there are scalar covariates, or weights as in a GLM.
+fn beta_standard_errors(covariance: &FdMatrix, rotation: &FdMatrix, ncomp: usize) -> Vec<f64> {
+    (0..rotation.nrows())
+        .map(|j| {
+            let mut variance = 0.0;
+            for k in 0..ncomp {
+                for l in 0..ncomp {
+                    variance += rotation[(j, k)] * covariance[(k, l)] * rotation[(j, l)];
+                }
+            }
+            // Negative only by rounding errors. NaN stays NaN.
+            if variance < 0.0 {
+                0.0
+            } else {
+                variance.sqrt()
+            }
+        })
+        .collect()
 }
 
 /// Compute fitted values ŷ = X β.

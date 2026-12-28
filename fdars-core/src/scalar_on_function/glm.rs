@@ -31,7 +31,7 @@
 //!   the Gamma/Gaussian AIC/BIC log-likelihood kernel, so Gamma and Gaussian AIC magnitudes
 //!   are **not** directly comparable to R's `glm()` / `lm()` output.
 //! - **Standard errors:** the dispersion φ (φ = 1 for Binomial/Poisson; Pearson χ²/dof for
-//!   Gaussian/Gamma) IS applied to the reported coefficient standard errors:
+//!   Gaussian/Gamma) IS applied to the reported standard errors of the coefficients and of β(t):
 //!   `Var(β̂) = φ·(XᵀWX)⁻¹`.
 //! - **μ/η clamping:** Poisson clamps η ≤ 500 before `exp`; Gamma clamps η ≥ 1e-10 so
 //!   μ = 1/η remains finite; all families clamp μ ≥ 1e-10 in weight/deviance computations.
@@ -41,8 +41,8 @@
 //! [`functional_logistic`]: crate::scalar_on_function::functional_logistic
 
 use super::{
-    build_design_matrix, cholesky_factor, cholesky_solve, compute_beta_se, compute_fitted,
-    compute_ols_std_errors, recover_beta_t, sigmoid, FunctionalGlmResult, GlmFamily,
+    build_design_matrix, cholesky_factor, cholesky_solve, compute_fitted, ols_standard_errors,
+    recover_beta_t, sigmoid, FunctionalGlmResult, GlmFamily,
 };
 use crate::error::FdarError;
 use crate::grid::{unit_grid, validate_argvals};
@@ -417,11 +417,10 @@ fn build_glm_result(
             chi2 / dof
         }
     };
-    let std_errors = cholesky_factor(&xtwx, p).map_or_else(
-        |_| vec![f64::NAN; p],
-        |l| compute_ols_std_errors(&l, p, dispersion),
+    let (std_errors, beta_se) = cholesky_factor(&xtwx, p).map_or_else(
+        |_| (vec![f64::NAN; p], vec![f64::NAN; m]),
+        |l| ols_standard_errors(&l, p, dispersion, &fpca.rotation, ncomp),
     );
-    let beta_se = compute_beta_se(&std_errors[1..=ncomp], &fpca.rotation, m);
 
     let ll = family.log_likelihood(y, &fitted_values);
     let deviance = family.deviance(y, &fitted_values);
