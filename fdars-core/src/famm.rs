@@ -18,7 +18,7 @@ use crate::linalg::{
     cholesky_forward_back as linalg_cholesky_forward_back,
 };
 use crate::matrix::FdMatrix;
-use crate::new_data::{check_covariates, nan_matrix};
+use crate::new_data::{check_covariate_rows, check_covariates, nan_matrix};
 use crate::regression::fdata_to_pc;
 #[cfg(feature = "parallel")]
 use rayon::iter::ParallelIterator;
@@ -1957,11 +1957,14 @@ fn fast_fmm_wald_inference(
 /// 3. When `config.compute_inference`: compute Wald t-statistics
 ///    `t_jt = β̂_j(t) / se_j(t)` using a standard-normal two-sided p-value.
 ///
+/// The window counts points: the same curves on a finer grid are smoothed less. [`fast_fmm_with_argvals`] takes a
+/// width in units of t instead.
+///
 /// # Errors
 ///
-/// Returns [`FdarError::InvalidDimension`] if `data` is empty or `subject_ids`
-/// length mismatches `data.nrows()`.
-/// Returns [`FdarError::InvalidParameter`] if `config.smooth_window` is zero.
+/// Returns [`FdarError::InvalidDimension`] if `data` is empty or `subject_ids` or the rows of `covariates`
+/// do not match `data.nrows()`.
+/// Returns [`FdarError::InvalidParameter`] if `config.smooth_window` or `config.max_iter` is zero.
 #[must_use = "expensive computation whose result should not be discarded"]
 pub fn fast_fmm(
     data: &FdMatrix,
@@ -1969,8 +1972,123 @@ pub fn fast_fmm(
     covariates: Option<&FdMatrix>,
     config: &FastFmmConfig,
 ) -> Result<FastFmmResult, FdarError> {
-    let n_total = data.nrows();
-    let m = data.ncols();
+    fast_fmm_check_curves(data, subject_ids, covariates)?;
+    if config.smooth_window == 0 {
+        return Err(FdarError::InvalidParameter {
+            parameter: "smooth_window",
+            message: "must be >= 1 (use 1 for no smoothing)".to_string(),
+        });
+    }
+    fast_fmm_check_max_iter(config)?;
+    let (p, m) = (covariates.map_or(0, FdMatrix::ncols), data.ncols());
+    fast_fmm_fit(data, subject_ids, covariates, config, |raw| {
+        fast_fmm_smooth_beta(raw, p, m, config.smooth_window)
+    })
+}
+
+/// [`fast_fmm`] with a smoother whose width is given in units of t, not in points (GH #173).
+///
+/// The running mean of [`fast_fmm`] covers `smooth_window` points. The same curves at more points are smoothed less,
+/// and on an uneven grid the smoothing depends on the density of the points. Here `β(t)` is the mean of the raw coefficient
+/// function over `[t − smooth_width / 2, t + smooth_width / 2]`, with straight lines between the points of the grid.
+/// At the ends of the domain the mean is over the part of this interval that lies inside. So the same `smooth_width` gives
+/// the same `β(t)` on a coarse, a fine and an uneven grid, apart from the error of the straight lines.
+///
+/// # Arguments
+/// * `data`, `subject_ids`, `covariates` — As in [`fast_fmm`]
+/// * `argvals` — Evaluation points, strictly increasing
+/// * `smooth_width` — Width of the interval in the units of `argvals`; 0 for no smoothing. On an even grid with step
+///   `h`, a `smooth_window` of `w` points corresponds to about `w h`.
+/// * `config` — As in [`fast_fmm`]; `smooth_window` is not used
+///
+/// # Errors
+///
+/// Returns the errors of [`fast_fmm`] except the one for `smooth_window`, and
+/// [`FdarError::InvalidDimension`] if `argvals` does not have one point per column of `data`.
+/// Returns [`FdarError::InvalidParameter`] if `argvals` is not finite and strictly increasing, or `smooth_width` is
+/// negative or not finite.
+///
+/// # Examples
+///
+/// ```
+/// use fdars_core::famm::{fast_fmm_with_argvals, FastFmmConfig};
+/// use fdars_core::matrix::FdMatrix;
+///
+/// // 12 curves of 4 subjects, with the effect 2 t of a covariate, on an uneven grid.
+/// let argvals = [0.0, 0.1, 0.2, 0.5, 0.8, 1.0];
+/// let subjects: Vec<usize> = (0..12).map(|i| i / 3).collect();
+/// let z: Vec<f64> = (0..12).map(|i| (i as f64 * 1.7).sin()).collect();
+/// let y = argvals.iter().flat_map(|t| z.iter().map(move |z| 2.0 * t * z)).collect();
+/// let data = FdMatrix::from_column_major(y, 12, 6).unwrap();
+/// let covariates = FdMatrix::from_column_major(z.clone(), 12, 1).unwrap();
+/// let config = FastFmmConfig::default();
+/// let fit = fast_fmm_with_argvals(&data, &subjects, &argvals, Some(&covariates), 0.2, &config)?;
+/// // Away from the ends the mean of a straight line is the line.
+/// assert!((fit.beta_matrix[(0, 3)] - 1.0).abs() < 1e-3);
+/// # Ok::<(), fdars_core::FdarError>(())
+/// ```
+#[must_use = "expensive computation whose result should not be discarded"]
+pub fn fast_fmm_with_argvals(
+    data: &FdMatrix,
+    subject_ids: &[usize],
+    argvals: &[f64],
+    covariates: Option<&FdMatrix>,
+    smooth_width: f64,
+    config: &FastFmmConfig,
+) -> Result<FastFmmResult, FdarError> {
+    fast_fmm_check_curves(data, subject_ids, covariates)?;
+    validate_argvals(argvals, data.ncols())?;
+    crate::utility::check_not_negative(smooth_width, "smooth_width")?;
+    fast_fmm_check_max_iter(config)?;
+    let p = covariates.map_or(0, FdMatrix::ncols);
+    fast_fmm_fit(data, subject_ids, covariates, config, |raw| {
+        let mut beta = FdMatrix::zeros(p, argvals.len());
+        for j in 0..p {
+            let row: Vec<f64> = raw.iter().skip(j).step_by(p).copied().collect();
+            for (t, v) in interval_means(&row, argvals, smooth_width)
+                .iter()
+                .enumerate()
+            {
+                beta[(j, t)] = *v;
+            }
+        }
+        Ok(beta)
+    })
+}
+
+/// Means of the piecewise linear function through `values` over intervals of the given width around each point,
+/// as far as they lie inside the domain.
+fn interval_means(values: &[f64], argvals: &[f64], width: f64) -> Vec<f64> {
+    let m = argvals.len();
+    let (first, last) = (argvals[0], argvals[m - 1]);
+    let mean = |j: usize| {
+        let low = (argvals[j] - 0.5 * width).max(first);
+        let high = (argvals[j] + 0.5 * width).min(last);
+        let mut integral = 0.0;
+        for i in 0..m - 1 {
+            let (t0, t1) = (argvals[i], argvals[i + 1]);
+            let (a, b) = (low.max(t0), high.min(t1));
+            if a < b {
+                // The value in the middle of the part inside the interval.
+                let share = (0.5 * (a - t0) + 0.5 * (b - t0)) / (t1 - t0);
+                integral += (b - a) * (values[i] + share * (values[i + 1] - values[i]));
+            }
+        }
+        if high > low {
+            integral / (high - low)
+        } else {
+            values[j]
+        }
+    };
+    (0..m).map(mean).collect()
+}
+
+fn fast_fmm_check_curves(
+    data: &FdMatrix,
+    subject_ids: &[usize],
+    covariates: Option<&FdMatrix>,
+) -> Result<(), FdarError> {
+    let (n_total, m) = data.shape();
     if n_total == 0 || m == 0 {
         return Err(FdarError::InvalidDimension {
             parameter: "data",
@@ -1985,19 +2103,28 @@ pub fn fast_fmm(
             actual: format!("length {}", subject_ids.len()),
         });
     }
-    if config.smooth_window == 0 {
-        return Err(FdarError::InvalidParameter {
-            parameter: "smooth_window",
-            message: "must be >= 1 (use 1 for no smoothing)".to_string(),
-        });
-    }
+    check_covariate_rows(covariates, n_total, "covariates")
+}
+
+fn fast_fmm_check_max_iter(config: &FastFmmConfig) -> Result<(), FdarError> {
     if config.max_iter == 0 {
         return Err(FdarError::InvalidParameter {
             parameter: "max_iter",
             message: "must be >= 1".to_string(),
         });
     }
+    Ok(())
+}
 
+/// The fit of [`fast_fmm`]; `smooth` gets the raw coefficients (p × m, column-major).
+fn fast_fmm_fit(
+    data: &FdMatrix,
+    subject_ids: &[usize],
+    covariates: Option<&FdMatrix>,
+    config: &FastFmmConfig,
+    smooth: impl FnOnce(Vec<f64>) -> Result<FdMatrix, FdarError>,
+) -> Result<FastFmmResult, FdarError> {
+    let (n_total, m) = data.shape();
     let (subject_map, n_subjects) = build_subject_map(subject_ids);
     let p = covariates.map_or(0, super::matrix::FdMatrix::ncols);
 
@@ -2026,8 +2153,8 @@ pub fn fast_fmm(
     // Unpack into raw p × m beta matrix and per-gridpoint variances
     let (raw_beta_data, sigma2_eps_vec, sigma2_u_vec) = fast_fmm_unpack_per_point(&per_point, p, m);
 
-    // Step 2: Running-mean smoothing + build smoothed beta FdMatrix
-    let beta_matrix = fast_fmm_smooth_beta(raw_beta_data, p, m, config.smooth_window)?;
+    // Step 2: Smoothing + build smoothed beta FdMatrix
+    let beta_matrix = smooth(raw_beta_data)?;
 
     // Step 3: Wald inference
     let (t_stats, p_values) = fast_fmm_wald_inference(

@@ -357,17 +357,17 @@ pub fn fosr(data: &FdMatrix, predictors: &FdMatrix, lambda: f64) -> Result<FosrR
         return fosr_unpenalized(data, &design, &xtx, 0.0);
     }
     let sys = CenteredFosrSystem::new(data, predictors)?;
-    let band = SecondDiffBand::new(m);
+    let penalty = IndexPenalty::new(m);
 
     let lambda = if lambda < 0.0 {
-        select_lambda_gcv(&sys, &band, data, &design, &xtx)
+        select_lambda_gcv(&sys, &penalty, data, &design, &xtx)
     } else {
         lambda
     };
     if lambda == 0.0 {
         return fosr_unpenalized(data, &design, &xtx, 0.0);
     }
-    fosr_penalized(data, &design, &sys, &band, lambda)
+    fosr_penalized(data, &design, &sys, &penalty, lambda)
 }
 
 /// Input checks of [`fosr`] and [`fosr_with_argvals`].
@@ -596,12 +596,12 @@ fn fosr_penalized(
     data: &FdMatrix,
     design: &FdMatrix,
     sys: &CenteredFosrSystem,
-    band: &SecondDiffBand,
+    penalty: &IndexPenalty,
     lambda: f64,
 ) -> Result<FosrResult, FdarError> {
     let (n, m) = data.shape();
     let p_total = design.ncols();
-    let fit = sys.solve(band, lambda)?;
+    let fit = sys.solve(penalty, lambda)?;
     let full = sys.full_coefficients(&fit.beta);
     let (fitted, residuals) = compute_fosr_fitted(design, &full, data);
     let trace_h = sys.trace_hat(&fit.factors);
@@ -680,7 +680,7 @@ fn compute_fosr_fitted(
 /// (beyond ~m⁴ every β_j(t) is already numerically linear in t).
 fn select_lambda_gcv(
     sys: &CenteredFosrSystem,
-    band: &SecondDiffBand,
+    penalty: &IndexPenalty,
     data: &FdMatrix,
     design: &FdMatrix,
     xtx: &[f64],
@@ -694,7 +694,7 @@ fn select_lambda_gcv(
     let n_steps = ((top + 4.0) * 2.0).ceil() as i32;
     for step in 0..=n_steps {
         let lam = scale * 10f64.powf(-4.0 + 0.5 * f64::from(step));
-        let Ok(fit) = sys.solve(band, lam) else {
+        let Ok(fit) = sys.solve(penalty, lam) else {
             continue;
         };
         let full = sys.full_coefficients(&fit.beta);
@@ -791,6 +791,30 @@ impl SecondDiffBand {
 
     fn len(&self) -> usize {
         self.d0.len()
+    }
+}
+
+/// The penalty of [`fosr`], `K = D'D` for the second differences between neighbouring points.
+struct IndexPenalty {
+    band: SecondDiffBand,
+    differences: CurvaturePenalty,
+}
+
+impl IndexPenalty {
+    fn new(m: usize) -> Self {
+        Self {
+            band: SecondDiffBand::new(m),
+            differences: CurvaturePenalty::of_differences(m),
+        }
+    }
+
+    /// Solver for `ev I + λK`, or `None` if the numbers are out of range.
+    fn solver(&self, ev: f64, lambda: f64) -> Option<DirectionSolver<'_>> {
+        if lambda / ev <= LARGE_PENALTY || self.band.len() < 3 {
+            return BandLdl::new(&self.band, ev, lambda).map(DirectionSolver::Normal);
+        }
+        let smoother = self.differences.smoother(lambda / ev)?;
+        Some(DirectionSolver::Smoother(smoother, ev))
     }
 }
 
@@ -898,12 +922,41 @@ struct CenteredFosrSystem {
     rhs: Vec<Vec<f64>>,
 }
 
+/// Largest λ / Λ_k for which [`CenteredFosrSystem::solve`] uses the normal equations.
+///
+/// Their rounding errors grow with λ / Λ_k: straight lines, which have no penalty, are off by up to
+/// 1e-10 here, 1e-4 for 1e12 and 1 % for 1e15 (GH #173).
+const LARGE_PENALTY: f64 = 1e6;
+
+/// The inverse of `Λ_k I + λK` for one eigen-direction.
+enum DirectionSolver<'a> {
+    Normal(BandLdl),
+    /// `S / Λ_k` with the smoother `S` for α = λ / Λ_k, whose system has the second differences as unknowns.
+    Smoother(CurvatureSmoother<'a>, f64),
+}
+
+impl DirectionSolver<'_> {
+    fn solve(&self, b: &[f64]) -> Vec<f64> {
+        match self {
+            Self::Normal(factor) => factor.solve(b),
+            Self::Smoother(smoother, ev) => smoother.apply(b).iter().map(|v| v / ev).collect(),
+        }
+    }
+
+    fn inverse_trace(&self, m: usize) -> f64 {
+        match self {
+            Self::Normal(factor) => factor.inverse_trace(),
+            Self::Smoother(smoother, ev) => smoother.mean_leverage() * m as f64 / ev,
+        }
+    }
+}
+
 /// Solution of the penalized system at one λ.
-struct PenalizedFit {
+struct PenalizedFit<'a> {
     /// p × m coefficient functions (predictors only).
     beta: FdMatrix,
-    /// One factor of (Λ_k I + λK) per eigen-direction.
-    factors: Vec<BandLdl>,
+    /// One solver per eigen-direction.
+    factors: Vec<DirectionSolver<'a>>,
 }
 
 /// Solution of the system with the penalty `∫ β''²` at one λ.
@@ -978,21 +1031,26 @@ impl CenteredFosrSystem {
     }
 
     /// Solve (Z_c'Z_c) B + λ B K = Z_c'X for B (p × m).
-    fn solve(&self, band: &SecondDiffBand, lambda: f64) -> Result<PenalizedFit, FdarError> {
+    fn solve<'a>(
+        &self,
+        penalty: &'a IndexPenalty,
+        lambda: f64,
+    ) -> Result<PenalizedFit<'a>, FdarError> {
         let (p, m) = (self.p, self.m);
         let mut beta = FdMatrix::zeros(p, m);
         let mut factors = Vec::with_capacity(p);
         for k in 0..p {
-            let ldl = BandLdl::new(band, self.eigvals[k], lambda)
+            let solver = penalty
+                .solver(self.eigvals[k], lambda)
                 .ok_or_else(rank_deficient_design_error)?;
-            let bk = ldl.solve(&self.rhs[k]);
+            let bk = solver.solve(&self.rhs[k]);
             for j in 0..p {
                 let ujk = self.u[j * p + k];
                 for t in 0..m {
                     beta[(j, t)] += ujk * bk[t];
                 }
             }
-            factors.push(ldl);
+            factors.push(solver);
         }
         Ok(PenalizedFit { beta, factors })
     }
@@ -1079,11 +1137,11 @@ impl CenteredFosrSystem {
     }
 
     /// Effective per-t degrees of freedom tr(H)/m = 1 + (1/m) Σ_k Λ_k tr((Λ_k I + λK)⁻¹).
-    fn trace_hat(&self, factors: &[BandLdl]) -> f64 {
+    fn trace_hat(&self, factors: &[DirectionSolver]) -> f64 {
         let beta_df: f64 = factors
             .iter()
             .zip(&self.eigvals)
-            .map(|(f, &ev)| ev * f.inverse_trace())
+            .map(|(f, &ev)| ev * f.inverse_trace(self.m))
             .sum();
         1.0 + beta_df / self.m as f64
     }
@@ -1091,7 +1149,7 @@ impl CenteredFosrSystem {
     /// Sandwich SE: Var β_j(t) = Σ_k U_jk² Λ_k Σ_s [M_k⁻¹]_{ts}² σ²(s), M_k = Λ_k I + λK.
     fn beta_se(
         &self,
-        factors: &[BandLdl],
+        factors: &[DirectionSolver],
         residuals: &FdMatrix,
         p_total: usize,
         n: usize,
@@ -1102,8 +1160,8 @@ impl CenteredFosrSystem {
             .map(|s| residuals.column(s).iter().map(|r| r * r).sum::<f64>() / df)
             .collect();
         let mut var = FdMatrix::zeros(p, m);
-        for (k, ldl) in factors.iter().enumerate() {
-            let acc = sandwich_diag(|e| ldl.solve(e), &sigma2);
+        for (k, solver) in factors.iter().enumerate() {
+            let acc = sandwich_diag(|e| solver.solve(e), &sigma2);
             for j in 0..p {
                 let w = self.u[j * p + k].powi(2) * self.eigvals[k];
                 for t in 0..m {

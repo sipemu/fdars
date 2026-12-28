@@ -3,12 +3,13 @@
 //! PEER (Partially Empirical Eigenvectors for Regression) estimates the
 //! coefficient function β(t) via penalized normal equations
 //! `(W_c'W_c + λQ)β = W_c'y_c`, where `W_c` is the centered, integration-
-//! weighted design matrix and `Q` is a penalty chosen from three families.
+//! weighted design matrix and `Q` is a penalty chosen from four families.
 //!
 //! # Penalty families
 //!
 //! - [`PeerPenalty::Ridge`] — identity penalty (uniform shrinkage).
-//! - [`PeerPenalty::Difference`] — second-difference roughness (D'D, order 2).
+//! - [`PeerPenalty::Difference`] — second-difference roughness (D'D, order 2), which ignores the grid.
+//! - [`PeerPenalty::Curvature`] — integral of the squared second derivative of β, the same on every grid.
 //! - [`PeerPenalty::Decree`] — caller-supplied structured penalty matrix.
 //!
 //! # Integration weights
@@ -54,6 +55,9 @@
 //! }
 //! ```
 
+use std::borrow::Cow;
+
+use crate::curvature_penalty::CurvaturePenalty;
 use crate::error::FdarError;
 use crate::function_on_scalar::penalty_matrix;
 use crate::grid::fpca_weights;
@@ -84,7 +88,21 @@ pub enum PeerPenalty {
     /// Second-difference roughness penalty Q = D'D (only `order = 2` is
     /// supported in this release; other orders return
     /// [`FdarError::InvalidParameter`]).
+    ///
+    /// The differences are those of neighbouring points, whatever their distance. The same λ therefore smooths
+    /// less on a finer grid, and on an uneven grid a large λ gives a line in the index, not in t.
+    /// [`Curvature`](Self::Curvature) has neither of these faults.
     Difference { order: usize },
+    /// Roughness penalty `λ ∫ β''(t)² dt`, with the values of the grid (GH #173).
+    ///
+    /// The same λ gives the same β(t) on a coarse, a fine and an uneven grid, apart from the error of the integrals,
+    /// which decreases with the square of the spacing. In [`peer`] a large λ gives a straight line in t; in [`lpeer`] the
+    /// smoothest function in the space of the FPCs. On an even grid with
+    /// step `h`, a λ of [`Difference`](Self::Difference) corresponds to about `λ h³` here.
+    ///
+    /// [`LambdaChoice::Gcv`] and [`LambdaChoice::Reml`] do not depend on the units of the curves and of t with
+    /// this penalty.
+    Curvature,
     /// Caller-supplied penalty matrix.
     ///
     /// The tuple holds `(q_flat, p)` where `q_flat` is a flat row-major m×m
@@ -112,9 +130,10 @@ impl Default for PeerPenalty {
 ///
 /// For [`peer`], λ has the units of the squared curves times the squared domain: for curves in units that
 /// make the values `c` times as large, λ must be `c²` times as large for the same fit. For [`lpeer`],
-/// λ also has the units of 1 / `y²`, because its sum of squares is divided by the variances.
+/// λ also has the units of 1 / `y²`, because its sum of squares is divided by the variances. With
+/// [`PeerPenalty::Curvature`], λ has the units of the squared curves times t⁵.
 ///
-/// The GCV grid does not depend on the units, so for curves with very small or large values (the
+/// The GCV grid does not depend on the units, except for [`PeerPenalty::Curvature`]. So for curves with very small or large values (the
 /// integrals of the squared curves far from 1), rescale the curves or supply λ.
 #[non_exhaustive]
 #[derive(Debug, Clone, Default, PartialEq)]
@@ -124,7 +143,8 @@ pub enum LambdaChoice {
     Fixed(f64),
     /// Select λ by minimising the GCV score on a fixed 40-point log-spaced
     /// internal grid over [1e-6, 1e4].  Fully deterministic; ties resolve to
-    /// the smaller grid index.
+    /// the smaller grid index. With [`PeerPenalty::Curvature`] the 40 points are from 1e-10 to 1e4 times the sum of
+    /// squares of the design in the directions that have a penalty.
     #[default]
     Gcv,
     /// Estimate λ = σ²_e / σ²_u by restricted maximum likelihood (REML) in the mixed model from the
@@ -296,19 +316,22 @@ pub fn peer(
 
     // 4. Build penalty Q (m×m, row-major)
     let q = build_q(m, &config.penalty)?;
+    let basis = UnitBasis::new(&config.penalty, argvals);
+    let design = UnitBasis::design(basis.as_ref(), &wc);
 
     // 5. WtW (m×m, row-major, symmetric) and wty (length m)
-    let (wtw, wty) = peer_compute_wtw_wty(&wc, &yc, n, m);
+    let (wtw, wty) = peer_compute_wtw_wty(&design, &yc, n, m);
 
     // 6. λ selection — dispatch based on config.lambda
     let (lambda, gcv_score, lambda_method) = match &config.lambda {
         LambdaChoice::Fixed(lam) => (*lam, None, LambdaMethod::Fixed),
         LambdaChoice::Gcv => {
-            let (lam, g) = select_lambda_gcv_peer(&wc, &yc, &wtw, &wty, &q, m, n);
+            let grid = gcv_lambda_grid(&config.penalty, &design);
+            let (lam, g) = select_lambda_gcv_peer(&design, &yc, &wtw, &wty, &q, &grid);
             (lam, Some(g), LambdaMethod::Gcv)
         }
         LambdaChoice::Reml => {
-            let lam = select_lambda_reml_peer(&wc, &yc, &q, m)?;
+            let lam = select_lambda_reml_peer(&design, &yc, &q, m)?;
             (lam, None, LambdaMethod::Reml)
         }
     };
@@ -318,7 +341,11 @@ pub fn peer(
     for i in 0..m * m {
         a[i] = wtw[i] + lambda * q[i];
     }
-    let beta = cholesky_solve(&a, &wty, m)?;
+    let solution = cholesky_solve(&a, &wty, m)?;
+    let beta = match &basis {
+        Some(basis) => basis.values(&solution),
+        None => solution,
+    };
 
     // NaN guard: non-finite β should not be returned silently
     if beta.iter().any(|v| !v.is_finite()) {
@@ -426,6 +453,7 @@ pub fn lpeer(
     let (wc, yc, w_bar, y_bar) = peer_build_centered_design(data, y, argvals, n, m);
 
     let q = build_q(m, &config.penalty)?;
+    let basis = UnitBasis::new(&config.penalty, argvals);
 
     // 2. FPC score reduction — cap at min(n-1, m, 10); raw scores, no h.sqrt() rescaling
     let ncomp = (n - 1).min(m).min(10);
@@ -446,20 +474,25 @@ pub fn lpeer(
     // 4. λ selection
     let (lambda, gcv_score, lambda_method) = match &config.lambda {
         LambdaChoice::Fixed(lam) => (*lam, None, LambdaMethod::Fixed),
-        choice => lpeer_select_lambda(&wc, &yc, &q, &sm_dense, n_subjects, &result, choice)?,
+        _ => {
+            let design = UnitBasis::design(basis.as_ref(), &wc);
+            lpeer_select_lambda(&design, &yc, &q, &sm_dense, n_subjects, &result, config)?
+        }
     };
 
     // 5. Penalized-GLS re-solve in FPC-score space (applies λQ penalty).
+    let component_penalty = match config.penalty {
+        PeerPenalty::Curvature => CurvaturePenalty::new(argvals).quadratic_form(&fpca.rotation),
+        _ => penalty_on_components(&q, &fpca.rotation),
+    };
     let gamma = lpeer_penalized_gls(
         &yc,
         scores,
-        &fpca.rotation,
-        &q,
+        &component_penalty,
         &sm_dense,
         n_subjects,
         n,
         ncomp,
-        m,
         result.sigma2_u,
         result.sigma2_eps,
         lambda,
@@ -558,7 +591,7 @@ fn lpeer_select_lambda(
     sm_dense: &[usize],
     n_subjects: usize,
     mixed: &crate::famm::ScalarMixedResult,
-    choice: &LambdaChoice,
+    config: &PeerConfig,
 ) -> Result<(f64, Option<f64>, LambdaMethod), FdarError> {
     let (n, m) = wc.shape();
     let (su, se) = (mixed.sigma2_u, mixed.sigma2_eps);
@@ -585,12 +618,13 @@ fn lpeer_select_lambda(
     for j in 0..m {
         whiten(aw.column_mut(j));
     }
-    if *choice == LambdaChoice::Reml {
+    if config.lambda == LambdaChoice::Reml {
         let lambda = select_lambda_reml_peer(&aw, &ay, q, m)?;
         return Ok((lambda / se, None, LambdaMethod::Reml));
     }
     let (wtw, wty) = peer_compute_wtw_wty(&aw, &ay, n, m);
-    let (lambda, gcv) = select_lambda_gcv_peer(&aw, &ay, &wtw, &wty, q, m, n);
+    let grid = gcv_lambda_grid(&config.penalty, &aw);
+    let (lambda, gcv) = select_lambda_gcv_peer(&aw, &ay, &wtw, &wty, q, &grid);
     Ok((lambda / se, Some(gcv), LambdaMethod::Gcv))
 }
 
@@ -621,6 +655,27 @@ fn lpeer_sigma_inv(
         .collect()
 }
 
+/// `Φ'QΦ` (ncomp×ncomp, row-major): the penalty β'Qβ in terms of the coefficients of the components.
+fn penalty_on_components(q: &[f64], rotation: &FdMatrix) -> Vec<f64> {
+    let (m, ncomp) = rotation.shape();
+    // QΦ  (m×ncomp)
+    let mut q_phi = vec![0.0_f64; m * ncomp];
+    for i in 0..m {
+        for l in 0..ncomp {
+            q_phi[i * ncomp + l] = (0..m).map(|jj| q[i * m + jj] * rotation[(jj, l)]).sum();
+        }
+    }
+    let mut p = vec![0.0_f64; ncomp * ncomp];
+    for k in 0..ncomp {
+        for l in 0..ncomp {
+            p[k * ncomp + l] = (0..m)
+                .map(|i| rotation[(i, k)] * q_phi[i * ncomp + l])
+                .sum();
+        }
+    }
+    p
+}
+
 /// Build the penalized-GLS system and solve for γ in FPC-score space.
 ///
 /// Applies the PEER structured penalty λQ via the random-intercept marginal
@@ -630,13 +685,11 @@ fn lpeer_sigma_inv(
 fn lpeer_penalized_gls(
     yc: &[f64],
     scores: &FdMatrix,
-    rotation: &FdMatrix,
-    q: &[f64],
+    component_penalty: &[f64],
     sm_dense: &[usize],
     n_subjects: usize,
     n: usize,
     ncomp: usize,
-    m: usize,
     su: f64,
     se: f64,
     lambda: f64,
@@ -666,22 +719,9 @@ fn lpeer_penalized_gls(
         }
         b_vec[k] = (0..n).map(|i| scores[(i, k)] * sinv_yc[i]).sum();
     }
-    // P = Φ'QΦ  (ncomp×ncomp): penalty λ·β'Qβ expressed on FPC coefficients.
-    // QΦ  (m×ncomp)
-    let mut q_phi = vec![0.0_f64; m * ncomp];
-    for i in 0..m {
-        for l in 0..ncomp {
-            q_phi[i * ncomp + l] = (0..m).map(|jj| q[i * m + jj] * rotation[(jj, l)]).sum();
-        }
-    }
     // A_pen = A + λ·Φ'QΦ
-    for k in 0..ncomp {
-        for l in 0..ncomp {
-            let p_kl: f64 = (0..m)
-                .map(|i| rotation[(i, k)] * q_phi[i * ncomp + l])
-                .sum();
-            a_mat[k * ncomp + l] += lambda * p_kl;
-        }
+    for (a, p) in a_mat.iter_mut().zip(component_penalty) {
+        *a += lambda * p;
     }
     // Penalized-GLS coefficients; fall back to unpenalized γ on Cholesky failure.
     cholesky_solve(&a_mat, &b_vec, ncomp).unwrap_or_else(|_| gamma_fallback.to_vec())
@@ -846,7 +886,34 @@ fn peer_compute_wtw_wty(wc: &FdMatrix, yc: &[f64], n: usize, m: usize) -> (Vec<f
     (wtw, wty)
 }
 
-/// Build the m×m penalty matrix Q (flat row-major) for the given family.
+/// The unknowns θ of [`PeerPenalty::Curvature`], β = Tθ: a constant, a slope and the second derivatives.
+///
+/// In terms of β, the entries of the penalty grow with 1/h³, and with a large λ the straight lines are lost in rounding.
+struct UnitBasis(DMatrix<f64>);
+
+impl UnitBasis {
+    /// `None` for the other penalties, whose unknowns are the values of β.
+    fn new(penalty: &PeerPenalty, argvals: &[f64]) -> Option<Self> {
+        (*penalty == PeerPenalty::Curvature)
+            .then(|| Self(CurvaturePenalty::new(argvals).unit_basis(argvals)))
+    }
+
+    /// The centred design for the unknowns.
+    fn design<'a>(basis: Option<&Self>, wc: &'a FdMatrix) -> Cow<'a, FdMatrix> {
+        match basis {
+            Some(basis) => Cow::Owned(FdMatrix::from_dmatrix(&(wc.to_dmatrix() * &basis.0))),
+            None => Cow::Borrowed(wc),
+        }
+    }
+
+    /// β on the grid.
+    fn values(&self, theta: &[f64]) -> Vec<f64> {
+        let theta = DMatrix::from_column_slice(theta.len(), 1, theta);
+        (&self.0 * theta).as_slice().to_vec()
+    }
+}
+
+/// Build the m×m penalty matrix Q (flat row-major) for the given family, for the unknowns of [`UnitBasis`].
 fn build_q(m: usize, penalty: &PeerPenalty) -> Result<Vec<f64>, FdarError> {
     match penalty {
         PeerPenalty::Ridge => {
@@ -857,6 +924,13 @@ fn build_q(m: usize, penalty: &PeerPenalty) -> Result<Vec<f64>, FdarError> {
             Ok(q)
         }
         PeerPenalty::Difference { order: 2 } => Ok(penalty_matrix(m)),
+        PeerPenalty::Curvature => {
+            let mut q = vec![0.0_f64; m * m];
+            for i in 2..m {
+                q[i * m + i] = 1.0;
+            }
+            Ok(q)
+        }
         PeerPenalty::Difference { order } => Err(FdarError::InvalidParameter {
             parameter: "penalty",
             message: format!(
@@ -903,13 +977,23 @@ fn compute_peer_trace_hat(wtw: &[f64], q: &[f64], lambda: f64, m: usize, n: usiz
 ///
 /// Grid point i is `10^(-6 + 10·i/39)` for i in 0..40.  The grid is purely
 /// a function of constants — no RNG — so GCV selection is fully deterministic.
-fn gcv_lambda_grid() -> Vec<f64> {
+///
+/// For [`PeerPenalty::Curvature`] it goes from 1e-10 to 1e4 times the sum of squares of the penalised columns.
+fn gcv_lambda_grid(penalty: &PeerPenalty, design: &FdMatrix) -> Vec<f64> {
+    if *penalty == PeerPenalty::Curvature {
+        let columns = (2..design.ncols()).flat_map(|j| design.column(j));
+        let size: f64 = columns.map(|v| v * v).sum();
+        let size = if size > 0.0 { size } else { 1.0 };
+        return (0..40)
+            .map(|i| size * 10.0_f64.powf(-10.0 + 14.0 * i as f64 / 39.0))
+            .collect();
+    }
     (0..40)
         .map(|i| 10.0_f64.powf(-6.0 + 10.0 * i as f64 / 39.0))
         .collect()
 }
 
-/// Select λ by minimising the GCV score over the fixed 40-point grid.
+/// Select λ by minimising the GCV score over `grid`, whose values increase.
 ///
 /// GCV score: `GCV(λ) = n·RSS(λ) / (n − tr(H(λ)))²`.
 ///
@@ -927,14 +1011,13 @@ fn select_lambda_gcv_peer(
     wtw: &[f64],
     wty: &[f64],
     q: &[f64],
-    m: usize,
-    n: usize,
+    grid: &[f64],
 ) -> (f64, f64) {
-    let grid = gcv_lambda_grid();
+    let (n, m) = wc.shape();
     let mut best_lam = grid[0];
     let mut best_gcv = f64::INFINITY;
 
-    for &lam in &grid {
+    for &lam in grid {
         // Build A = WtW + lam*Q
         let mut a = vec![0.0_f64; m * m];
         for i in 0..m * m {

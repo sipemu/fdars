@@ -10,6 +10,7 @@ use nalgebra::DMatrix;
 use crate::error::FdarError;
 use crate::function_on_scalar::{BandLdl, SecondDiffBand};
 use crate::linalg::symmetric_eigen_checked;
+use crate::matrix::FdMatrix;
 
 /// `∫ f''²` as `Σ_i cells[i] (Σ_q rows[i][q] f[i + q])²`, exact for polynomials up to degree 2.
 pub(crate) struct CurvaturePenalty {
@@ -56,6 +57,16 @@ impl CurvaturePenalty {
         }
     }
 
+    /// The penalty `Σ (Δ²f)²` of the second differences of `m` values, and equal weights.
+    pub(crate) fn of_differences(m: usize) -> Self {
+        let inner = m.saturating_sub(2);
+        Self {
+            weights: vec![1.0; m],
+            rows: vec![[1.0, -2.0, 1.0]; inner],
+            cells: vec![1.0; inner],
+        }
+    }
+
     /// `Σ_j w_j v_j / Σ_j w_j`: mean over the domain.
     pub(crate) fn domain_mean(&self, values: &[f64]) -> f64 {
         let sum: f64 = values.iter().zip(&self.weights).map(|(v, w)| v * w).sum();
@@ -74,6 +85,41 @@ impl CurvaturePenalty {
             }
         }
         k
+    }
+
+    /// Matrix `T` for `f = Tθ` with `∫ f''² = θ_2² + θ_3² + …`; the first two columns are a constant and a line.
+    ///
+    /// Column `i + 2` has the kink at point `i + 1` that gives row `i` the value `1/√cells[i]` and all others 0.
+    /// With `θ` as unknowns a large penalty does not swamp the straight lines, as it does in `W + αK`.
+    pub(crate) fn unit_basis(&self, argvals: &[f64]) -> DMatrix<f64> {
+        let m = argvals.len();
+        let (start, length) = (argvals[0], argvals[m - 1] - argvals[0]);
+        DMatrix::from_fn(m, m, |j, k| match k {
+            0 => 1.0,
+            1 => (argvals[j] - start) / length - 0.5,
+            _ => {
+                let kink = argvals[k - 1];
+                let steps = argvals[k] - argvals[k - 2];
+                0.5 * steps * (argvals[j] - kink).max(0.0) / self.cells[k - 2].sqrt()
+            }
+        })
+    }
+
+    /// `F'KF` for the columns of `F`, row-major.
+    pub(crate) fn quadratic_form(&self, f: &FdMatrix) -> Vec<f64> {
+        let p = f.ncols();
+        let second = |k: usize| -> Vec<f64> {
+            let f = f.column(k);
+            let value =
+                |(i, r): (usize, &[f64; 3])| r[0] * f[i] + r[1] * f[i + 1] + r[2] * f[i + 2];
+            self.rows.iter().enumerate().map(value).collect()
+        };
+        let second: Vec<Vec<f64>> = (0..p).map(second).collect();
+        let entry = |q: usize| -> f64 {
+            let pairs = second[q / p].iter().zip(&second[q % p]);
+            pairs.zip(&self.cells).map(|((a, b), c)| a * b * c).sum()
+        };
+        (0..p * p).map(entry).collect()
     }
 
     /// The smoother for one `alpha > 0`, or `None` if the numbers are out of range.
@@ -304,6 +350,24 @@ mod tests {
         // f'' = 6u, integral 12 length³
         let cube = quadratic_form(&uneven(400, 2.0), |t| (t - 5.0).powi(3));
         assert!((cube / 96.0 - 1.0).abs() < 1e-4, "{cube}");
+    }
+
+    #[test]
+    fn unit_basis_diagonalises_the_penalty() {
+        for m in [3, 4, 5, 23] {
+            let t = uneven(m, 1.3);
+            let p = CurvaturePenalty::new(&t);
+            let basis = p.unit_basis(&t);
+            let form = p.quadratic_form(&FdMatrix::from_dmatrix(&basis));
+            let dense = basis.transpose() * p.matrix() * &basis;
+            for a in 0..m {
+                for b in 0..m {
+                    let expected = f64::from(u8::from(a == b && a >= 2));
+                    assert!((form[a * m + b] - expected).abs() < 1e-8, "{m} {a} {b}");
+                    assert!((dense[(a, b)] - expected).abs() < 1e-8, "{m} {a} {b}");
+                }
+            }
+        }
     }
 
     /// The band solver against a dense solution of `(W + αK) f = W y`.

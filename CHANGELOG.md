@@ -14,6 +14,10 @@ Changed below).
 ## [Unreleased]
 
 ### Added
+- **`peer`, `lpeer` and `fast_fmm` with penalty and smoother in units of t** (GH #173). Existing results keep their bits.
+  - `PeerPenalty::Curvature`: the integral of the squared second derivative of β, for `peer` and `lpeer`. The default `PeerPenalty::Difference` uses the differences of neighbouring points, so the same `lambda` smooths less on a finer grid: in an example with `lambda = 1`, β(0.5) of `peer` was 0.54 with
+    51 points and 0.70 with 201; for `lpeer`, β(0.1) was 0.27 and -0.70. With the new penalty the values are the same within 0.002 and 0.01, also on an uneven grid. Selection of `lambda` by GCV and REML then does not depend on the units of the curves and of t. On an even grid with step h, a `lambda` of `Difference` corresponds to about `lambda * h^3`.
+  - New function `fast_fmm_with_argvals`: the width of the smoother is given in units of t. `fast_fmm` smooths over a number of points: with a window of 5 points a peak of height 1 was 0.42 high with 21 points and 0.998 with 401.
 - **`gmm_on_grid`: the clusters of a fit for new curves on a coarser grid** (GH #172). `predict_gmm` compares basis coefficients, which depend on the grid if the basis cannot represent the curves. The new function computes the means and covariances of the clusters from the
   training curves at the points of the new grid; pass its result to `predict_gmm`. In simulations with full covariances and 6 to 21 points, 13 of 36000 new curves got another cluster than on the training grid, instead of 844; with diagonal ones 562 instead of 904. With 3 or 4 points it hardly helps: too little of the curves is seen, 20 to 40 % still get another cluster,
   and `coefficients_determined` of the result is `false`. `predict_gmm` itself does not change.
@@ -29,12 +33,15 @@ Changed below).
   - `fosr_fpc`: new field `beta_scores_l2`, the coefficients without the division by `sqrt(m - 1)`.
   - New function `fosr_with_argvals`: `fosr` with the integral of the squared second derivative as penalty. In `fosr`, a given `lambda` smooths less on a finer grid, and on an uneven grid a large `lambda` gives
     straight lines in the index, not in t. On an even grid with step h, a `lambda` of `fosr` corresponds to about `lambda * h^4`. A negative `lambda` is selected by GCV. Very large values are
-    also computed accurately: `fosr` misses a straight line by 0.05 with 3001 points, the new function by 5e-11.
+    also computed accurately.
   - New function `fosr_2d_argvals_penalty`: the same for surfaces. `fosr_2d` ignores the values of its grid.
   - New function `profile_phase1_argvals_penalty`: a profile chart with the penalty of `fosr_with_argvals`. The new field `ProfileChart::argvals_penalty` records it, and `profile_monitor` uses the same penalty.
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **`fosr` with a very large penalty** (GH #173). **Results change if `lambda` is more than 1e6 times an eigenvalue of `Z'Z`** (Z are the centred predictors). There, rounding errors grew with `lambda`: straight lines were off by 7e-5 for 1e12 and by 1 % for 1e15, and for 1e20 the fit failed with a wrong message. Now they are exact up to about 1e-13.
+  Up to 1e9 the change is below 1e-7 relative. Smaller values of `lambda` keep their bits, and so did the selection by GCV, except for constant curves, whose coefficients are rounding errors.
+- **New error: `fast_fmm` with too few or too many rows of covariates** (GH #173). Too few panicked, and additional ones were ignored.
 - **Repeated grid points in control charts, covariate rows and spline orders** (GH #172). Results for valid input keep their bits.
   - **New errors: `spm_phase1` and `frcc_phase1` name a grid that is not strictly increasing.** They reported a failed SVD. With an even number of points, of which the last two were the same, there was no error, but the last point had no weight. This is an error now, too.
     `mf_spm_phase1` still accepts a point that occurs twice inside a grid; its error for other repeated points now names the point and the reason.

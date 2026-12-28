@@ -475,10 +475,10 @@ pub use fts::{
 
 // Re-export FAMM types
 pub use famm::{
-    dense_flmm, dense_flmm_with_argvals, fast_fmm, fmm, fmm_predict, fmm_test_fixed,
-    fmm_test_fixed_with_argvals, fmm_with_argvals, multi_famm, multi_famm_with_argvals,
-    try_fmm_predict, DenseFlmmConfig, DenseFlmmResult, FastFmmConfig, FastFmmResult, FmmResult,
-    FmmTestResult, MultiFammConfig, MultiFammResult,
+    dense_flmm, dense_flmm_with_argvals, fast_fmm, fast_fmm_with_argvals, fmm, fmm_predict,
+    fmm_test_fixed, fmm_test_fixed_with_argvals, fmm_with_argvals, multi_famm,
+    multi_famm_with_argvals, try_fmm_predict, DenseFlmmConfig, DenseFlmmResult, FastFmmConfig,
+    FastFmmResult, FmmResult, FmmTestResult, MultiFammConfig, MultiFammResult,
 };
 
 // Re-export concurrent (varying-coefficient) regression types
