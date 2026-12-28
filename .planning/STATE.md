@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-28T05:12:19.931Z"
+last_updated: "2026-12-28T05:31:20.151Z"
 last_activity: 2026-12-28
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 37af66747d82cb1951244fdeff66aa9f7904546a
+state_head: 8930d97f1d7325382ad32938ef211f65c7b5e30f
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-28 - Completed quick task 261228-72h: open items of GH #171 to #174: periods with a linear trend, clusters on coarse grids, curvature penalty for peer and lpeer, exact straight lines in fosr, smoother width for fast_fmm, beta of scalar_on_shape; alignment penalty of elastic_regression and REML of peer open
+Last activity: 2026-12-28 - Completed quick task 261228-8y7: conventions of other packages (GH #128) with strict variants, unused labels in calinski_harabasz, two small findings, 87 doc examples (GH #119), scale in the shape quotient
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -286,6 +286,7 @@ Decisions relevant to current work (v0.47.0):
 | 261228-3yl | GH #150 and corrections for #146, #149: classes missing from a fold are never predicted, reported ncomp, errors for NaN and negative distances; white noise limit back, warps in partial conformal prediction never decrease; ties of depths in fclassif_dd open | 2026-12-28 | 3eea7767 | [261228-3yl-gh-150-classifier-leftovers-and-two-corr](./quick/261228-3yl-gh-150-classifier-leftovers-and-two-corr/) |
 | 261228-5tm | ties of #150 and GH #154: nearest class for equal depths, errors for NaN in Gaussian mixtures; STL as in R as an option, trend of second differences; default of STL and peak timing of several curves open | 2026-12-28 | 5d904b43 | [261228-5tm-dd-ties-and-gh-154-stl-as-in-r](./quick/261228-5tm-dd-ties-and-gh-154-stl-as-in-r/) |
 | 261228-72h | open items of GH #171 to #174: periods with a linear trend, clusters on coarse grids, curvature penalty for peer and lpeer, exact straight lines in fosr, smoother width for fast_fmm, beta of scalar_on_shape; alignment penalty of elastic_regression and REML of peer open | 2026-12-28 | 37af6674 | [261228-72h-open-items-of-gh-171-to-174](./quick/261228-72h-open-items-of-gh-171-to-174/) |
+| 261228-8y7 | conventions of other packages (GH #128): strict conformal variants, silhouette option, self-depth checks, unused labels in calinski_harabasz; small units and NaN in two functions; 87 doc examples (GH #119) and the scale in the shape quotient | 2026-12-28 | 8930d97f | [261228-8y7-conventions-of-other-packages-and-doc-ex](./quick/261228-8y7-conventions-of-other-packages-and-doc-ex/) |
 
 ## Deferred Items
 
