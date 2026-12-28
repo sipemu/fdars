@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-28 - Completed quick task 261227-wzj: GH #146, #148, #149: steep densities come back from the lqd transform, equal weights as an option in wcr, checks of grids, weights and distances; quantile functions of #146 open
+Last activity: 2026-12-28 - Completed quick task 261227-wzj: GH #146, #148, #149: steep densities come back from the lqd transform, equal weights as an option in wcr, checks of grids, weights and distances; quantile functions reach the end of the grid; limits independent of the unit of time; decreasing warps in partial conformal prediction open
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -282,7 +282,7 @@ Decisions relevant to current work (v0.47.0):
 | 261227-gj2 | GH #143 and #173: derivatives on uneven grids, elastic methods in any unit of time, penalty axes and GCV of fosr_2d | 2026-12-27 | 4611c5b6 | [261227-gj2-gh-143-elastic-accuracy-and-gh-173-fosr-](./quick/261227-gj2-gh-143-elastic-accuracy-and-gh-173-fosr-/) |
 | 261227-tlq | GH #144 and two items of #174: flat-topped peaks, false inflections, place and prominence of peaks in detect_peaks, warps from small psi, lambda that is not finite | 2026-12-27 | 17c7f2e2 | [261227-tlq-gh-144-flat-topped-peaks-and-false-infle](./quick/261227-tlq-gh-144-flat-topped-peaks-and-false-infle/) |
 | 261227-vkm | GH #174: elastic_logistic reaches its minimum on any grid and unit, small curves keep their beta, lambda that is not finite is an error, prominences below a range of 1e-15 | 2026-12-27 | 512c9174 | [261227-vkm-gh-174-elastic-logistic-criterion-small-](./quick/261227-vkm-gh-174-elastic-logistic-criterion-small-/) |
-| 261227-wzj | GH #146, #148, #149: steep densities come back from the lqd transform, equal weights as an option in wcr, checks of grids, weights and distances; quantile functions of #146 open | 2026-12-28 | 102a3866 | [261227-wzj-gh-146-148-149-steep-densities-equal-wei](./quick/261227-wzj-gh-146-148-149-steep-densities-equal-wei/) |
+| 261227-wzj | GH #146, #148, #149: steep densities come back from the lqd transform, equal weights as an option in wcr, checks of grids, weights and distances; quantile functions reach the end of the grid; limits independent of the unit of time; decreasing warps in partial conformal prediction open | 2026-12-28 | 268eec1f | [261227-wzj-gh-146-148-149-steep-densities-equal-wei](./quick/261227-wzj-gh-146-148-149-steep-densities-equal-wei/) |
 
 ## Deferred Items
 
