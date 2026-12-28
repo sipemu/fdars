@@ -118,6 +118,51 @@ fn test_fpca_band_deterministic() {
 }
 
 #[test]
+fn fpca_bands_follow_very_small_units() {
+    // Also for curves that are all 0 at the first point
+    for at_start in [1.0, 0.0] {
+        check_fpca_bands_in_small_units(at_start);
+    }
+}
+
+fn check_fpca_bands_in_small_units(at_start: f64) {
+    let (n, m) = (12, 21);
+    let t: Vec<f64> = (0..m).map(|j| j as f64 / (m - 1) as f64).collect();
+    let curves = |unit: f64| {
+        let mut data = FdMatrix::zeros(n, m);
+        for i in 0..n {
+            let (a, b) = ((i * i % 7) as f64 - 3.0, (i * 5 % 11) as f64 - 5.0);
+            for (j, t) in t.iter().enumerate() {
+                data[(i, j)] = unit * (0.1 * a * (at_start - t) + b * t * t + t);
+            }
+        }
+        data
+    };
+    for band_type in [BandType::Pointwise, BandType::Simultaneous] {
+        let half_width = |unit: f64, unit_of_t: f64| {
+            let t: Vec<f64> = t.iter().map(|t| unit_of_t * t).collect();
+            let data = curves(unit);
+            fpca_tolerance_band_with_argvals(&data, &t, 2, 50, 0.95, band_type, 7)
+                .unwrap()
+                .half_width
+        };
+        let reference = 2f64.powi(-20);
+        let expected = half_width(reference, 1.0);
+        for (unit, unit_of_t) in [
+            (2f64.powi(-50), 1.0),
+            (2f64.powi(-100), 1.0),
+            (2f64.powi(-30), 2f64.powi(-60)),
+        ] {
+            let actual = half_width(unit, unit_of_t);
+            for (a, e) in actual.iter().zip(&expected) {
+                let (a, e) = (a / unit, e / reference);
+                assert!((a - e).abs() <= 1e-6 * e + 1e-9, "{a} {e} {unit}");
+            }
+        }
+    }
+}
+
+#[test]
 fn test_fpca_simultaneous_wider_than_pointwise() {
     let data = make_test_data();
     let pw = fpca_tolerance_band(&data, 3, 200, 0.95, BandType::Pointwise, 42).unwrap();

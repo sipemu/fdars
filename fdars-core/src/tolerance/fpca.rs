@@ -29,9 +29,26 @@ pub(super) fn compute_score_stats(scores: &FdMatrix, n: usize) -> ScoreStats {
         let mean = col.iter().sum::<f64>() / n as f64;
         means[k] = mean;
         let var = col.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / (n as f64 - 1.0);
-        stds[k] = var.sqrt().max(1e-15);
+        stds[k] = var.sqrt();
+    }
+    // The spread of components without variance: too small to change the bands, also relative to `zero_limit` in
+    // `fpca_simultaneous_boot`, because such components need not be 0 where all curves are equal.
+    let limit = zero_limit(&stds, 1e-8);
+    for s in &mut stds {
+        *s = s.max(limit);
     }
     ScoreStats { means, stds }
+}
+
+/// Standard deviations below this limit count as 0: 1e-15, or `share` times the largest of them if that is lower, because
+/// the curves have very small units.
+fn zero_limit(stds: &[f64], share: f64) -> f64 {
+    let largest = stds.iter().copied().fold(0.0, f64::max);
+    if largest > 0.0 {
+        (share * largest).clamp(f64::MIN_POSITIVE, 1e-15)
+    } else {
+        1e-15
+    }
 }
 
 /// Sample a single bootstrap curve from FPCA model.
@@ -107,6 +124,7 @@ fn fpca_simultaneous_boot(
     seed: u64,
 ) -> ToleranceBand {
     let (center, data_std) = pointwise_mean_std(data);
+    let limit = zero_limit(&data_std, 1e-6);
 
     let mut sup_norms: Vec<f64> = iter_maybe_parallel!(0..nb)
         .map(|b| {
@@ -116,7 +134,7 @@ fn fpca_simultaneous_boot(
             for _ in 0..n {
                 sample_bootstrap_curve(&mut rng, &fpca.mean, &fpca.rotation, stats, &mut curve);
                 let dev = (0..m)
-                    .map(|j| (curve[j] - center[j]).abs() / data_std[j].max(1e-15))
+                    .map(|j| (curve[j] - center[j]).abs() / data_std[j].max(limit))
                     .fold(0.0_f64, f64::max);
                 max_dev = max_dev.max(dev);
             }
