@@ -258,7 +258,8 @@ fn window_sq_dist(shapelet_z: &[f64], window_z: &[f64], best_sq: f64) -> Option<
 /// # Errors
 ///
 /// Returns [`FdarError::InvalidDimension`] if the shapelet is empty or longer
-/// than `series` (no valid window).
+/// than `series` (no valid window), and [`FdarError::InvalidParameter`] if a value of either is NaN or
+/// infinite, as [`shapelet_transform`](crate::shapelet::shapelet_transform) does.
 ///
 /// # Examples
 ///
@@ -294,6 +295,8 @@ pub fn shapelet_distance(
             actual: l.to_string(),
         });
     }
+    check_finite_input(shapelet_z, "shapelet_z")?;
+    check_finite_input(series, "series")?;
 
     // Running best squared distance (compare everything in squared space; sqrt
     // only the final answer). Seed from the caller's bound so early-abandon can

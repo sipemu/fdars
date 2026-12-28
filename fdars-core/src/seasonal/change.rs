@@ -406,6 +406,7 @@ fn compute_detect_amplitude_modulation(
         &smoothed_envelope[interior_start..interior_end],
         &argvals[interior_start..interior_end],
         modulation_threshold,
+        1e-10,
     );
 
     AmplitudeModulationResult {
@@ -575,6 +576,8 @@ fn compute_detect_amplitude_modulation_wavelet(
         &wavelet_amplitude[interior_start..interior_end],
         &argvals[interior_start..interior_end],
         modulation_threshold,
+        // The wavelet amplitude of a sine is proportional to the root of the scale.
+        1e-10 * scale.sqrt().min(1.0),
     );
 
     WaveletAmplitudeResult {

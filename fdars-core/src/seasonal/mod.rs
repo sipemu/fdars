@@ -804,10 +804,13 @@ pub(super) struct AmplitudeEnvelopeStats {
 }
 
 /// Analyze an amplitude envelope slice to compute modulation statistics.
+///
+/// Score and trend are 0 if the mean amplitude is not above `min_mean_amp`.
 pub(super) fn analyze_amplitude_envelope(
     interior_envelope: &[f64],
     interior_times: &[f64],
     modulation_threshold: f64,
+    min_mean_amp: f64,
 ) -> AmplitudeEnvelopeStats {
     let n_interior = interior_envelope.len() as f64;
 
@@ -827,7 +830,7 @@ pub(super) fn analyze_amplitude_envelope(
         .sum::<f64>()
         / n_interior;
     let std_amp = variance.sqrt();
-    let modulation_score = if mean_amp > 1e-10 {
+    let modulation_score = if mean_amp > min_mean_amp {
         std_amp / mean_amp
     } else {
         0.0
@@ -843,7 +846,7 @@ pub(super) fn analyze_amplitude_envelope(
     let slope = if var_t > 0.0 { cov_ta / var_t } else { 0.0 };
 
     let time_span = interior_times.last().unwrap_or(&1.0) - interior_times.first().unwrap_or(&0.0);
-    let amplitude_trend = if mean_amp > 1e-10 && time_span > 0.0 {
+    let amplitude_trend = if mean_amp > min_mean_amp && time_span > 0.0 {
         (slope * time_span / mean_amp).clamp(-1.0, 1.0)
     } else {
         0.0

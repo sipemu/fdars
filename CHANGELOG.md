@@ -45,6 +45,8 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Results change: `detect_amplitude_modulation_wavelet` for very small units of time.** Score and trend were 0 if the wavelet amplitude, which is proportional to the root of the period, was below 1e-10, for example for a period of 1e-30. The limit now follows the period. Other results keep their bits.
+- **New error: `shapelet_distance` with NaN or infinite values.** Windows with NaN were skipped, or the distance was NaN if the first window had one. The other shapelet functions already returned an error.
 - **Results change: `calinski_harabasz` and `calinski_harabasz_from_distances`, also with `try_`, for labels with unused numbers** (GH #128). Every number up to the largest label counted as a cluster, so the index depended on the numbering: for 7 curves in 3 clusters it was 59.5 with the labels 0, 1 and 2, but 0 with 1, 3 and 6.
   Now it is 59.5 for both, as in scikit-learn. Labels without gaps keep their bits.
 - **Results change: `scalar_on_shape` with responses that are very small compared with the curves** (GH #174), below about 1e-15 times the square root of the size of the curves. β was not normalised to 1 there: its norm was 2e-5 for responses of 1e-20, and 0 for responses of 1e-200 or 1e160. Now β and the fit are the same in all units, for
