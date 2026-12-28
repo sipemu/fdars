@@ -3,10 +3,10 @@ gsd_state_version: "1.0"
 milestone: v0.47.0
 status: Awaiting next milestone
 stopped_at: Phase 117 complete — all phases complete
-last_updated: "2026-12-28T00:01:29.884Z"
-last_activity: 2026-12-27
+last_updated: "2026-12-28T05:12:19.931Z"
+last_activity: 2026-12-28
 last_activity_desc: Milestone v0.47.0 completed and archived
-state_head: 102a3866d2b06dcb99ea08f5b3f1c0d87c2474b6
+state_head: 37af66747d82cb1951244fdeff66aa9f7904546a
 progress:
   total_phases: 6
   completed_phases: 6
@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-28 - Completed quick task 261228-5tm: ties of #150 and GH #154: nearest class for equal depths, errors for NaN in Gaussian mixtures; STL as in R as an option, trend of second differences; default of STL and peak timing of several curves open
+Last activity: 2026-12-28 - Completed quick task 261228-72h: open items of GH #171 to #174: periods with a linear trend, clusters on coarse grids, curvature penalty for peer and lpeer, exact straight lines in fosr, smoother width for fast_fmm, beta of scalar_on_shape; alignment penalty of elastic_regression and REML of peer open
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -285,6 +285,7 @@ Decisions relevant to current work (v0.47.0):
 | 261227-wzj | GH #146, #148, #149: steep densities come back from the lqd transform, equal weights as an option in wcr, checks of grids, weights and distances; quantile functions reach the end of the grid; limits independent of the unit of time; decreasing warps in partial conformal prediction open | 2026-12-28 | 268eec1f | [261227-wzj-gh-146-148-149-steep-densities-equal-wei](./quick/261227-wzj-gh-146-148-149-steep-densities-equal-wei/) |
 | 261228-3yl | GH #150 and corrections for #146, #149: classes missing from a fold are never predicted, reported ncomp, errors for NaN and negative distances; white noise limit back, warps in partial conformal prediction never decrease; ties of depths in fclassif_dd open | 2026-12-28 | 3eea7767 | [261228-3yl-gh-150-classifier-leftovers-and-two-corr](./quick/261228-3yl-gh-150-classifier-leftovers-and-two-corr/) |
 | 261228-5tm | ties of #150 and GH #154: nearest class for equal depths, errors for NaN in Gaussian mixtures; STL as in R as an option, trend of second differences; default of STL and peak timing of several curves open | 2026-12-28 | 5d904b43 | [261228-5tm-dd-ties-and-gh-154-stl-as-in-r](./quick/261228-5tm-dd-ties-and-gh-154-stl-as-in-r/) |
+| 261228-72h | open items of GH #171 to #174: periods with a linear trend, clusters on coarse grids, curvature penalty for peer and lpeer, exact straight lines in fosr, smoother width for fast_fmm, beta of scalar_on_shape; alignment penalty of elastic_regression and REML of peer open | 2026-12-28 | 37af6674 | [261228-72h-open-items-of-gh-171-to-174](./quick/261228-72h-open-items-of-gh-171-to-174/) |
 
 ## Deferred Items
 
