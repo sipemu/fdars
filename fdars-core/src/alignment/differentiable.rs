@@ -25,6 +25,7 @@
 use super::checks::check_alignment_grid;
 use crate::autodiff::Scalar;
 use crate::error::FdarError;
+use crate::grid::is_even_grid;
 use crate::linalg::check_finite_input;
 use crate::new_data::{check_finite_curve, nan_scalar};
 use crate::utility::check_length;
@@ -35,7 +36,7 @@ use crate::utility::check_length;
 /// is a *linear* combination of two `S` curve values, so gradients flow through
 /// the curve values. Values outside `[argvals[0], argvals[m-1]]` clamp to the
 /// nearest endpoint.
-fn generic_linear_interp<S: Scalar>(argvals: &[f64], curve: &[S], t: f64) -> S {
+pub(super) fn generic_linear_interp<S: Scalar>(argvals: &[f64], curve: &[S], t: f64) -> S {
     let m = argvals.len();
     if m == 0 {
         return S::zero();
@@ -61,13 +62,16 @@ fn generic_linear_interp<S: Scalar>(argvals: &[f64], curve: &[S], t: f64) -> S {
 
 /// Generic SRSF via central differences: `q[j] = sign(f'[j]) * sqrt(|f'[j]|)`.
 ///
-/// Uses uniform step `h = (argvals[m-1] - argvals[0]) / (m-1)` with central
-/// differences in the interior and one-sided differences at the boundaries.
+/// One-sided differences at the boundaries, central ones in the interior: on an even grid with the step
+/// `h = (argvals[m-1] - argvals[0]) / (m-1)`, on an uneven one with the 3-point formula for the true steps.
 /// Non-smooth at `f' = 0` — [`Dual`](crate::autodiff::Dual)'s `abs`/`signum`
 /// subdifferential convention handles it at runtime, but callers should avoid
 /// zero-derivative sample points (see the module docs).
-fn generic_srsf_central_diff<S: Scalar>(curve: &[S], argvals: &[f64]) -> Vec<S> {
+pub(super) fn generic_srsf_central_diff<S: Scalar>(curve: &[S], argvals: &[f64]) -> Vec<S> {
     let m = curve.len();
+    if !is_even_grid(argvals) {
+        return srsf_of_uneven_points(curve, argvals);
+    }
     let h = if m > 1 {
         (argvals[m - 1] - argvals[0]) / (m - 1) as f64
     } else {
@@ -86,9 +90,32 @@ fn generic_srsf_central_diff<S: Scalar>(curve: &[S], argvals: &[f64]) -> Vec<S> 
         } else {
             (curve[j + 1] - curve[j - 1]) * inv_2h
         };
-        *qj = S::signum(deriv) * S::sqrt(S::abs(deriv));
+        *qj = signed_sqrt(deriv);
     }
     q
+}
+
+fn signed_sqrt<S: Scalar>(x: S) -> S {
+    S::signum(x) * S::sqrt(S::abs(x))
+}
+
+/// [`generic_srsf_central_diff`] on 3 or more uneven points.
+fn srsf_of_uneven_points<S: Scalar>(curve: &[S], argvals: &[f64]) -> Vec<S> {
+    let step = |j: usize| argvals[j + 1] - argvals[j];
+    let slope = |j: usize| (curve[j + 1] - curve[j]) * S::from_f64(1.0 / step(j));
+    let last = curve.len() - 1;
+    (0..=last)
+        .map(|j| {
+            if j == 0 || j == last {
+                return signed_sqrt(slope(j.min(last - 1)));
+            }
+            // The slope of the shorter step has the larger weight.
+            let (a, b) = (step(j - 1), step(j));
+            let left = S::from_f64(b / (a + b));
+            let right = S::from_f64(a / (a + b));
+            signed_sqrt(slope(j - 1) * left + slope(j) * right)
+        })
+        .collect()
 }
 
 /// Generic weighted L2 distance in SRSF space: `sqrt(sum_j (q1[j]-q2[j])^2 w[j])`.
