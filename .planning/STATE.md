@@ -31,7 +31,7 @@ See: .planning/PROJECT.md (updated 2026-09-30)
 Phase: Milestone v0.47.0 complete
 Plan: —
 Status: Awaiting next milestone
-Last activity: 2026-12-28 - Completed quick task 261227-wzj: GH #146, #148, #149: steep densities come back from the lqd transform, equal weights as an option in wcr, checks of grids, weights and distances; quantile functions reach the end of the grid; limits independent of the unit of time; decreasing warps in partial conformal prediction open
+Last activity: 2026-12-28 - Completed quick task 261228-3yl: GH #150 and corrections for #146, #149: classes missing from a fold are never predicted, reported ncomp, errors for NaN and negative distances; white noise limit back, warps in partial conformal prediction never decrease; ties of depths in fclassif_dd open
 
 ## Milestone Roadmap (v0.47.0)
 
@@ -283,6 +283,7 @@ Decisions relevant to current work (v0.47.0):
 | 261227-tlq | GH #144 and two items of #174: flat-topped peaks, false inflections, place and prominence of peaks in detect_peaks, warps from small psi, lambda that is not finite | 2026-12-27 | 17c7f2e2 | [261227-tlq-gh-144-flat-topped-peaks-and-false-infle](./quick/261227-tlq-gh-144-flat-topped-peaks-and-false-infle/) |
 | 261227-vkm | GH #174: elastic_logistic reaches its minimum on any grid and unit, small curves keep their beta, lambda that is not finite is an error, prominences below a range of 1e-15 | 2026-12-27 | 512c9174 | [261227-vkm-gh-174-elastic-logistic-criterion-small-](./quick/261227-vkm-gh-174-elastic-logistic-criterion-small-/) |
 | 261227-wzj | GH #146, #148, #149: steep densities come back from the lqd transform, equal weights as an option in wcr, checks of grids, weights and distances; quantile functions reach the end of the grid; limits independent of the unit of time; decreasing warps in partial conformal prediction open | 2026-12-28 | 268eec1f | [261227-wzj-gh-146-148-149-steep-densities-equal-wei](./quick/261227-wzj-gh-146-148-149-steep-densities-equal-wei/) |
+| 261228-3yl | GH #150 and corrections for #146, #149: classes missing from a fold are never predicted, reported ncomp, errors for NaN and negative distances; white noise limit back, warps in partial conformal prediction never decrease; ties of depths in fclassif_dd open | 2026-12-28 | 3eea7767 | [261228-3yl-gh-150-classifier-leftovers-and-two-corr](./quick/261228-3yl-gh-150-classifier-leftovers-and-two-corr/) |
 
 ## Deferred Items
 
