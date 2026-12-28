@@ -674,7 +674,7 @@ mod definition_tests {
             y: vec![1.0, 2.0, 4.0],
             t: t[..3].to_vec(),
             psi: vec![vec![]; 3],
-            curves: vec![0..3],
+            curves: std::iter::once(0..3).collect(),
             family: ExpFamily::Gamma,
         };
         let model = Model {

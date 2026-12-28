@@ -1,5 +1,6 @@
 //! Scores, warps and helpers of the alignment against hand calculations and definitions (GH #134).
 
+#![allow(clippy::field_reassign_with_default)]
 #![allow(deprecated)]
 
 use super::karcher::{downsample_uniform, relative_change, select_template};

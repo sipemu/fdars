@@ -1,5 +1,7 @@
 //! Clusters, geodesics, box plots and models of aligned curves against definitions (GH #134).
 
+#![allow(clippy::field_reassign_with_default)]
+
 use super::clustering::kmeans_pp_weighted_draw;
 use super::differentiable::{generic_linear_interp, generic_srsf_central_diff};
 use super::dpmeans::searchsorted_right;

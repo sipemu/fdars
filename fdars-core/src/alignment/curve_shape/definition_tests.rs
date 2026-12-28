@@ -1,5 +1,7 @@
 //! Shapes of curves against hand calculations and other routes to the same number (GH #134)
 
+#![allow(clippy::field_reassign_with_default)]
+
 use super::geometry::{self, Grid};
 use super::*;
 use crate::alignment::wfda::quantile_type7;
@@ -143,7 +145,7 @@ fn quartile_pairs_by_hand() {
         let dirs: Vec<FdMatrix> = curves
             .iter()
             .map(|(a, r)| {
-                let point = vec![r * a.to_radians().cos(), r * a.to_radians().sin()];
+                let point = [r * a.to_radians().cos(), r * a.to_radians().sin()];
                 FdMatrix::from_column_major(point.repeat(2), 2, 2).unwrap()
             })
             .collect();

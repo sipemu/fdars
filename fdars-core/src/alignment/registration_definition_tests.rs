@@ -1,5 +1,7 @@
 //! Registration with shifts, linear warps and synchronisation against hand calculations (GH #134).
 
+#![allow(clippy::field_reassign_with_default)]
+
 use super::affine::{max_warp_change, mean_template, metric_value, warp_dissimilarity, Warp};
 use super::continuous::rel_change;
 use super::shift::l2_shift_objective;
