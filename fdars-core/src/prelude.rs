@@ -19,6 +19,7 @@ pub use crate::regression::RidgeResult;
 pub use crate::regression::{
     project_scores_generic, try_project_scores_generic, FpcaResult, PlsResult,
 };
+pub use crate::varimax::{varimax_fpca, VarimaxResult};
 
 // Automatic-differentiation core: forward-mode (v0.39.0 DIF-04) + reverse-mode (v0.44.0 RAD)
 pub use crate::autodiff::{

@@ -126,6 +126,7 @@ pub mod streaming_depth;
 pub mod tolerance;
 pub mod utility;
 pub mod validation;
+pub mod varimax;
 pub(crate) mod warp_grid;
 pub mod warping;
 pub mod wavelet;
@@ -714,6 +715,7 @@ pub use regression::{
     fdata_to_pc, fdata_to_pls, project_scores_generic, try_project_scores_generic, FpcaResult,
     PlsResult,
 };
+pub use varimax::{varimax_fpca, VarimaxResult};
 // Re-export automatic-differentiation core — forward-mode (v0.39.0 DIF-04) and
 // reverse-mode (v0.44.0 Phase 94).
 pub use autodiff::{

@@ -62,6 +62,7 @@ This document maps each public regression function to the paper(s) that describe
 | Function | Method | Reference |
 |----------|--------|-----------|
 | `fdata_to_pc_1d` | FPCA via weighted SVD (Simpson's integration weights) | Ramsay & Silverman (2005), Ch. 8 |
+| `varimax_fpca` | Varimax rotation of the first k components under the integration weights, as `varmx.pca.fd` in the R package fda | Kaiser (1958); Ramsay & Silverman (2005), Ch. 8 |
 | `fdata_to_pls_1d` | PLS for the L2 inner product via NIPALS: standard PLS on X * sqrt(w), w = integration weights, mapped back | Preda & Saporta (2005) |
 | `ridge_regression_fit` | Ridge regression (requires `linalg` feature) | Hoerl & Kennard (1970) |
 
@@ -75,6 +76,7 @@ This document maps each public regression function to the paper(s) that describe
 - Hoerl, A. E. & Kennard, R. W. (1970). Ridge regression: biased estimation for nonorthogonal problems. *Technometrics*, 12(1), 55--67. [doi:10.1080/00401706.1970.10488634](https://doi.org/10.1080/00401706.1970.10488634)
 - Green, P. J. & Silverman, B. W. (1994). *Nonparametric Regression and Generalized Linear Models: A Roughness Penalty Approach*. Chapman & Hall.
 - Ivanescu, A. E., Staicu, A.-M., Scheipl, F. & Greven, S. (2015). Penalized function-on-function regression. *Computational Statistics*, 30(2), 539--568. [doi:10.1007/s00180-014-0548-4](https://doi.org/10.1007/s00180-014-0548-4)
+- Kaiser, H. F. (1958). The varimax criterion for analytic rotation in factor analysis. *Psychometrika*, 23(3), 187--200. [doi:10.1007/BF02289233](https://doi.org/10.1007/BF02289233)
 - Preda, C. & Saporta, G. (2005). PLS regression on a stochastic process. *Computational Statistics & Data Analysis*, 48(1), 149--158. [doi:10.1016/j.csda.2003.10.003](https://doi.org/10.1016/j.csda.2003.10.003)
 - Ramsay, J. O. & Silverman, B. W. (2005). *Functional Data Analysis*, 2nd ed. Springer. [doi:10.1007/b98888](https://doi.org/10.1007/b98888)
 - Scheipl, F., Staicu, A.-M. & Greven, S. (2015). Functional additive mixed models. *Journal of Computational and Graphical Statistics*, 24(2), 477--501. [doi:10.1080/10618600.2014.901914](https://doi.org/10.1080/10618600.2014.901914)

@@ -219,6 +219,7 @@ all public items. Single-file modules are standalone `.rs` files.
 | Module | Path | Description |
 |--------|------|-------------|
 | `fpca_variants` | `src/fpca_variants.rs` | Derivative FPCA, weighted FPCA |
+| `varimax` | `src/varimax.rs` | Varimax rotation of functional principal components (`varimax_fpca`) |
 | `elastic_fpca` | `src/elastic_fpca.rs` | Elastic FPCA via SRVFs and Karcher mean |
 | `pace_fpca` | `src/pace_fpca.rs` | Sparse/irregular FPCA (Yao–Müller–Wang PACE estimator) |
 | `jfpca_model` | `src/jfpca_model.rs` | Joint FPCA model with fit/transform seam |

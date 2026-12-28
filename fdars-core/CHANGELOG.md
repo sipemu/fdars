@@ -8,6 +8,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`varimax_fpca`: varimax rotation of the first k functional principal components** (GH #132), in the new module `varimax`. The rotated components are large in some regions and close to 0 elsewhere, which makes them easier to interpret. `VarimaxResult` has the rotated components and scores as an `FpcaResult`, the rotation matrix, the variance per component, and `project` for new curves. The total
+  variance and the reconstruction from all k components do not change. The integration weights of the FPCA are used, so the grid may be uneven. Order and signs are fixed: decreasing variance, positive where a component is largest. The rotation agrees with `varmx.pca.fd` of the R package fda; the documentation lists the differences. The scores of the rotated components are correlated, so
+  the result must not be used for a T² statistic.
 - **Standard errors of `fast_fmm` that include the smoothing and the variance between subjects** (GH #173): new field `robust` of `FastFmmResult` with a `FastFmmRobustInference`, for `fast_fmm` and `fast_fmm_with_argvals`. `t_stats` and `p_values` keep their values, but they are wrong in most cases. In simulations with 4 curves per subject and equal variances between and within
   subjects, the standard errors of the intercept and of covariates that are constant within a subject were half of the true ones, and about 35 % of the p-values were below 0.05 without an effect. If the errors of neighbouring points are independent, the smoothing makes the standard errors too large: by a factor of 2 with a window of 5 points, 3 with one of 11 points. The new ones come from a jackknife over subjects.
   They were 0.94 to 1.12 times the true ones, with 2 to 9 % of the p-values below 0.05.
