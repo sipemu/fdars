@@ -153,7 +153,8 @@ pub fn scalar_on_shape(
 
     // Initialize beta from first Fourier basis function (constant).
     let mut beta: Vec<f64> = (0..m).map(|j| b_mat[(j, 0)]).collect();
-    normalize_beta(&mut beta, &weights);
+    normalize_beta(&mut beta, &weights, 1e-15);
+    let floor = beta_floor(y, &q_all, domain);
 
     let mut g_coefs: Vec<f64> = vec![0.0; config.g_degree];
     let mut h_coefs: Vec<f64> = vec![1.0]; // identity initial
@@ -183,6 +184,7 @@ pub fn scalar_on_shape(
             &b_mat,
             &r_mat,
             &mut beta,
+            floor,
             config,
             n,
             m,
@@ -446,6 +448,7 @@ fn inner_loop(
     b_mat: &DMatrix<f64>,
     r_mat: &DMatrix<f64>,
     beta: &mut Vec<f64>,
+    floor: f64,
     config: &ScalarOnShapeConfig,
     n: usize,
     m: usize,
@@ -485,7 +488,7 @@ fn inner_loop(
         }
 
         // 6. Normalize beta to unit L2 norm (in function space).
-        normalize_beta(&mut beta_new, weights);
+        normalize_beta(&mut beta_new, weights, floor);
 
         // 7. Check convergence.
         if beta_converged(&beta_new, &beta_old, config.tol) && inner > 0 {
@@ -499,14 +502,40 @@ fn inner_loop(
     Ok(n_inner)
 }
 
-/// Normalize beta to unit L2 norm under the integration weights.
-fn normalize_beta(beta: &mut [f64], weights: &[f64]) {
-    let norm_sq: f64 = beta
-        .iter()
-        .zip(weights.iter())
-        .map(|(&b, &w)| b * b * w)
-        .sum();
-    let norm = norm_sq.sqrt().max(1e-15);
+/// Smallest norm of a coefficient function that is not a rounding error.
+///
+/// Before it is normalised, beta has the size of y divided by that of the SRSFs. A y that the level of the
+/// curves explains completely leaves a beta of about 1e-16 times this size, which must not become a unit function.
+fn beta_floor(y: &[f64], q_all: &FdMatrix, domain: f64) -> f64 {
+    let largest = |v: &[f64]| v.iter().fold(0.0_f64, |a, x| a.max(x.abs()));
+    let size = largest(y) / (largest(q_all.as_slice()) * domain.sqrt());
+    if size < 1.0 {
+        1e-15 * size
+    } else {
+        1e-15
+    }
+}
+
+/// Normalize beta to unit L2 norm under the integration weights, or divide it by `floor` if its norm is
+/// smaller. Zero stays zero.
+fn normalize_beta(beta: &mut [f64], weights: &[f64], floor: f64) {
+    let norm_of = |beta: &[f64]| {
+        let squares = beta.iter().zip(weights).map(|(&b, &w)| b * b * w);
+        squares.sum::<f64>().sqrt()
+    };
+    let mut floor = floor;
+    let mut norm = norm_of(beta);
+    if !(1e-140..=1e140).contains(&norm) {
+        // The squares may be out of range.
+        let largest = beta.iter().fold(0.0_f64, |a, b| a.max(b.abs()));
+        if largest == 0.0 || !largest.is_finite() {
+            return;
+        }
+        beta.iter_mut().for_each(|b| *b /= largest);
+        floor /= largest;
+        norm = norm_of(beta);
+    }
+    let norm = norm.max(floor);
     for b in beta.iter_mut() {
         *b /= norm;
     }

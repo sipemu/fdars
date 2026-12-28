@@ -39,6 +39,8 @@ Changed below).
     With the penalty of `profile_phase1`, T² of the same curves differed by up to 3 between grids (T² up to 7.4); with the new one by less than 0.01 for a `fosr_lambda` up to 0.01 and 101 or more points.
 
 ### Fixed
+- **Results change: `scalar_on_shape` with responses that are very small compared with the curves** (GH #174), below about 1e-15 times the square root of the size of the curves. β was not normalised to 1 there: its norm was 2e-5 for responses of 1e-20, and 0 for responses of 1e-200 or 1e160. Now β and the fit are the same in all units, for
+  the index methods `Polynomial` and `NadarayaWatson`. Results for other data keep their bits.
 - **`fosr` with a very large penalty** (GH #173). **Results change if `lambda` is more than 1e6 times an eigenvalue of `Z'Z`** (Z are the centred predictors). There, rounding errors grew with `lambda`: straight lines were off by 7e-5 for 1e12 and by 1 % for 1e15, and for 1e20 the fit failed with a wrong message. Now they are exact up to about 1e-13.
   Up to 1e9 the change is below 1e-7 relative. Smaller values of `lambda` keep their bits, and so did the selection by GCV, except for constant curves, whose coefficients are rounding errors.
 - **New error: `fast_fmm` with too few or too many rows of covariates** (GH #173). Too few panicked, and additional ones were ignored.
