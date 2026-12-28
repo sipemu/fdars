@@ -332,8 +332,14 @@ pub fn elastic_local_difference_test(
         karcher_mean_with_config(data, argvals, config.max_iter, config.tol, &config.warp)?;
     let phase_data = phase_quantity(&alignment.gammas, argvals, config.phase_representation);
 
-    let amplitude = local_test(&alignment.aligned_data, &idx_a, &idx_b, argvals, config, 0)?;
-    let phase = local_test(&phase_data, &idx_a, &idx_b, argvals, config, 1)?;
+    let aligned = &alignment.aligned_data;
+    let size = largest(aligned.as_slice());
+    let amplitude = local_test(aligned, &idx_a, &idx_b, argvals, config, 0, size)?;
+    let size = match config.phase_representation {
+        PhaseRepresentation::Displacement => largest(argvals),
+        PhaseRepresentation::Psi => 1.0,
+    };
+    let phase = local_test(&phase_data, &idx_a, &idx_b, argvals, config, 1, size)?;
 
     Ok(LocalDifferenceResult {
         amplitude,
@@ -462,15 +468,22 @@ fn phase_quantity(gammas: &FdMatrix, argvals: &[f64], repr: PhaseRepresentation)
     out
 }
 
-/// Whether column `j` of `mat` is (numerically) constant across all rows.
-fn degenerate(mat: &FdMatrix, j: usize) -> bool {
+/// Largest absolute value.
+fn largest(values: &[f64]) -> f64 {
+    values.iter().fold(0.0, |a, v| a.max(v.abs()))
+}
+
+/// Whether column `j` of `mat` is (numerically) constant across all rows, for numbers of the size `size`.
+fn degenerate(mat: &FdMatrix, j: usize, size: f64) -> bool {
     let col = mat.column(j);
     let (lo, hi) = col
         .iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &v| {
             (l.min(v), h.max(v))
         });
-    hi - lo <= 1e-12 * (1.0 + hi.abs().max(lo.abs()))
+    // The limit follows the data only in small units.
+    let floor = if size <= 1e-5 { size } else { 1.0 };
+    hi - lo <= 1e-12 * (floor + hi.abs().max(lo.abs()))
 }
 
 /// Rows `idx` of `mat` as a new matrix.
@@ -486,7 +499,8 @@ fn select_rows(mat: &FdMatrix, idx: &[usize]) -> FdMatrix {
 }
 
 /// Run the configured local test of A vs B on `quantity`. `seed_offset`
-/// decorrelates the amplitude and phase permutations.
+/// decorrelates the amplitude and phase permutations. `size` is the size of the
+/// numbers that `quantity` was computed from, for its rounding errors.
 fn local_test(
     quantity: &FdMatrix,
     idx_a: &[usize],
@@ -494,6 +508,7 @@ fn local_test(
     argvals: &[f64],
     config: &LocalDifferenceConfig,
     seed_offset: u64,
+    size: f64,
 ) -> Result<LocalDifferenceTest, FdarError> {
     let a = select_rows(quantity, idx_a);
     let b = select_rows(quantity, idx_b);
@@ -537,7 +552,9 @@ fn local_test(
             // (e.g. the warp displacement at the domain end points) carry no
             // information; the band collapses there and must not flag them.
             let significant: Vec<bool> = (0..m)
-                .map(|j| (band.lower[j] > 0.0 || band.upper[j] < 0.0) && !degenerate(quantity, j))
+                .map(|j| {
+                    (band.lower[j] > 0.0 || band.upper[j] < 0.0) && !degenerate(quantity, j, size)
+                })
                 .collect();
             let regions = difference_regions(argvals, &band.estimate, &significant, None)?;
             Ok(LocalDifferenceTest {

@@ -9,7 +9,7 @@ use super::KarcherMeanResult;
 use crate::error::FdarError;
 use crate::grid::{fpca_weights, uneven_cell_widths};
 use crate::helpers::{gradient_uniform, l2_distance};
-use crate::linalg::check_finite_input;
+use crate::linalg::{check_finite_input, is_constant, sum_of_squares};
 use crate::matrix::FdMatrix;
 use crate::utility::check_not_negative;
 use crate::warp_grid::gradient_on_grid;
@@ -53,7 +53,7 @@ pub struct AlignmentQuality {
 
 impl AlignmentQuality {
     /// Share of the total variance that is due to phase:
-    /// `phase_variance / total_variance` (`0` when `total_variance ≤ 1e-10`).
+    /// `phase_variance / total_variance` (`0` if the curves are equal up to rounding errors).
     ///
     /// Same value as the deprecated field `phase_amplitude_ratio`, which despite its
     /// name is not `phase / amplitude`. For the phase-to-amplitude ratio compute
@@ -302,37 +302,14 @@ fn alignment_quality_unchecked(
         / n as f64;
 
     let phase_var = (total_var - amp_var).max(0.0);
-    let ratio = if total_var > 1e-10 {
-        phase_var / total_var
-    } else {
+    let raw = || weighted_squares(data, &weights) / n as f64;
+    let ratio = if total_var <= 1e-10 && is_constant(total_var, raw()) {
         0.0
+    } else {
+        phase_var / total_var
     };
 
-    // Pointwise variance ratio
-    let mut pw_ratio = vec![0.0; m];
-    for j in 0..m {
-        let col_orig = data.column(j);
-        let mean_orig_j = col_orig.iter().sum::<f64>() / n as f64;
-        let var_orig: f64 = col_orig
-            .iter()
-            .map(|&v| (v - mean_orig_j).powi(2))
-            .sum::<f64>()
-            / n as f64;
-
-        let col_aligned = karcher.aligned_data.column(j);
-        let mean_aligned_j = col_aligned.iter().sum::<f64>() / n as f64;
-        let var_aligned: f64 = col_aligned
-            .iter()
-            .map(|&v| (v - mean_aligned_j).powi(2))
-            .sum::<f64>()
-            / n as f64;
-
-        pw_ratio[j] = if var_orig > 1e-15 {
-            var_aligned / var_orig
-        } else {
-            1.0
-        };
-    }
+    let pw_ratio = pointwise_variance_ratio(data, &karcher.aligned_data);
 
     // The mean over the domain: on an uneven grid each point counts with the width of its cell.
     let mean_vr = match uneven_cell_widths(argvals) {
@@ -355,6 +332,44 @@ fn alignment_quality_unchecked(
         pointwise_variance_ratio: pw_ratio,
         mean_variance_reduction: mean_vr,
     }
+}
+
+/// Integral of the squared curves, summed over the curves.
+fn weighted_squares(data: &FdMatrix, weights: &[f64]) -> f64 {
+    let squares = |(j, w): (usize, &f64)| w * sum_of_squares(data.column(j));
+    weights.iter().enumerate().map(squares).sum()
+}
+
+/// Variance of `values` with the divisor n.
+fn variance(values: &[f64]) -> f64 {
+    let n = values.len() as f64;
+    let mean = values.iter().sum::<f64>() / n;
+    values.iter().map(|&v| (v - mean).powi(2)).sum::<f64>() / n
+}
+
+/// Variance of the aligned curves over that of the original ones at each point, and 1 where the original curves have
+/// almost the same value.
+fn pointwise_variance_ratio(data: &FdMatrix, aligned: &FdMatrix) -> Vec<f64> {
+    let (n, m) = data.shape();
+    let original: Vec<f64> = (0..m).map(|j| variance(data.column(j))).collect();
+    // For curves in small units the limit is relative to their mean variance.
+    let mean_variance = original.iter().sum::<f64>() / m as f64;
+    let limit = if mean_variance <= 1e-10 {
+        1e-15 * mean_variance
+    } else {
+        1e-15
+    };
+    (0..m)
+        .map(|j| {
+            let var = original[j];
+            let rounding = || is_constant(var * n as f64, sum_of_squares(data.column(j)));
+            if var <= limit || (var <= 1e-15 && rounding()) {
+                1.0
+            } else {
+                variance(aligned.column(j)) / var
+            }
+        })
+        .collect()
 }
 
 /// Generate triplet indices (i,j,k) with i<j<k, capped at `max_triplets` (0 = all).
@@ -678,7 +693,7 @@ pub fn sobolev_least_squares_score(
 /// Simpson-weighted. This is the functional analogue of **Pearson correlation**
 /// (centred), not cosine similarity (uncentred).
 ///
-/// A zero-variance curve (`‖f̃ᵢ‖ ≈ 0`, i.e. a nearly constant curve) contributes
+/// A zero-variance curve (`‖f̃ᵢ‖ ≈ 0`, i.e. constant up to rounding errors) contributes
 /// 0 to every pair it participates in (NaN guard).
 ///
 /// Higher scores indicate greater pairwise alignment — use this score to confirm
@@ -770,13 +785,24 @@ pub fn pairwise_correlation_score(
         })
         .collect();
 
+    // A curve without variance, up to rounding errors.
+    let constant = |i: usize| {
+        let raw: f64 = registered
+            .row(i)
+            .iter()
+            .zip(&weights)
+            .map(|(a, w)| a * a * w)
+            .sum();
+        is_constant(norms[i] * norms[i], raw)
+    };
+
     let n_pairs = n * (n - 1) / 2;
     let corr_sum: f64 = (0..n)
         .flat_map(|i| (i + 1..n).map(move |k| (i, k)))
         .map(|(i, k)| {
             let denom = norms[i] * norms[k];
-            if denom < 1e-15 {
-                // At least one curve is nearly constant — skip this pair.
+            if denom < 1e-15 && (denom == 0.0 || constant(i) || constant(k)) {
+                // At least one curve is constant — skip this pair.
                 0.0
             } else {
                 let inner: f64 = centred[i]
