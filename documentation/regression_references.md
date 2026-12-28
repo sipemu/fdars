@@ -12,6 +12,8 @@ This document maps each public regression function to the paper(s) that describe
 | `fregre_huber` | Huber M-estimation via IRLS | Febrero-Bande & Oviedo de la Fuente (2012) |
 | `fregre_np_mixed` | Nadaraya-Watson kernel regression with product kernels | Ferraty & Vieu (2006), Ch. 5 |
 | `fregre_plm` | Partially linear model: linear effects of covariates, kernel estimate of the effect of the curve | Aneiros-Pérez & Vieu (2006) |
+| `fregre_quantile` | Quantile regression on FPC scores, exact minimum of the check loss | Koenker & Bassett (1978); Koenker & d'Orey (1987) |
+| `predict_fregre_quantile` | Predicted quantiles, optionally rearranged so that they do not cross | Chernozhukov et al. (2010) |
 | `functional_logistic` | Logistic regression for binary outcomes | Ramsay & Silverman (2005), Ch. 14 |
 | `fregre_lm_multi` | Multiple functional predictors: y = alpha + sum_k integral(beta_k(t) X_k(t)) dt | Ramsay & Silverman (2005), Ch. 15; Febrero-Bande & Oviedo de la Fuente (2012) |
 
@@ -72,6 +74,7 @@ This document maps each public regression function to the paper(s) that describe
 ## Bibliography
 
 - Aneiros-Pérez, G. & Vieu, P. (2006). Semi-functional partial linear regression. *Statistics & Probability Letters*, 76(11), 1102--1110. [doi:10.1016/j.spl.2005.12.007](https://doi.org/10.1016/j.spl.2005.12.007)
+- Chernozhukov, V., Fernández-Val, I. & Galichon, A. (2010). Quantile and probability curves without crossing. *Econometrica*, 78(3), 1093--1125. [doi:10.3982/ECTA7880](https://doi.org/10.3982/ECTA7880)
 - Cuevas, A., Febrero, M. & Fraiman, R. (2004). An ANOVA test for functional data. *Computational Statistics & Data Analysis*, 47(1), 111--122. [doi:10.1016/j.csda.2003.10.021](https://doi.org/10.1016/j.csda.2003.10.021)
 - Febrero-Bande, M. & Oviedo de la Fuente, M. (2012). Statistical Computing in Functional Data Analysis: The R Package fda.usc. *Journal of Statistical Software*, 51(4), 1--28. [doi:10.18637/jss.v051.i04](https://doi.org/10.18637/jss.v051.i04)
 - Ferraty, F. & Vieu, P. (2006). *Nonparametric Functional Data Analysis*. Springer. [doi:10.1007/0-387-36620-2](https://doi.org/10.1007/0-387-36620-2)
@@ -79,6 +82,9 @@ This document maps each public regression function to the paper(s) that describe
 - Green, P. J. & Silverman, B. W. (1994). *Nonparametric Regression and Generalized Linear Models: A Roughness Penalty Approach*. Chapman & Hall.
 - Ivanescu, A. E., Staicu, A.-M., Scheipl, F. & Greven, S. (2015). Penalized function-on-function regression. *Computational Statistics*, 30(2), 539--568. [doi:10.1007/s00180-014-0548-4](https://doi.org/10.1007/s00180-014-0548-4)
 - Kaiser, H. F. (1958). The varimax criterion for analytic rotation in factor analysis. *Psychometrika*, 23(3), 187--200. [doi:10.1007/BF02289233](https://doi.org/10.1007/BF02289233)
+- Koenker, R. & Bassett, G. (1978). Regression quantiles. *Econometrica*, 46(1), 33--50. [doi:10.2307/1913643](https://doi.org/10.2307/1913643)
+- Koenker, R. & d'Orey, V. (1987). Algorithm AS 229: Computing regression quantiles. *Applied Statistics*, 36(3), 383--393. [doi:10.2307/2347802](https://doi.org/10.2307/2347802)
+- Koenker, R. & Machado, J. A. F. (1999). Goodness of fit and related inference processes for quantile regression. *Journal of the American Statistical Association*, 94(448), 1296--1310. [doi:10.1080/01621459.1999.10473882](https://doi.org/10.1080/01621459.1999.10473882)
 - Preda, C. & Saporta, G. (2005). PLS regression on a stochastic process. *Computational Statistics & Data Analysis*, 48(1), 149--158. [doi:10.1016/j.csda.2003.10.003](https://doi.org/10.1016/j.csda.2003.10.003)
 - Ramsay, J. O. & Silverman, B. W. (2005). *Functional Data Analysis*, 2nd ed. Springer. [doi:10.1007/b98888](https://doi.org/10.1007/b98888)
 - Scheipl, F., Staicu, A.-M. & Greven, S. (2015). Functional additive mixed models. *Journal of Computational and Graphical Statistics*, 24(2), 477--501. [doi:10.1080/10618600.2014.901914](https://doi.org/10.1080/10618600.2014.901914)

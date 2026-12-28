@@ -99,7 +99,8 @@ fn size(values: &[f64]) -> f64 {
 ///
 /// Uses iteratively reweighted least squares to minimise
 /// `Σ|y_i - x_i'β|` instead of `Σ(y_i - x_i'β)²`.
-/// More robust to outliers than OLS.
+/// More robust to outliers than OLS. The minimum is approximate; [`fregre_quantile`](super::fregre_quantile) with
+/// the level 0.5 finds the exact one.
 ///
 /// The curves are assumed to be observed on a uniform grid on `[0, 1]`. On another domain
 /// `beta_t` is off by the length of the domain, and on a non-uniform grid the

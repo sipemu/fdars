@@ -15,6 +15,7 @@
 //! - [`fregre_huber`]: Huber M-estimation robust functional regression via IRLS
 //! - [`fregre_np_mixed`]: Nonparametric kernel regression with product kernels
 //! - [`fregre_plm`]: Partially linear regression, linear effects of covariates and a nonparametric effect of the curve
+//! - [`fregre_quantile`]: Quantile regression on FPC scores for one or several levels
 //! - [`functional_logistic`]: Logistic regression for binary outcomes
 //! - [`fregre_cv`]: Cross-validation for number of FPC components
 //!
@@ -38,6 +39,7 @@ use crate::regression::{FpcaResult, PlsResult};
 
 mod additive;
 mod bootstrap;
+mod check_loss;
 mod cv;
 mod fregre_lm;
 mod glm;
@@ -46,6 +48,7 @@ mod multi;
 mod nonparametric;
 mod partially_linear;
 mod pls;
+mod quantile;
 mod robust;
 #[cfg(test)]
 mod tests;
@@ -82,6 +85,9 @@ pub use nonparametric::{
 };
 pub use partially_linear::{fregre_plm, predict_fregre_plm, FregrePlmResult};
 pub use pls::{fregre_pls, predict_fregre_pls};
+pub use quantile::{
+    fregre_quantile, predict_fregre_quantile, CrossingQuantiles, FregreQuantileResult,
+};
 pub use robust::{
     fregre_huber, fregre_huber_with_argvals, fregre_l1, fregre_l1_with_argvals,
     predict_fregre_robust, try_predict_fregre_robust,

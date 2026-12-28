@@ -8,6 +8,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **`fregre_quantile` and `predict_fregre_quantile`: functional quantile regression** (GH #129): quantiles of a scalar response given a curve and scalar covariates, for one or several levels, with a coefficient function per level. The check loss is minimized exactly on the FPC scores, and the losses agree with those of `rq` in the R package quantreg. If there are several minima, the one with
+  the smallest mean of the fitted quantiles is returned, whatever the order of the curves; without predictors this is the usual sample quantile. Quantiles of different levels can cross. `CrossingQuantiles::Rearrange` sorts the predicted ones, the default `CrossingQuantiles::Keep` returns them as they are.
 - **`fregre_plm` and `predict_fregre_plm`: partially linear functional regression** `y = z'β + m(X) + error` (GH #131), with linear effects of scalar covariates and a kernel estimate of the effect of the curve (Aneiros-Pérez & Vieu 2006). The bandwidth is given or selected by leave-one-out cross-validation, in which the curve is left out from β, too. The result has β with
   standard errors, the effect of every curve, fitted values, residuals and leave-one-out predictions. Coefficients, fitted values and predictions agree with `fregre.plm` of the R package fda.usc for the same bandwidth and distance; the documentation lists the differences. The standard errors do not include the bias of the kernel: if covariate and response depend on
   the curves in the same curved way, they are too small.
