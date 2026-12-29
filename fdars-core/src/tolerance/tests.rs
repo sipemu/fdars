@@ -162,6 +162,39 @@ fn check_fpca_bands_in_small_units(at_start: f64) {
     }
 }
 
+/// Twelve curves on the points `columns` of a grid of 21, which are all equal at its first and last point.
+fn curves_with_equal_ends(columns: std::ops::Range<usize>, unit: f64, level: f64) -> FdMatrix {
+    let mut data = FdMatrix::zeros(12, columns.len());
+    for (k, j) in columns.enumerate() {
+        let t = j as f64 / 20.0;
+        for i in 0..12 {
+            let (a, b) = ((i * i % 7) as f64 - 2.3, (i * 5 % 11) as f64 - 5.1);
+            data[(i, k)] = unit * (level + t * (1.0 - t) * (a + b * t));
+        }
+    }
+    data
+}
+
+/// The rounding errors at the ends were divided by 1e-15, so the band was up to hundreds of times too wide (GH #175).
+#[test]
+fn points_where_all_curves_are_equal_do_not_widen_the_band() {
+    let half_width = |x: &FdMatrix| {
+        fpca_tolerance_band(x, 2, 200, 0.95, BandType::Simultaneous, 7)
+            .unwrap()
+            .half_width
+    };
+    for unit in [1e-6, 1.0, 1e3, 1e6] {
+        for level in [0.0, 1.1, -300.0] {
+            let all = half_width(&curves_with_equal_ends(0..21, unit, level));
+            let inner = half_width(&curves_with_equal_ends(1..20, unit, level));
+            // The components differ a little, because the weights of the points do.
+            let ratio = all[10] / inner[9];
+            assert!((ratio - 1.0).abs() < 0.1, "{unit} {level}: {ratio}");
+            assert!(all[0] < 1e-9 * all[10]);
+        }
+    }
+}
+
 #[test]
 fn test_fpca_simultaneous_wider_than_pointwise() {
     let data = make_test_data();

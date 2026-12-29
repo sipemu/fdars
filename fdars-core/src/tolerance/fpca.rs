@@ -31,21 +31,20 @@ pub(super) fn compute_score_stats(scores: &FdMatrix, n: usize) -> ScoreStats {
         let var = col.iter().map(|&v| (v - mean) * (v - mean)).sum::<f64>() / (n as f64 - 1.0);
         stds[k] = var.sqrt();
     }
-    // The spread of components without variance: too small to change the bands, also relative to `zero_limit` in
-    // `fpca_simultaneous_boot`, because such components need not be 0 where all curves are equal.
-    let limit = zero_limit(&stds, 1e-8);
+    // The spread of components without variance: too small to change the bands.
+    let limit = zero_limit(&stds);
     for s in &mut stds {
         *s = s.max(limit);
     }
     ScoreStats { means, stds }
 }
 
-/// Standard deviations below this limit count as 0: 1e-15, or `share` times the largest of them if that is lower, because
+/// Standard deviations below this limit count as 0: 1e-15, or 1e-8 times the largest of them if that is lower, because
 /// the curves have very small units.
-fn zero_limit(stds: &[f64], share: f64) -> f64 {
+fn zero_limit(stds: &[f64]) -> f64 {
     let largest = stds.iter().copied().fold(0.0, f64::max);
     if largest > 0.0 {
-        (share * largest).clamp(f64::MIN_POSITIVE, 1e-15)
+        (1e-8 * largest).clamp(f64::MIN_POSITIVE, 1e-15)
     } else {
         1e-15
     }
@@ -112,7 +111,17 @@ fn fpca_pointwise_boot(
     build_band(center, half_width)
 }
 
+/// Points where the curves differ by more than rounding errors.
+fn varying_points(center: &[f64], stds: &[f64]) -> Vec<usize> {
+    let largest = stds.iter().copied().fold(0.0, f64::max);
+    (0..stds.len())
+        .filter(|&j| stds[j] > (1e-12 * largest).max(1e-14 * center[j].abs()))
+        .collect()
+}
+
 /// Simultaneous bootstrap: compute sup-norm scaling factor.
+///
+/// Points where all curves are equal do not count: the band has no width there, and their deviations are rounding errors.
 fn fpca_simultaneous_boot(
     data: &FdMatrix,
     fpca: &crate::regression::FpcaResult,
@@ -124,7 +133,7 @@ fn fpca_simultaneous_boot(
     seed: u64,
 ) -> ToleranceBand {
     let (center, data_std) = pointwise_mean_std(data);
-    let limit = zero_limit(&data_std, 1e-6);
+    let points = varying_points(&center, &data_std);
 
     let mut sup_norms: Vec<f64> = iter_maybe_parallel!(0..nb)
         .map(|b| {
@@ -133,8 +142,9 @@ fn fpca_simultaneous_boot(
             let mut curve = vec![0.0; m];
             for _ in 0..n {
                 sample_bootstrap_curve(&mut rng, &fpca.mean, &fpca.rotation, stats, &mut curve);
-                let dev = (0..m)
-                    .map(|j| (curve[j] - center[j]).abs() / data_std[j].max(limit))
+                let dev = points
+                    .iter()
+                    .map(|&j| (curve[j] - center[j]).abs() / data_std[j])
                     .fold(0.0_f64, f64::max);
                 max_dev = max_dev.max(dev);
             }
