@@ -13,6 +13,38 @@ Changed below).
 
 ## [Unreleased]
 
+## [0.52.0] - 2026-12-30
+
+This release adds five models and fixes wrong results. **Many results change for valid input.** Check
+these first when you upgrade; the entries under Fixed have the details:
+
+- **`lambda` has another meaning or scale**: `elastic_logistic`, `elastic_multinomial` and
+  `conformal_elastic_logistic` (convert it as described below, GH #174), and `smooth_monotone`, which now
+  uses its penalty (GH #163). `fosr_2d` smooths along the right axes: if you swapped `lambda_s` and
+  `lambda_t` to make up for this, swap them back (GH #173).
+- **`peer` and `lpeer`** with a penalty selected by REML, and `lpeer` also with GCV: other penalties and
+  coefficients (GH #163, #172).
+- **`scalar_on_shape`** with the default `IndexMethod::Identity`: `beta` has the size of the effect
+  instead of norm 1 (GH #172).
+- **Standard errors and tests**: `beta_se` of `fregre_lm`, `functional_logistic` and `functional_glm`
+  with several correlated coefficients (GH #176), `two_sample_mean_test`, and `scb_two_sample_test` and
+  `scb_two_sample_band` for samples of different size (GH #175).
+- **Peaks, landmarks and periods**: `detect_peaks` and the functions that use it, flat tops in
+  `detect_landmarks`, `peak_persistence`, period detectors for series with a trend, and the flags of
+  `ssa_seasonality` and `matrix_profile_seasonality` (GH #134, #144, #166, #171, #174).
+- **Control charts and clusters**: build charts of `mf_spm_phase1` again if the grids are uneven or have
+  different numbers of points. `predict_gmm` gives an error if the new grid does not cover the training
+  range (GH #165).
+- **Densities**: `lqd_transform`, `inverse_lqd`, Wasserstein distances and Fréchet methods (GH #146).
+- **Closed curves** that repeat the first point at the end, and rotations across the start (GH #175).
+- **Uneven grids**: derivatives by `deriv` (GH #143).
+- **More input is an error** instead of a panic or a wrong number, above all NaN values, a `lambda` that
+  is not finite, and grids with repeated points (GH #149, #150, #169, #172, #174).
+
+New: `fregre_cox`, `fregre_quantile`, `fregre_plm`, `fclassif_naive_bayes` and `fclassif_svm`, varimax
+rotation with `varimax_fpca`, robust standard errors for `fast_fmm`, and variants of several methods whose
+results do not depend on the grid (GH #125, #129–#133, #173).
+
 ### Added
 - **`fclassif_naive_bayes`: naive Bayes classification** (GH #133) on FPC scores and scalar covariates, with normal densities or kernel densities (`NaiveBayesDensity`). The posterior probabilities are computed in logarithms, so they are finite far away from the curves, too. Rules for classes with a single curve or without variance in a feature are documented and do not depend on units. The results agree
   with `naiveBayes` of the R package e1071 except where that replaces densities of 0 by 0.001.

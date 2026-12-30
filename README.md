@@ -47,7 +47,7 @@ High-performance Functional Data Analysis tools implemented in Rust, with Python
 
 ```toml
 [dependencies]
-fdars-core = "0.51"
+fdars-core = "0.52"
 ```
 
 Or install from the repository:
@@ -76,7 +76,7 @@ For WASM builds, disable default features:
 
 ```toml
 [dependencies]
-fdars-core = { version = "0.51", default-features = false }
+fdars-core = { version = "0.52", default-features = false }
 ```
 
 ## Data Layout
